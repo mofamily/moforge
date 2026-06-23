@@ -17,5 +17,11 @@ public record ChatOptions(
     int maxTokens,
     double temperature,
     List<ToolDefinition> tools,
-    boolean stream
-) {}
+    boolean stream,
+    String proxy
+) {
+    public ChatOptions(String model, int maxTokens, double temperature,
+                        List<ToolDefinition> tools, boolean stream) {
+        this(model, maxTokens, temperature, tools, stream, null);
+    }
+}

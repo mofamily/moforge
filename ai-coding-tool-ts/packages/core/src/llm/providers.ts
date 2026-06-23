@@ -41,8 +41,9 @@ export function createProvider(
   apiKey: string,
   model?: string,
   customBaseURL?: string,
+  proxy?: string,
 ): LLMProvider {
-  return new OpenAICompatibleProvider(provider, apiKey, model, customBaseURL);
+  return new OpenAICompatibleProvider(provider, apiKey, model, customBaseURL, proxy);
 }
 
 /**

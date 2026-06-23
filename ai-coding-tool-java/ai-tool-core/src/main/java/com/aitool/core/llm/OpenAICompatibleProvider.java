@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -61,12 +63,32 @@ public class OpenAICompatibleProvider implements LLMProvider {
      * @param model      默认模型名
      */
     public OpenAICompatibleProvider(String apiKey, String baseURL, String model) {
+        this(apiKey, baseURL, model, null);
+    }
+
+    /**
+     * @param apiKey     API 密钥
+     * @param baseURL    API 端点（如 https://api.deepseek.com/v1）
+     * @param model      默认模型名
+     * @param proxy      代理 URL（如 http://proxy.company.com:8080）
+     */
+    public OpenAICompatibleProvider(String apiKey, String baseURL, String model, String proxy) {
         this.apiKey = apiKey;
         this.baseURL = baseURL.endsWith("/") ? baseURL.substring(0, baseURL.length() - 1) : baseURL;
         this.defaultModel = model;
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(30))
-                .build();
+        var builder = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(30));
+        // 代理支持：构造参数 > 环境变量
+        String proxyUrl = proxy != null ? proxy
+                : System.getenv().getOrDefault("HTTPS_PROXY",
+                        System.getenv().getOrDefault("HTTP_PROXY", null));
+        if (proxyUrl != null && !proxyUrl.isEmpty()) {
+            try {
+                URI uri = URI.create(proxyUrl);
+                builder.proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(), uri.getPort())));
+            } catch (Exception ignored) { }
+        }
+        this.httpClient = builder.build();
         this.objectMapper = new ObjectMapper();
     }
 

@@ -100,18 +100,26 @@ export class OpenAICompatibleProvider implements LLMProvider {
     apiKey: string,
     model?: string,
     customBaseURL?: string,
+    proxy?: string,
   ) {
     const provider = LLM_PROVIDERS[providerName];
     const baseURL = customBaseURL || provider.baseURL;
 
-    /*
-     * 创建 OpenAI 客户端实例。
-     * Ollama 模式：apiKey 传 "ollama" 占位，Ollama 服务端会忽略 Authorization 头。
-     */
-    this.client = new OpenAI({
+    const clientOpts: any = {
       apiKey: apiKey || 'ollama',
       baseURL,
-    });
+    };
+
+    // 代理支持：显式 proxy 参数 > 环境变量 HTTPS_PROXY/HTTP_PROXY
+    const proxyUrl = proxy || process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
+    if (proxyUrl) {
+      try {
+        const { HttpsProxyAgent } = require('https-proxy-agent');
+        clientOpts.httpAgent = new HttpsProxyAgent(proxyUrl);
+      } catch { /* https-proxy-agent not available */ }
+    }
+
+    this.client = new OpenAI(clientOpts);
     this.modelName = model || provider.defaultModel;
   }
 
