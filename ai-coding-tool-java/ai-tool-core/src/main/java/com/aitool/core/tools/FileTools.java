@@ -1,0 +1,256 @@
+package com.aitool.core.tools;
+
+import com.aitool.core.model.*;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import java.util.stream.Collectors;
+
+/**
+ * 文件操作工具集 -- 提供 AI Agent 操作文件的基础能力。
+ *
+ * 工具列表：
+ * - read_file:  读取文件（支持分段）
+ * - write_file: 创建/覆盖文件
+ * - edit_file:  精确字符串替换
+ * - list_files: 列出目录内容
+ */
+public class FileTools {
+
+    /**
+     * 创建所有文件工具
+     */
+    public static List<Tool> createAll() {
+        return List.of(readFile(), writeFile(), editFile(), listFiles());
+    }
+
+    // ================================================================
+    // read_file
+    // ================================================================
+    public static Tool readFile() {
+        return new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "read_file",
+                    "读取指定文件的内容。支持分段读取大文件（通过 offset 和 limit 参数）。",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "path", Map.of("type", "string", "description", "文件路径（相对于项目根目录）"),
+                            "offset", Map.of("type", "number", "description", "起始行号（从 1 开始）"),
+                            "limit", Map.of("type", "number", "description", "读取的最大行数")
+                        ),
+                        "required", List.of("path")
+                    )
+                ));
+            }
+
+            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
+            @Override public boolean requiresApproval() { return false; }
+
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                String filePath = (String) params.get("path");
+                int offset = params.containsKey("offset") ? ((Number) params.get("offset")).intValue() : 0;
+                int limit = params.containsKey("limit") ? ((Number) params.get("limit")).intValue() : 2000;
+
+                try {
+                    Path absolutePath = resolveSafePath(filePath, context.workspacePath());
+                    if (!Files.exists(absolutePath)) {
+                        return new ToolResult(false, "", "文件不存在: " + filePath);
+                    }
+                    if (Files.isDirectory(absolutePath)) {
+                        return new ToolResult(false, "", filePath + " 是目录，不是文件");
+                    }
+
+                    List<String> lines = Files.readAllLines(absolutePath);
+                    int start = Math.max(0, offset);
+                    int end = Math.min(lines.size(), start + limit);
+                    List<String> selected = lines.subList(start, end);
+
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("文件: ").append(filePath)
+                      .append(" (共 ").append(lines.size()).append(" 行, 显示 ")
+                      .append(start + 1).append("-").append(end).append(" 行)\n\n");
+                    for (int i = 0; i < selected.size(); i++) {
+                        sb.append(start + i + 1).append(": ").append(selected.get(i)).append("\n");
+                    }
+                    return new ToolResult(true, sb.toString().trim(), null);
+                } catch (Exception e) {
+                    return new ToolResult(false, "", e.getMessage());
+                }
+            }
+        };
+    }
+
+    // ================================================================
+    // write_file
+    // ================================================================
+    public static Tool writeFile() {
+        return new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "write_file",
+                    "创建新文件或覆盖写入已有文件。注意：会覆盖已有文件的所有内容。",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "path", Map.of("type", "string", "description", "文件路径"),
+                            "content", Map.of("type", "string", "description", "要写入的文件内容")
+                        ),
+                        "required", List.of("path", "content")
+                    )
+                ));
+            }
+
+            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
+            @Override public boolean requiresApproval() { return true; }
+
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                String filePath = (String) params.get("path");
+                String content = (String) params.get("content");
+
+                try {
+                    Path absolutePath = resolveSafePath(filePath, context.workspacePath());
+                    Files.createDirectories(absolutePath.getParent());
+                    boolean existed = Files.exists(absolutePath);
+                    Files.writeString(absolutePath, content);
+                    String action = existed ? "已覆盖" : "已创建";
+                    return new ToolResult(true, action + "文件: " + filePath + " (" + content.length() + " 字符)", null);
+                } catch (Exception e) {
+                    return new ToolResult(false, "", e.getMessage());
+                }
+            }
+        };
+    }
+
+    // ================================================================
+    // edit_file
+    // ================================================================
+    public static Tool editFile() {
+        return new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "edit_file",
+                    "在文件中精确替换指定字符串。每次替换第一个匹配项。",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "path", Map.of("type", "string", "description", "文件路径"),
+                            "oldString", Map.of("type", "string", "description", "要替换的原始字符串"),
+                            "newString", Map.of("type", "string", "description", "替换后的新字符串")
+                        ),
+                        "required", List.of("path", "oldString", "newString")
+                    )
+                ));
+            }
+
+            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
+            @Override public boolean requiresApproval() { return true; }
+
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                String filePath = (String) params.get("path");
+                String oldString = (String) params.get("oldString");
+                String newString = (String) params.get("newString");
+
+                try {
+                    Path absolutePath = resolveSafePath(filePath, context.workspacePath());
+                    if (!Files.exists(absolutePath)) {
+                        return new ToolResult(false, "", "文件不存在: " + filePath);
+                    }
+
+                    String content = Files.readString(absolutePath);
+                    if (!content.contains(oldString)) {
+                        return new ToolResult(false, "", "在文件中未找到指定的原始字符串");
+                    }
+
+                    String newContent = content.replaceFirst(
+                            java.util.regex.Pattern.quote(oldString),
+                            java.util.regex.Matcher.quoteReplacement(newString)
+                    );
+                    Files.writeString(absolutePath, newContent);
+                    return new ToolResult(true, "已编辑文件: " + filePath, null);
+                } catch (Exception e) {
+                    return new ToolResult(false, "", e.getMessage());
+                }
+            }
+        };
+    }
+
+    // ================================================================
+    // list_files
+    // ================================================================
+    public static Tool listFiles() {
+        return new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "list_files",
+                    "列出指定目录下的文件和子目录。",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "path", Map.of("type", "string", "description", "目录路径，不传则列出根目录")
+                        ),
+                        "required", List.of()
+                    )
+                ));
+            }
+
+            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
+            @Override public boolean requiresApproval() { return false; }
+
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                String dirPath = params.getOrDefault("path", ".").toString();
+                try {
+                    Path absolutePath = resolveSafePath(dirPath, context.workspacePath());
+                    if (!Files.exists(absolutePath)) {
+                        return new ToolResult(false, "", "目录不存在: " + dirPath);
+                    }
+
+                    List<Path> entries;
+                    try (var stream = Files.list(absolutePath)) {
+                        entries = stream.sorted().collect(Collectors.toList());
+                    }
+
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("目录: ").append(dirPath).append(" (").append(entries.size()).append(" 项)\n\n");
+                    for (Path entry : entries) {
+                        if (Files.isDirectory(entry)) {
+                            sb.append(entry.getFileName()).append("/\n");
+                        } else {
+                            sb.append(entry.getFileName()).append("\n");
+                        }
+                    }
+                    return new ToolResult(true, sb.toString().trim(), null);
+                } catch (Exception e) {
+                    return new ToolResult(false, "", e.getMessage());
+                }
+            }
+        };
+    }
+
+    // ================================================================
+    // 路径安全校验
+    // ================================================================
+    static Path resolveSafePath(String filePath, String workspacePath) {
+        Path absolute = Path.of(filePath).isAbsolute()
+                ? Path.of(filePath).normalize()
+                : Path.of(workspacePath, filePath).normalize();
+
+        Path workspace = Path.of(workspacePath).normalize().toAbsolutePath();
+        Path resolved = absolute.toAbsolutePath();
+
+        if (!resolved.startsWith(workspace)) {
+            throw new SecurityException("路径越界: \"" + filePath + "\" 不在工作目录内");
+        }
+        return resolved;
+    }
+}
