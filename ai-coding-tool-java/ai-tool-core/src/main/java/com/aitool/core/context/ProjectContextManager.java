@@ -249,6 +249,23 @@ public class ProjectContextManager {
             .toList();
     }
 
+    /**
+     * 加载项目自定义规则文件（.cursorrules / .aitoolrc）
+     */
+    public String loadProjectRules() {
+        String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
+        for (String fileName : ruleFiles) {
+            try {
+                Path rulePath = rootPath.resolve(fileName);
+                if (Files.exists(rulePath)) {
+                    String content = Files.readString(rulePath).trim();
+                    if (!content.isEmpty()) return content;
+                }
+            } catch (IOException ignored) { }
+        }
+        return null;
+    }
+
     public String getProjectType() { return projectType; }
     public List<String> getConfigFiles() { return configFiles; }
     public String getStructSummary() { return structSummary; }

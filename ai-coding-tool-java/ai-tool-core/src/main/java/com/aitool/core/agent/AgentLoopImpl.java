@@ -3,7 +3,9 @@ package com.aitool.core.agent;
 import com.aitool.core.llm.*;
 import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
+import com.aitool.core.context.ProjectContextManager;
 
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -40,6 +42,8 @@ public class AgentLoopImpl {
     /** 当前状态 */
     private int turns = 0;
     private String status = "idle";
+    private String projectRules = null;
+    private final ProjectContextManager projectContext;
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
     private static final long DEFAULT_TOOL_TIMEOUT_MS = 120_000;
@@ -64,6 +68,7 @@ public class AgentLoopImpl {
         this.maxContextTokens = maxContextTokens;
         this.toolTimeoutMs = toolTimeoutMs;
         this.workspacePath = workspacePath;
+        this.projectContext = new ProjectContextManager(Path.of(workspacePath));
     }
 
     /**
@@ -115,9 +120,13 @@ public class AgentLoopImpl {
      * @param handler     事件处理器（接收文本/工具调用/错误/完成事件）
      */
     public void run(String userMessage, AgentEventHandler handler) {
-        // 初始化 System Prompt
+        // 初始化 System Prompt（含项目自定义规则）
         if (messages.isEmpty()) {
-            messages.add(new Message("system", getSystemPrompt(), null, null));
+            if (projectRules == null) {
+                projectRules = projectContext.loadProjectRules();
+            }
+            projectContext.detectProject();
+            messages.add(new Message("system", getSystemPrompt(projectRules), null, null));
         }
 
         messages.add(new Message("user", userMessage, null, null));
@@ -282,8 +291,8 @@ public class AgentLoopImpl {
         }
     }
 
-    private static String getSystemPrompt() {
-        return """
+    private static String getSystemPrompt(String projectRules) {
+        String prompt = """
             You are AI Coding Tool, an AI programming assistant.
 
             ## Capabilities
@@ -298,5 +307,11 @@ public class AgentLoopImpl {
             - Never execute dangerous commands
             - Use Chinese when the user speaks Chinese
             """;
+
+        if (projectRules != null && !projectRules.isEmpty()) {
+            prompt += "\n## Project-Specific Rules\n" + projectRules;
+        }
+
+        return prompt;
     }
 }

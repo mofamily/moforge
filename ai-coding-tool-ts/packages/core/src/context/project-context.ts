@@ -133,6 +133,21 @@ export class ProjectContextManager {
   }
 
   /**
+   * 加载项目自定义规则文件（.cursorrules / .aitoolrc）
+   * 注入到 System Prompt 中，控制 AI 行为。
+   */
+  async loadProjectRules(): Promise<string | null> {
+    const ruleFiles = ['.cursorrules', '.aitoolrc', '.aitoolrules'];
+    for (const file of ruleFiles) {
+      try {
+        const content = await fs.readFile(path.join(this.rootPath, file), 'utf-8');
+        if (content.trim()) return content.trim();
+      } catch { /* file not found */ }
+    }
+    return null;
+  }
+
+  /**
    * 搜索相关文件（基于关键词匹配文件路径和名称）
    */
   async findRelevantFiles(query: string, _maxTokens: number): Promise<FileContext[]> {

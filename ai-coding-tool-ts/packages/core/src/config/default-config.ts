@@ -23,8 +23,8 @@ import type { AppConfig } from '../index';
  *
  * 类比：System Prompt 就像给新员工的第一天入职手册。
  */
-export function buildSystemPrompt(): string {
-  return `You are AI Coding Tool, an AI programming assistant running in the user's terminal.
+export function buildSystemPrompt(projectRules?: string): string {
+  let prompt = `You are AI Coding Tool, an AI programming assistant running in the user's terminal.
 
 ## Your Capabilities
 - Read and write files in the user's project
@@ -45,6 +45,12 @@ export function buildSystemPrompt(): string {
 - Use Chinese when the user speaks Chinese
 - Code blocks must include language identifier for syntax highlighting
 - When making file changes, show exactly what was changed`;
+
+  if (projectRules) {
+    prompt += `\n\n## Project-Specific Rules\nThe following rules are defined for this project:\n\n${projectRules}`;
+  }
+
+  return prompt;
 }
 
 /**

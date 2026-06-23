@@ -35,6 +35,7 @@ import type {
   ToolCall,
 } from '../index';
 import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
+import { ProjectContextManager } from '../context/project-context';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -60,6 +61,8 @@ export class AgentLoop {
   private requestApproval?: (message: string) => Promise<boolean>;
   private messages: Message[] = [];
   private state: AgentState = { turns: 0, maxTurns: 30, status: 'idle' };
+  private projectRules: string | null = null;
+  private projectContext: ProjectContextManager;
 
   constructor(config: AgentLoopConfig) {
     this.provider = config.provider;
@@ -71,6 +74,7 @@ export class AgentLoop {
     this.workspacePath = config.workspacePath || process.cwd();
     this.requestApproval = config.requestApproval;
     this.state.maxTurns = this.maxTurns;
+    this.projectContext = new ProjectContextManager(this.workspacePath);
   }
 
   /**
@@ -171,9 +175,14 @@ export class AgentLoop {
    * 返回 AsyncGenerator，逐事件通知外部（供 CLI/Desktop UI 订阅）。
    */
   async *run(userMessage: string): AsyncGenerator<AgentEvent> {
-    // 首次调用时加入 system prompt
+    // 首次调用时加入 system prompt（含项目自定义规则）
     if (this.messages.length === 0) {
-      this.messages.push({ role: 'system', content: buildSystemPrompt() });
+      if (this.projectRules === null) {
+        try { this.projectRules = await this.projectContext.loadProjectRules(); } catch { }
+      }
+      await this.projectContext.detectProject();
+      const rules = this.projectRules || undefined;
+      this.messages.push({ role: 'system', content: buildSystemPrompt(rules) });
     }
 
     this.messages.push({ role: 'user', content: userMessage });
