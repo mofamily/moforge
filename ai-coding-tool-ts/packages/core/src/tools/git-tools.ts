@@ -103,6 +103,55 @@ export const gitLogTool: Tool = {
   },
 };
 
+export const gitCommitTool: Tool = {
+  definition: {
+    type: 'function',
+    function: {
+      name: 'git_commit',
+      description: '创建 Git 提交。提交前会先执行 git add 暂存变更文件。',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: {
+            type: 'string',
+            description: '提交信息（commit message）',
+          },
+          files: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要提交的文件列表（可选，不传则提交所有已变更文件）',
+          },
+        },
+        required: ['message'],
+      },
+    },
+  },
+  riskLevel: 'dangerous',
+  requiresApproval: true,
+  handler: async (params, context) => {
+    const message = params.message as string;
+    if (!message || message.trim().length === 0) {
+      return { success: false, output: '', error: '提交信息不能为空' };
+    }
+    const files = params.files as string[] | undefined;
+    if (files && files.length > 0) {
+      const addResult = runGit(['add', '--', ...files], context.workspacePath);
+      if (addResult.startsWith('Git 命令失败')) {
+        return { success: false, output: '', error: addResult };
+      }
+    } else {
+      const addResult = runGit(['add', '-A'], context.workspacePath);
+      if (addResult.startsWith('Git 命令失败')) {
+        return { success: false, output: '', error: addResult };
+      }
+    }
+    const escaped = message.replace(/"/g, '\\"');
+    const output = runGit(['commit', '-m', `"${escaped}"`], context.workspacePath);
+    const success = !output.startsWith('Git 命令失败');
+    return { success, output, error: success ? undefined : output };
+  },
+};
+
 export function createGitTools(): Tool[] {
-  return [gitStatusTool, gitDiffTool, gitLogTool];
+  return [gitStatusTool, gitDiffTool, gitLogTool, gitCommitTool];
 }

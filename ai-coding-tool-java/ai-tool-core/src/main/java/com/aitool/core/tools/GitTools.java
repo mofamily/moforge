@@ -100,12 +100,12 @@ public class GitTools {
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
                     "git_log",
-                    "查看 Git 提交历史记录",
+                    "\u67e5\u770b Git \u63d0\u4ea4\u5386\u53f2\u8bb0\u5f55",
                     Map.of(
                         "type", "object",
                         "properties", Map.of(
-                            "count", Map.of("type", "number", "description", "显示的提交数量（默认 10）"),
-                            "file", Map.of("type", "string", "description", "只查看指定文件的提交历史")
+                            "count", Map.of("type", "number", "description", "\u663e\u793a\u7684\u63d0\u4ea4\u6570\u91cf\uff08\u9ed8\u8ba4 10\uff09"),
+                            "file", Map.of("type", "string", "description", "\u53ea\u67e5\u770b\u6307\u5b9a\u6587\u4ef6\u7684\u63d0\u4ea4\u5386\u53f2")
                         ),
                         "required", List.of()
                     )
@@ -130,7 +130,58 @@ public class GitTools {
         };
     }
 
+    public static Tool gitCommit() {
+        return new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "git_commit",
+                    "\u521b\u5efa Git \u63d0\u4ea4\u3002\u63d0\u4ea4\u524d\u4f1a\u5148\u6267\u884c git add \u6682\u5b58\u53d8\u66f4\u6587\u4ef6\u3002",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "message", Map.of("type", "string", "description", "\u63d0\u4ea4\u4fe1\u606f"),
+                            "files", Map.of(
+                                "type", "array",
+                                "items", Map.of("type", "string"),
+                                "description", "\u8981\u63d0\u4ea4\u7684\u6587\u4ef6\u5217\u8868\uff08\u53ef\u9009\uff09"
+                            )
+                        ),
+                        "required", List.of("message")
+                    )
+                ));
+            }
+            @Override public RiskLevel riskLevel() { return RiskLevel.DANGEROUS; }
+            @Override public boolean requiresApproval() { return true; }
+            @Override
+            @SuppressWarnings("unchecked")
+            public ToolResult execute(Map<String, Object> params, ToolContext ctx) {
+                Object msgObj = params.get("message");
+                if (!(msgObj instanceof String message) || message.trim().isEmpty()) {
+                    return new ToolResult(false, "", "\u63d0\u4ea4\u4fe1\u606f\u4e0d\u80fd\u4e3a\u7a7a");
+                }
+                Object filesObj = params.get("files");
+                if (filesObj instanceof List<?> files && !files.isEmpty()) {
+                    List<String> addArgs = new ArrayList<>(List.of("add", "--"));
+                    for (Object f : files) addArgs.add(f.toString());
+                    String result = runGit(ctx.workspacePath(), addArgs.toArray(new String[0]));
+                    if (result.startsWith("Git \u547d\u4ee4\u5931\u8d25")) {
+                        return new ToolResult(false, "", result);
+                    }
+                } else {
+                    String result = runGit(ctx.workspacePath(), "add", "-A");
+                    if (result.startsWith("Git \u547d\u4ee4\u5931\u8d25")) {
+                        return new ToolResult(false, "", result);
+                    }
+                }
+                String output = runGit(ctx.workspacePath(), "commit", "-m", message);
+                boolean success = !output.startsWith("Git \u547d\u4ee4\u5931\u8d25");
+                return new ToolResult(success, output, success ? null : output);
+            }
+        };
+    }
+
     public static List<Tool> createAll() {
-        return List.of(gitStatus(), gitDiff(), gitLog());
+        return List.of(gitStatus(), gitDiff(), gitLog(), gitCommit());
     }
 }
