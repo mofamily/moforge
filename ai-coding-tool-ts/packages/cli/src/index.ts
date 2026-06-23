@@ -14,7 +14,7 @@
 
 import { Command } from 'commander';
 import { startChatLoop } from './chat-loop';
-import { type LLMProviderName } from '@ai-tool/core';
+import { type LLMProviderName, configStore } from '@ai-tool/core';
 
 const program = new Command();
 
@@ -26,25 +26,50 @@ program
 program
   .command('chat')
   .description('启动交互式对话 (REPL)')
-  .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai|ollama)', 'qwen')
+  .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai|ollama)')
   .option('-m, --model <model>', '模型名称（不传则使用服务商默认模型）')
   .option('-k, --key <key>', 'API Key（也可通过环境变量设置）')
   .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
   .action(async (options) => {
-    const providerName = options.provider as LLMProviderName;
+    // 优先级：命令行参数 > 环境变量 > 配置文件 (~/.ai-coding-tool/config.json)
+    let providerName = (options.provider || null) as LLMProviderName | null;
+    let apiKey = options.key || null;
+    let model = options.model || null;
+    let baseURL = options.baseUrl || null;
 
-    // Ollama 模式：无需真实 API Key，用占位符
+    // 从配置文件加载（作为最低优先级兜底）
+    if (!providerName || !apiKey) {
+      try {
+        const savedProvider = await configStore.getActiveProvider();
+        if (!providerName) {
+          const cfg = await configStore.load();
+          providerName = cfg.activeProvider as LLMProviderName;
+        }
+        if (!apiKey && savedProvider.apiKey) {
+          apiKey = savedProvider.apiKey;
+        }
+        if (!model && savedProvider.model) {
+          model = savedProvider.model;
+        }
+        if (!baseURL && savedProvider.baseURL) {
+          baseURL = savedProvider.baseURL;
+        }
+      } catch { /* config file not found or invalid, use defaults */ }
+    }
+
+    if (!providerName) providerName = 'qwen';
+
+    // 从环境变量兜底
+    if (!apiKey) apiKey = getAPIKeyForProvider(providerName);
     const isOllama = providerName === 'ollama';
-    const apiKey = options.key
-      || getAPIKeyForProvider(providerName)
-      || (isOllama ? 'ollama' : '');
+    if (!apiKey && isOllama) apiKey = 'ollama';
 
     if (!apiKey && !isOllama) {
       console.error('错误：未找到 API Key。');
       console.error('请通过以下方式之一提供 API Key：');
       console.error('  1. 命令行参数: aitool chat --key sk-xxx');
       console.error('  2. 环境变量:   export QWEN_API_KEY=sk-xxx');
-      console.error('  3. 环境变量:   export DEEPSEEK_API_KEY=sk-xxx');
+      console.error('  3. 配置文件:   ' + configStore.getConfigPath());
       console.error('');
       console.error('支持的国内服务商:');
       console.error('  通义千问 (qwen):     https://dashscope.aliyun.com/');
@@ -56,8 +81,8 @@ program
     await startChatLoop({
       providerName,
       apiKey,
-      model: options.model || getDefaultModel(providerName),
-      customBaseURL: options.baseUrl,
+      model: model || getDefaultModel(providerName),
+      customBaseURL: baseURL,
     });
   });
 

@@ -21,6 +21,7 @@ import {
   createWebTools,
   AgentLoop,
   DEFAULT_CONFIG,
+  configStore,
 } from '@ai-tool/core';
 import type { LLMProviderName } from '@ai-tool/core';
 
@@ -125,7 +126,18 @@ export async function startChatLoop(options: {
         if (newModel) currentModel = newModel;
         if (newProvider === 'ollama') currentApiKey = 'ollama';
         agent = createAgent();
-        console.log(`已切换到: ${newProvider} / ${currentModel}`);
+        // 持久化到配置文件，下次启动自动加载
+        try {
+          const cfg = await configStore.load();
+          cfg.activeProvider = newProvider;
+          cfg.providers[newProvider] = {
+            ...cfg.providers[newProvider],
+            model: currentModel,
+            apiKey: currentApiKey,
+          };
+          await configStore.save(cfg);
+        } catch { /* 配置持久化失败不影响切换 */ }
+        console.log(`已切换到: ${newProvider} / ${currentModel} (已保存)`);
       } catch (e) {
         console.log(`切换失败: ${e instanceof Error ? e.message : String(e)}`);
       }

@@ -2,10 +2,12 @@ package com.aitool.cli;
 
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.llm.OpenAICompatibleProvider;
+import com.aitool.core.config.ConfigPersistence;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
+import java.util.Map;
 import java.util.concurrent.Callable;
 
 /**
@@ -29,7 +31,7 @@ import java.util.concurrent.Callable;
 )
 public class AIToolCLI implements Callable<Integer> {
 
-    @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama", defaultValue = "qwen")
+    @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama")
     private String providerName;
 
     @Option(names = {"-m", "--model"}, description = "模型名称（不传则使用服务商默认模型）")
@@ -46,6 +48,35 @@ public class AIToolCLI implements Callable<Integer> {
 
     @Override
     public Integer call() {
+        ConfigPersistence configPersistence = new ConfigPersistence();
+
+        // 从配置文件加载（作为最低优先级兜底），读取 activeProvider + apiKey
+        if (providerName == null) {
+            try {
+                Map<String, Object> cfg = configPersistence.load();
+                providerName = (String) cfg.getOrDefault("activeProvider", "qwen");
+            } catch (Exception e) {
+                providerName = "qwen";
+            }
+        }
+        if (model == null) {
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> providers = (Map<String, Object>) configPersistence.load()
+                        .getOrDefault("providers", Map.of());
+                @SuppressWarnings("unchecked")
+                Map<String, Object> providerCfg = (Map<String, Object>) providers.getOrDefault(
+                        providerName.toLowerCase(), Map.of());
+                model = (String) providerCfg.getOrDefault("model", null);
+            } catch (Exception ignored) { /* config not available */ }
+        }
+        if (apiKey == null) {
+            try {
+                Map<String, Object> active = configPersistence.getActiveProvider();
+                apiKey = (String) active.getOrDefault("apiKey", null);
+            } catch (Exception ignored) { /* config not available */ }
+        }
+
         String key = resolveApiKey();
 
         // Ollama 模式：无需真实 API Key，用占位符
@@ -56,7 +87,7 @@ public class AIToolCLI implements Callable<Integer> {
             System.err.println("请通过以下方式之一提供 API Key：");
             System.err.println("  1. 命令行参数: aitool chat -k sk-xxx");
             System.err.println("  2. 环境变量:   export QWEN_API_KEY=sk-xxx");
-            System.err.println("  3. 环境变量:   export DEEPSEEK_API_KEY=sk-xxx");
+            System.err.println("  3. 配置文件:   " + configPersistence.getConfigPath());
             System.err.println();
             System.err.println("支持的国内服务商：");
             System.err.println("  通义千问: https://dashscope.aliyun.com/");
@@ -92,7 +123,7 @@ public class AIToolCLI implements Callable<Integer> {
         }
 
         String effectiveModel = model != null ? model : getDefaultModel(pn);
-        ChatLoop chatLoop = new ChatLoop(provider, effectiveModel, projectPath, pn, key, baseURL);
+        ChatLoop chatLoop = new ChatLoop(provider, effectiveModel, projectPath, pn, key, baseURL, configPersistence);
         chatLoop.start();
 
         return 0;

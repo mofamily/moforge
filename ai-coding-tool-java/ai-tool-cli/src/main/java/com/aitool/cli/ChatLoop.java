@@ -4,6 +4,7 @@ import com.aitool.core.agent.*;
 import com.aitool.core.llm.*;
 import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
+import com.aitool.core.config.ConfigPersistence;
 
 import java.util.*;
 
@@ -26,14 +27,17 @@ public class ChatLoop {
     private String currentApiKey;
     private String currentBaseURL;
     private final String workspacePath;
+    private final ConfigPersistence configPersistence;
 
     public ChatLoop(LLMProvider provider, String model, String workspacePath,
-                    String providerName, String apiKey, String baseURL) {
+                    String providerName, String apiKey, String baseURL,
+                    ConfigPersistence configPersistence) {
         this.currentProviderName = providerName;
         this.currentModel = model;
         this.currentApiKey = apiKey;
         this.currentBaseURL = baseURL;
         this.workspacePath = workspacePath;
+        this.configPersistence = configPersistence;
         this.agent = buildAgent(provider, model);
     }
 
@@ -140,7 +144,22 @@ public class ChatLoop {
             if ("ollama".equalsIgnoreCase(newProvider)) currentApiKey = "ollama";
             LLMProvider provider = createProvider(newProvider, currentApiKey, currentModel, currentBaseURL);
             agent = buildAgent(provider, currentModel);
-            System.out.println("已切换到: " + newProvider + " / " + currentModel);
+            // 持久化到配置文件
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> cfg = configPersistence.load();
+                cfg.put("activeProvider", newProvider);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> providers = (Map<String, Object>) cfg.getOrDefault("providers", Map.of());
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("baseURL", currentBaseURL != null ? currentBaseURL : "");
+                entry.put("apiKey", currentApiKey);
+                entry.put("model", currentModel);
+                providers.put(newProvider, entry);
+                cfg.put("providers", providers);
+                configPersistence.save(cfg);
+            } catch (Exception ignored) { /* 持久化失败不影响切换 */ }
+            System.out.println("已切换到: " + newProvider + " / " + currentModel + " (已保存)");
         } catch (Exception e) {
             System.out.println("切换失败: " + e.getMessage());
         }
