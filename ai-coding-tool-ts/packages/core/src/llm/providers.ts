@@ -13,6 +13,7 @@
 
 import {
   OpenAICompatibleProvider,
+  LLM_PROVIDERS,
   type LLMProviderName,
 } from './openai-compatible-provider';
 import type { LLMProvider } from '../index';
@@ -20,22 +21,45 @@ import type { LLMProvider } from '../index';
 /**
  * 创建 LLM Provider 实例
  *
- * @param provider - 服务商标识 ('qwen' | 'deepseek' | 'zhipu' | 'moonshot' | 'openai')
- * @param apiKey - API 密钥
+ * @param provider - 服务商标识 ('qwen' | 'deepseek' | 'zhipu' | 'moonshot' | 'openai' | 'ollama')
+ * @param apiKey - API 密钥（Ollama 模式可传任意占位字符串如 "ollama"）
  * @param model - 模型名称（可选，不传则使用服务商默认模型）
+ * @param customBaseURL - 可选，覆盖预设的 baseURL
  *
  * 使用示例：
+ *   // 云端模型
  *   const provider = createProvider('qwen', 'sk-xxx', 'qwen-plus');
- *   for await (const chunk of provider.chat(messages, options)) {
- *     process.stdout.write(chunk.content);
- *   }
+ *
+ *   // 本地 Ollama
+ *   const provider = createProvider('ollama', 'ollama', 'qwen2.5:7b');
+ *
+ *   // 自定义端点（如自建代理）
+ *   const provider = createProvider('openai', 'sk-xxx', 'gpt-4o', 'https://my-proxy.com/v1');
  */
 export function createProvider(
   provider: LLMProviderName,
   apiKey: string,
   model?: string,
+  customBaseURL?: string,
 ): LLMProvider {
-  return new OpenAICompatibleProvider(provider, apiKey, model);
+  return new OpenAICompatibleProvider(provider, apiKey, model, customBaseURL);
+}
+
+/**
+ * 列出所有可用的 Provider 预设信息
+ */
+export function listProviders(): Array<{
+  id: LLMProviderName;
+  name: string;
+  baseURL: string;
+  defaultModel: string;
+}> {
+  return Object.entries(LLM_PROVIDERS).map(([id, info]) => ({
+    id: id as LLMProviderName,
+    name: info.name,
+    baseURL: info.baseURL,
+    defaultModel: info.defaultModel,
+  }));
 }
 
 /**
@@ -45,6 +69,8 @@ export function createProvider(
  * 典型的 .env 文件配置示例：
  *   DEEPSEEK_API_KEY=sk-xxx
  *   QWEN_API_KEY=sk-xxx
+ *
+ * 如果检测到 Ollama 服务可连通，也将其加入备选。
  */
 export function createProviderFromEnv(): LLMProvider | null {
   // 优先检查 DeepSeek（性价比高，国内首选）

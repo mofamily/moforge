@@ -26,18 +26,20 @@ program
 program
   .command('chat')
   .description('启动交互式对话 (REPL)')
-  .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai)', 'qwen')
+  .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai|ollama)', 'qwen')
   .option('-m, --model <model>', '模型名称（不传则使用服务商默认模型）')
   .option('-k, --key <key>', 'API Key（也可通过环境变量设置）')
+  .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
   .action(async (options) => {
     const providerName = options.provider as LLMProviderName;
 
-    // 获取 API Key 的优先级：
-    // 1. 命令行参数 --key
-    // 2. 环境变量（DEEPSEEK_API_KEY / QWEN_API_KEY 等）
-    const apiKey = options.key || getAPIKeyForProvider(providerName);
+    // Ollama 模式：无需真实 API Key，用占位符
+    const isOllama = providerName === 'ollama';
+    const apiKey = options.key
+      || getAPIKeyForProvider(providerName)
+      || (isOllama ? 'ollama' : '');
 
-    if (!apiKey) {
+    if (!apiKey && !isOllama) {
       console.error('错误：未找到 API Key。');
       console.error('请通过以下方式之一提供 API Key：');
       console.error('  1. 命令行参数: aitool chat --key sk-xxx');
@@ -55,6 +57,7 @@ program
       providerName,
       apiKey,
       model: options.model || getDefaultModel(providerName),
+      customBaseURL: options.baseUrl,
     });
   });
 
@@ -75,6 +78,8 @@ function getAPIKeyForProvider(provider: LLMProviderName): string {
       return process.env.MOONSHOT_API_KEY || '';
     case 'openai':
       return process.env.OPENAI_API_KEY || '';
+    case 'ollama':
+      return 'ollama'; // Ollama 无需真实 API Key
     default:
       return '';
   }
@@ -90,6 +95,7 @@ function getDefaultModel(provider: LLMProviderName): string {
     zhipu: 'glm-4-flash',
     moonshot: 'moonshot-v1-8k',
     openai: 'gpt-4o-mini',
+    ollama: 'qwen2.5:7b',
   };
   return defaults[provider];
 }

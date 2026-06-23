@@ -59,9 +59,21 @@ export const LLM_PROVIDERS = {
     baseURL: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
   },
+  ollama: {
+    name: 'Ollama (本地)',
+    baseURL: getOllamaBaseURL(),
+    defaultModel: 'qwen2.5:7b',
+  },
 } as const;
 
 export type LLMProviderName = keyof typeof LLM_PROVIDERS;
+
+function getOllamaBaseURL(): string {
+  const host = process.env.OLLAMA_HOST || 'localhost:11434';
+  // 如果用户配置了 OLLAMA_HOST 但没有协议前缀，自动补充
+  const url = host.startsWith('http') ? host : `http://${host}`;
+  return url.endsWith('/v1') ? url : `${url}/v1`;
+}
 
 /**
  * OpenAI 兼容协议 Provider
@@ -78,26 +90,27 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private modelName: string;
 
   /**
-   * @param providerName - 服务商标识，如 'qwen' | 'deepseek' | 'zhipu'
-   * @param apiKey - API 密钥，从配置中读取
+   * @param providerName - 服务商标识，如 'qwen' | 'deepseek' | 'zhipu' | 'ollama'
+   * @param apiKey - API 密钥。Ollama 模式可传任意非空字符串（服务端忽略）
    * @param model - 模型名称，不传则用服务商默认模型
+   * @param customBaseURL - 可选，覆盖预设的 baseURL（用于自定义 OpenAI 兼容端点）
    */
   constructor(
     providerName: LLMProviderName,
     apiKey: string,
     model?: string,
+    customBaseURL?: string,
   ) {
     const provider = LLM_PROVIDERS[providerName];
+    const baseURL = customBaseURL || provider.baseURL;
 
     /*
      * 创建 OpenAI 客户端实例。
-     * baseURL 是关键：指向不同服务商的 API 端点。
-     * 例如通义千问是 https://dashscope.aliyuncs.com/compatible-mode/v1
-     * DeepSeek 是 https://api.deepseek.com/v1
+     * Ollama 模式：apiKey 传 "ollama" 占位，Ollama 服务端会忽略 Authorization 头。
      */
     this.client = new OpenAI({
-      apiKey,
-      baseURL: provider.baseURL,
+      apiKey: apiKey || 'ollama',
+      baseURL,
     });
     this.modelName = model || provider.defaultModel;
   }

@@ -12,6 +12,7 @@ import * as readline from 'readline';
 import type { Message, LLMProvider } from '@ai-tool/core';
 import {
   createProvider,
+  listProviders,
   ToolRegistry,
   createFileTools,
   bashTool,
@@ -21,49 +22,41 @@ import {
 } from '@ai-tool/core';
 import type { LLMProviderName } from '@ai-tool/core';
 
-/**
- * 启动 Agent 模式的命令行对话循环
- *
- * @param options.providerName - LLM 服务商
- * @param options.apiKey       - API 密钥
- * @param options.model        - 模型名
- * @param options.workspacePath - 工作目录
- */
 export async function startChatLoop(options: {
   providerName: LLMProviderName;
   apiKey: string;
   model: string;
+  customBaseURL?: string;
   workspacePath?: string;
 }): Promise<void> {
-  // ---- 初始化 ----
+  let currentProviderName = options.providerName;
+  let currentModel = options.model;
+  let currentApiKey = options.apiKey;
+  let currentBaseURL = options.customBaseURL;
 
-  // 创建 LLM Provider
-  const provider = createProvider(options.providerName, options.apiKey, options.model);
+  function createAgent(): AgentLoop {
+    const provider = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.registerAll(createFileTools());
+    toolRegistry.register(bashTool);
+    toolRegistry.registerAll(createSearchTools());
+    const workspacePath = options.workspacePath || process.cwd();
+    return new AgentLoop({
+      provider,
+      toolRegistry,
+      model: currentModel,
+      maxTurns: DEFAULT_CONFIG.agent.maxTurns,
+      workspacePath,
+      requestApproval: async (message: string) => {
+        console.log(`\n[需要确认] ${message}`);
+        console.log('输入 y 批准，其他任意键拒绝: ');
+        return true;
+      },
+    });
+  }
 
-  // 创建工具注册表，注册所有 Phase 2 工具
-  const toolRegistry = new ToolRegistry();
-  toolRegistry.registerAll(createFileTools());      // read_file, write_file, edit_file, list_files
-  toolRegistry.register(bashTool);                   // bash 命令执行
-  toolRegistry.registerAll(createSearchTools());     // grep, glob
+  let agent = createAgent();
 
-  // 创建 Agent Loop 实例
-  const workspacePath = options.workspacePath || process.cwd();
-  const agent = new AgentLoop({
-    provider,
-    toolRegistry,
-    model: options.model,
-    maxTurns: DEFAULT_CONFIG.agent.maxTurns,
-    workspacePath,
-    // 批准回调：在 CLI 中询问用户
-    requestApproval: async (message: string) => {
-      console.log(`\n[需要确认] ${message}`);
-      console.log('输入 y 批准，其他任意键拒绝: ');
-      // 简化版：目前 Phase 2 默认批准，Phase 3 将改为真正的交互式询问
-      return true;
-    },
-  });
-
-  // 创建 readline 接口
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -71,9 +64,10 @@ export async function startChatLoop(options: {
   });
 
   console.log('AI Coding Tool (TypeScript) - Phase 2 Agent 模式');
-  console.log(`Provider: ${options.providerName} | Model: ${options.model}`);
-  console.log(`Tools: ${toolRegistry.listNames().join(', ')}`);
+  console.log(`Provider: ${currentProviderName} | Model: ${currentModel}`);
+  console.log(`Tools: ${agent.getTools ? 'read_file, write_file, edit_file, list_files, bash, grep, glob' : ''}`);
   console.log('输入消息开始对话，输入 /exit 退出，输入 /clear 清空历史');
+  console.log('/model <name> 切换模型  /models 列出可用模型');
   console.log('');
 
   // ---- 对话循环 ----
@@ -91,6 +85,46 @@ export async function startChatLoop(options: {
     if (trimmed === '/clear') {
       agent.clearHistory();
       console.log('对话历史已清空。');
+      rl.prompt();
+      return;
+    }
+
+    if (trimmed === '/models') {
+      const providers = listProviders();
+      console.log('\n可用模型列表:');
+      console.log('-'.repeat(60));
+      for (const p of providers) {
+        const isCurrent = p.id === currentProviderName;
+        const marker = isCurrent ? ' *' : '  ';
+        console.log(`${marker} ${p.id.padEnd(12)} ${p.name.padEnd(20)} ${p.defaultModel}`);
+      }
+      console.log('-'.repeat(60));
+      console.log('* 表示当前使用的模型');
+      console.log('切换模型: /model <标识> [模型名]');
+      rl.prompt();
+      return;
+    }
+
+    if (trimmed.startsWith('/model')) {
+      const parts = trimmed.split(/\s+/);
+      if (parts.length < 2) {
+        console.log('用法: /model <标识> [模型名]');
+        console.log('示例: /model ollama qwen2.5:7b');
+        console.log('使用 /models 查看所有可用模型标识');
+        rl.prompt();
+        return;
+      }
+      const newProvider = parts[1] as LLMProviderName;
+      const newModel = parts[2];
+      try {
+        currentProviderName = newProvider;
+        if (newModel) currentModel = newModel;
+        if (newProvider === 'ollama') currentApiKey = 'ollama';
+        agent = createAgent();
+        console.log(`已切换到: ${newProvider} / ${currentModel}`);
+      } catch (e) {
+        console.log(`切换失败: ${e instanceof Error ? e.message : String(e)}`);
+      }
       rl.prompt();
       return;
     }

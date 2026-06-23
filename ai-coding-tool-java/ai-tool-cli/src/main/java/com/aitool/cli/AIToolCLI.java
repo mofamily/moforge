@@ -29,7 +29,7 @@ import java.util.concurrent.Callable;
 )
 public class AIToolCLI implements Callable<Integer> {
 
-    @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu", defaultValue = "qwen")
+    @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama", defaultValue = "qwen")
     private String providerName;
 
     @Option(names = {"-m", "--model"}, description = "模型名称（不传则使用服务商默认模型）")
@@ -41,12 +41,17 @@ public class AIToolCLI implements Callable<Integer> {
     @Option(names = {"--project"}, description = "项目路径（Phase 2 使用）", defaultValue = ".")
     private String projectPath;
 
+    @Option(names = {"-b", "--base-url"}, description = "自定义 API 端点（覆盖预设 baseURL）")
+    private String baseURL;
+
     @Override
     public Integer call() {
-        // 获取 API Key 的优先级：命令行 > 环境变量
         String key = resolveApiKey();
 
-        if (key == null || key.isEmpty()) {
+        // Ollama 模式：无需真实 API Key，用占位符
+        boolean isOllama = "ollama".equalsIgnoreCase(providerName);
+
+        if ((key == null || key.isEmpty()) && !isOllama) {
             System.err.println("错误：未找到 API Key。");
             System.err.println("请通过以下方式之一提供 API Key：");
             System.err.println("  1. 命令行参数: aitool chat -k sk-xxx");
@@ -57,28 +62,37 @@ public class AIToolCLI implements Callable<Integer> {
             System.err.println("  通义千问: https://dashscope.aliyun.com/");
             System.err.println("  DeepSeek: https://platform.deepseek.com/");
             System.err.println("  智谱GLM:  https://open.bigmodel.cn/");
+            System.err.println("  或使用本地 Ollama: aitool chat -p ollama -m qwen2.5:7b");
             return 1;
         }
 
-        // 根据服务商名称创建对应的 Provider
-        LLMProvider provider = switch (providerName.toLowerCase()) {
-            case "qwen" -> OpenAICompatibleProvider.qwen(key, model);
-            case "deepseek" -> OpenAICompatibleProvider.deepseek(key, model);
-            case "zhipu" -> OpenAICompatibleProvider.zhipu(key, model);
-            default -> {
-                System.err.println("未知服务商: " + providerName);
-                System.err.println("支持的服务商: qwen, deepseek, zhipu");
-                yield null;
-            }
-        };
+        LLMProvider provider = null;
+        String pn = providerName.toLowerCase();
+
+        if (baseURL != null && !baseURL.isEmpty()) {
+            provider = OpenAICompatibleProvider.custom(key, baseURL, model);
+        } else {
+            provider = switch (pn) {
+                case "qwen" -> OpenAICompatibleProvider.qwen(key, model);
+                case "deepseek" -> OpenAICompatibleProvider.deepseek(key, model);
+                case "zhipu" -> OpenAICompatibleProvider.zhipu(key, model);
+                case "moonshot" -> OpenAICompatibleProvider.moonshot(key, model);
+                case "openai" -> OpenAICompatibleProvider.openai(key, model);
+                case "ollama" -> OpenAICompatibleProvider.ollama(model);
+                default -> {
+                    System.err.println("未知服务商: " + providerName);
+                    System.err.println("支持的服务商: qwen, deepseek, zhipu, moonshot, openai, ollama");
+                    yield null;
+                }
+            };
+        }
 
         if (provider == null) {
             return 1;
         }
 
-        // 启动对话循环
-        String effectiveModel = model != null ? model : getDefaultModel(providerName);
-        ChatLoop chatLoop = new ChatLoop(provider, effectiveModel, projectPath);
+        String effectiveModel = model != null ? model : getDefaultModel(pn);
+        ChatLoop chatLoop = new ChatLoop(provider, effectiveModel, projectPath, pn, key, baseURL);
         chatLoop.start();
 
         return 0;
@@ -101,18 +115,21 @@ public class AIToolCLI implements Callable<Integer> {
                     System.getenv().getOrDefault("DASHSCOPE_API_KEY", ""));
             case "deepseek" -> System.getenv().getOrDefault("DEEPSEEK_API_KEY", "");
             case "zhipu" -> System.getenv().getOrDefault("ZHIPU_API_KEY", "");
+            case "moonshot" -> System.getenv().getOrDefault("MOONSHOT_API_KEY", "");
+            case "openai" -> System.getenv().getOrDefault("OPENAI_API_KEY", "");
+            case "ollama" -> "ollama";
             default -> "";
         };
     }
 
-    /**
-     * 获取服务商默认模型
-     */
     private String getDefaultModel(String provider) {
         return switch (provider.toLowerCase()) {
             case "qwen" -> "qwen-plus";
             case "deepseek" -> "deepseek-chat";
             case "zhipu" -> "glm-4-flash";
+            case "moonshot" -> "moonshot-v1-8k";
+            case "openai" -> "gpt-4o-mini";
+            case "ollama" -> "qwen2.5:7b";
             default -> "qwen-plus";
         };
     }

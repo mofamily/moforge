@@ -14,26 +14,57 @@ import java.util.*;
  * - 读取/写入/编辑文件
  * - 搜索代码（grep/glob）
  * - 执行 Shell 命令
+ *
+ * 支持命令行切换模型：/model <provider> [model]
  */
 public class ChatLoop {
 
-    private final AgentLoopImpl agent;
+    private AgentLoopImpl agent;
     private final Scanner scanner = new Scanner(System.in);
+    private String currentProviderName;
+    private String currentModel;
+    private String currentApiKey;
+    private String currentBaseURL;
+    private final String workspacePath;
 
-    public ChatLoop(LLMProvider provider, String model, String workspacePath) {
-        // 创建工具注册表，注册所有 Phase 2 工具
+    public ChatLoop(LLMProvider provider, String model, String workspacePath,
+                    String providerName, String apiKey, String baseURL) {
+        this.currentProviderName = providerName;
+        this.currentModel = model;
+        this.currentApiKey = apiKey;
+        this.currentBaseURL = baseURL;
+        this.workspacePath = workspacePath;
+        this.agent = buildAgent(provider, model);
+    }
+
+    private AgentLoopImpl buildAgent(LLMProvider provider, String model) {
         ToolRegistry toolRegistry = new ToolRegistry();
         toolRegistry.registerAll(FileTools.createAll());
         toolRegistry.register(BashTool.create());
         toolRegistry.registerAll(SearchTools.createAll());
+        return new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
+    }
 
-        this.agent = new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
+    private LLMProvider createProvider(String pn, String key, String model, String baseURL) {
+        if (baseURL != null && !baseURL.isEmpty()) {
+            return OpenAICompatibleProvider.custom(key, baseURL, model);
+        }
+        return switch (pn.toLowerCase()) {
+            case "qwen" -> OpenAICompatibleProvider.qwen(key, model);
+            case "deepseek" -> OpenAICompatibleProvider.deepseek(key, model);
+            case "zhipu" -> OpenAICompatibleProvider.zhipu(key, model);
+            case "moonshot" -> OpenAICompatibleProvider.moonshot(key, model);
+            case "openai" -> OpenAICompatibleProvider.openai(key, model);
+            case "ollama" -> OpenAICompatibleProvider.ollama(model);
+            default -> OpenAICompatibleProvider.qwen(key, model);
+        };
     }
 
     public void start() {
         System.out.println("AI Coding Tool (Java) - Phase 2 Agent 模式");
         System.out.println("Tools: read_file, write_file, edit_file, list_files, bash, grep, glob");
         System.out.println("输入消息开始对话，输入 /exit 退出，输入 /clear 清空历史");
+        System.out.println("/model <name> 切换模型  /models 列出可用模型");
         System.out.println();
 
         while (true) {
@@ -43,6 +74,16 @@ public class ChatLoop {
             if (input.isEmpty()) continue;
             if ("/exit".equals(input)) { System.out.println("再见！"); break; }
             if ("/clear".equals(input)) { agent.clearHistory(); System.out.println("对话历史已清空。"); continue; }
+
+            if ("/models".equals(input)) {
+                showModels();
+                continue;
+            }
+
+            if (input.startsWith("/model")) {
+                handleModelSwitch(input);
+                continue;
+            }
 
             System.out.print("\nAI  > ");
 
@@ -61,11 +102,45 @@ public class ChatLoop {
                 } else if (event instanceof ErrorEvent ee) {
                     System.err.println("\n[错误] " + ee.message());
                 }
-                // DoneEvent: no action needed
             });
 
             System.out.println();
         }
         scanner.close();
+    }
+
+    private void showModels() {
+        System.out.println("\n可用模型列表:");
+        System.out.println("-".repeat(60));
+        String[][] providers = OpenAICompatibleProvider.listProviders();
+        for (String[] p : providers) {
+            String marker = p[0].equals(currentProviderName) ? " *" : "  ";
+            System.out.printf("%s %-12s %-20s %s%n", marker, p[0], p[1], p[3]);
+        }
+        System.out.println("-".repeat(60));
+        System.out.println("* 表示当前使用的模型");
+        System.out.println("切换模型: /model <标识> [模型名]");
+    }
+
+    private void handleModelSwitch(String input) {
+        String[] parts = input.split("\\s+");
+        if (parts.length < 2) {
+            System.out.println("用法: /model <标识> [模型名]");
+            System.out.println("示例: /model ollama qwen2.5:7b");
+            System.out.println("使用 /models 查看所有可用模型标识");
+            return;
+        }
+        String newProvider = parts[1];
+        String newModel = parts.length > 2 ? parts[2] : null;
+        try {
+            currentProviderName = newProvider;
+            if (newModel != null) currentModel = newModel;
+            if ("ollama".equalsIgnoreCase(newProvider)) currentApiKey = "ollama";
+            LLMProvider provider = createProvider(newProvider, currentApiKey, currentModel, currentBaseURL);
+            agent = buildAgent(provider, currentModel);
+            System.out.println("已切换到: " + newProvider + " / " + currentModel);
+        } catch (Exception e) {
+            System.out.println("切换失败: " + e.getMessage());
+        }
     }
 }

@@ -365,7 +365,22 @@ public class OpenAICompatibleProvider implements LLMProvider {
         }
     }
 
-    // ---- 工厂方法：创建常用国内服务商的 Provider ----
+    // ---- 工厂方法：创建常用服务商的 Provider ----
+
+    /**
+     * 获取 Ollama 的 baseURL。
+     * 支持 OLLAMA_HOST 环境变量自定义地址，默认 localhost:11434。
+     */
+    private static String getOllamaBaseURL() {
+        String host = System.getenv("OLLAMA_HOST");
+        if (host == null || host.isEmpty()) {
+            host = "localhost:11434";
+        }
+        if (!host.startsWith("http")) {
+            host = "http://" + host;
+        }
+        return host.endsWith("/v1") ? host : host + "/v1";
+    }
 
     /**
      * 创建通义千问 Provider
@@ -395,22 +410,56 @@ public class OpenAICompatibleProvider implements LLMProvider {
     }
 
     /**
-     * 从环境变量自动检测并创建 Provider
+     * 创建 Moonshot (Kimi) Provider
      */
-    public static OpenAICompatibleProvider fromEnv() {
-        String deepseekKey = System.getenv("DEEPSEEK_API_KEY");
-        if (deepseekKey != null && !deepseekKey.isEmpty()) {
-            return deepseek(deepseekKey, null);
-        }
-        String qwenKey = System.getenv("QWEN_API_KEY");
-        if (qwenKey == null) qwenKey = System.getenv("DASHSCOPE_API_KEY");
-        if (qwenKey != null && !qwenKey.isEmpty()) {
-            return qwen(qwenKey, null);
-        }
-        String zhipuKey = System.getenv("ZHIPU_API_KEY");
-        if (zhipuKey != null && !zhipuKey.isEmpty()) {
-            return zhipu(zhipuKey, null);
-        }
-        return null;
+    public static OpenAICompatibleProvider moonshot(String apiKey, String model) {
+        return new OpenAICompatibleProvider(apiKey,
+                "https://api.moonshot.cn/v1",
+                model != null ? model : "moonshot-v1-8k");
+    }
+
+    /**
+     * 创建 OpenAI Provider
+     */
+    public static OpenAICompatibleProvider openai(String apiKey, String model) {
+        return new OpenAICompatibleProvider(apiKey,
+                "https://api.openai.com/v1",
+                model != null ? model : "gpt-4o-mini");
+    }
+
+    /**
+     * 创建 Ollama 本地模型 Provider。
+     *
+     * Ollama 默认无需 API Key，传入任意非空占位符即可（如 "ollama"）。
+     * 模型名使用 Ollama 格式（如 qwen2.5:7b、llama3:8b）。
+     *
+     * 自定义 Ollama 地址：设置 OLLAMA_HOST 环境变量
+     *   export OLLAMA_HOST=192.168.1.100:11434
+     */
+    public static OpenAICompatibleProvider ollama(String model) {
+        return new OpenAICompatibleProvider("ollama",
+                getOllamaBaseURL(),
+                model != null ? model : "qwen2.5:7b");
+    }
+
+    /**
+     * 创建自定义 Provider（用户指定 baseURL）。
+     */
+    public static OpenAICompatibleProvider custom(String apiKey, String baseURL, String model) {
+        return new OpenAICompatibleProvider(apiKey, baseURL, model);
+    }
+
+    /**
+     * 列出所有预置 Provider 信息
+     */
+    public static String[][] listProviders() {
+        return new String[][] {
+            {"qwen", "通义千问 (Qwen)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
+            {"deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"},
+            {"zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"},
+            {"moonshot", "Moonshot (Kimi)", "https://api.moonshot.cn/v1", "moonshot-v1-8k"},
+            {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
+            {"ollama", "Ollama (本地)", getOllamaBaseURL(), "qwen2.5:7b"},
+        };
     }
 }

@@ -205,7 +205,7 @@ export { AppConfig as Config };
 
 export { OpenAICompatibleProvider, LLM_PROVIDERS } from './llm/openai-compatible-provider';
 export type { LLMProviderName } from './llm/openai-compatible-provider';
-export { createProvider, createProviderFromEnv } from './llm/providers';
+export { createProvider, createProviderFromEnv, listProviders } from './llm/providers';
 export { buildSystemPrompt, DEFAULT_CONFIG } from './config/default-config';
 export { ToolRegistry } from './tools/tool-registry';
 export { createFileTools } from './tools/file-tools';
