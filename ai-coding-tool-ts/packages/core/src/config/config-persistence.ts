@@ -1,0 +1,106 @@
+import { promises as fs } from 'fs';
+import path from 'path';
+import os from 'os';
+import type { AppConfig } from '../index';
+import { DEFAULT_CONFIG } from '../config/default-config';
+
+const CONFIG_DIR = path.join(os.homedir(), '.ai-coding-tool');
+const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+
+interface StoredProvider {
+  baseURL: string;
+  apiKey: string;
+  model: string;
+  description?: string;
+}
+
+interface StoredConfig {
+  activeProvider: string;
+  providers: Record<string, StoredProvider>;
+  agent?: { maxTurns: number; toolTimeout: number };
+}
+
+export class ConfigPersistence {
+  private config: StoredConfig | null = null;
+
+  /**
+   * 从 ~/.ai-coding-tool/config.json 加载配置。
+   * 如果文件不存在，返回默认配置。
+   */
+  async load(): Promise<StoredConfig> {
+    if (this.config) return this.config;
+
+    try {
+      await fs.mkdir(CONFIG_DIR, { recursive: true });
+      const raw = await fs.readFile(CONFIG_FILE, 'utf-8');
+      this.config = JSON.parse(raw) as StoredConfig;
+    } catch {
+      this.config = this.defaultConfig();
+    }
+    return this.config;
+  }
+
+  /**
+   * 保存配置到 ~/.ai-coding-tool/config.json
+   */
+  async save(config: StoredConfig): Promise<void> {
+    await fs.mkdir(CONFIG_DIR, { recursive: true });
+    await fs.writeFile(CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
+    this.config = config;
+  }
+
+  /**
+   * 获取当前活跃的 Provider 配置
+   */
+  async getActiveProvider(): Promise<StoredProvider> {
+    const cfg = await this.load();
+    const id = cfg.activeProvider || 'deepseek';
+    return cfg.providers[id] || this.defaultProvider();
+  }
+
+  /**
+   * 列出所有已配置的 Provider
+   */
+  async listProviders(): Promise<Record<string, StoredProvider>> {
+    const cfg = await this.load();
+    return cfg.providers;
+  }
+
+  /**
+   * 获取配置文件路径
+   */
+  getConfigPath(): string {
+    return CONFIG_FILE;
+  }
+
+  private defaultConfig(): StoredConfig {
+    return {
+      activeProvider: 'deepseek',
+      providers: {
+        deepseek: {
+          baseURL: 'https://api.deepseek.com/v1',
+          apiKey: '',
+          model: 'deepseek-chat',
+          description: 'DeepSeek 云端模型',
+        },
+        ollama: {
+          baseURL: 'http://localhost:11434/v1',
+          apiKey: 'ollama',
+          model: 'qwen2.5:7b',
+          description: '本地 Ollama 模型',
+        },
+      },
+    };
+  }
+
+  private defaultProvider(): StoredProvider {
+    return {
+      baseURL: 'https://api.deepseek.com/v1',
+      apiKey: '',
+      model: 'deepseek-chat',
+      description: 'DeepSeek 云端模型',
+    };
+  }
+}
+
+export const configStore = new ConfigPersistence();
