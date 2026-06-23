@@ -1,5 +1,6 @@
 package com.aitool.core.config;
 
+import com.aitool.core.security.SecurityManager;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.*;
@@ -25,6 +26,15 @@ public class ConfigPersistence {
             Files.createDirectories(CONFIG_DIR);
             if (Files.exists(CONFIG_FILE)) {
                 config = objectMapper.readValue(CONFIG_FILE.toFile(), Map.class);
+                // 解密所有 provider 的 apiKey
+                Map<String, Object> providers = (Map<String, Object>) config.getOrDefault("providers", Map.of());
+                for (var entry : providers.entrySet()) {
+                    Map<String, Object> p = (Map<String, Object>) entry.getValue();
+                    Object key = p.get("apiKey");
+                    if (key instanceof String s && !"ollama".equals(s) && s.contains(":")) {
+                        try { p.put("apiKey", SecurityManager.decryptApiKey(s)); } catch (Exception ignored) { }
+                    }
+                }
             } else {
                 config = defaultConfig();
             }
@@ -39,8 +49,22 @@ public class ConfigPersistence {
      */
     public void save(Map<String, Object> newConfig) throws IOException {
         Files.createDirectories(CONFIG_DIR);
-        objectMapper.writerWithDefaultPrettyPrinter().writeValue(CONFIG_FILE.toFile(), newConfig);
-        this.config = newConfig;
+        // 加密所有非 ollama 的 apiKey
+        Map<String, Object> toSave = new LinkedHashMap<>(newConfig);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> providers = (Map<String, Object>) toSave.getOrDefault("providers", Map.of());
+        Map<String, Object> encryptedProviders = new LinkedHashMap<>();
+        for (var entry : providers.entrySet()) {
+            Map<String, Object> p = new LinkedHashMap<>((Map<String, Object>) entry.getValue());
+            Object key = p.get("apiKey");
+            if (key instanceof String s && !"ollama".equals(s) && !s.contains(":")) {
+                try { p.put("apiKey", SecurityManager.encryptApiKey(s)); } catch (Exception ignored) { }
+            }
+            encryptedProviders.put(entry.getKey(), p);
+        }
+        toSave.put("providers", encryptedProviders);
+        objectMapper.writerWithDefaultPrettyPrinter().writeValue(CONFIG_FILE.toFile(), toSave);
+        this.config = newConfig; // 内存中保持明文
     }
 
     @SuppressWarnings("unchecked")

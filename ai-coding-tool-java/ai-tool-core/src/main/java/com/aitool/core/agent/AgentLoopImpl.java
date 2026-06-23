@@ -4,6 +4,7 @@ import com.aitool.core.llm.*;
 import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
 import com.aitool.core.context.ProjectContextManager;
+import com.aitool.core.security.SecurityManager;
 
 import java.nio.file.Path;
 import java.util.*;
@@ -239,6 +240,12 @@ public class AgentLoopImpl {
                         }
 
                         handler.onEvent(new ToolEndEvent(toolName, result));
+
+                        // 记录操作日志
+                        SecurityManager.logOperation(toolName,
+                                params.toString(),
+                                result.success(),
+                                result.success() ? result.output() : result.error());
 
                         messages.add(new Message("tool",
                                 result.success() ? result.output() : "错误: " + result.error(),

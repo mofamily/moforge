@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import type { AppConfig } from '../index';
 import { DEFAULT_CONFIG } from '../config/default-config';
+import { encryptApiKey, decryptApiKey } from '../security/security-manager';
 
 const CONFIG_DIR = path.join(os.homedir(), '.ai-coding-tool');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -34,6 +35,13 @@ export class ConfigPersistence {
       await fs.mkdir(CONFIG_DIR, { recursive: true });
       const raw = await fs.readFile(CONFIG_FILE, 'utf-8');
       this.config = JSON.parse(raw) as StoredConfig;
+      // 解密所有 provider 的 apiKey
+      for (const key of Object.keys(this.config.providers)) {
+        const p = this.config.providers[key];
+        if (p.apiKey && p.apiKey !== 'ollama' && p.apiKey.includes(':')) {
+          try { p.apiKey = decryptApiKey(p.apiKey); } catch { /* 旧版明文格式 */ }
+        }
+      }
     } catch {
       this.config = this.defaultConfig();
     }
@@ -45,8 +53,17 @@ export class ConfigPersistence {
    */
   async save(config: StoredConfig): Promise<void> {
     await fs.mkdir(CONFIG_DIR, { recursive: true });
-    await fs.writeFile(CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
-    this.config = config;
+    // 加密所有非 ollama 的 apiKey
+    const toSave = { ...config, providers: {} as Record<string, StoredProvider> };
+    for (const key of Object.keys(config.providers)) {
+      const p = { ...config.providers[key] };
+      if (p.apiKey && p.apiKey !== 'ollama' && !p.apiKey.includes(':')) {
+        try { p.apiKey = encryptApiKey(p.apiKey); } catch { /* 加密失败存明文 */ }
+      }
+      toSave.providers[key] = p;
+    }
+    await fs.writeFile(CONFIG_FILE, JSON.stringify(toSave, null, 2), 'utf-8');
+    this.config = config; // 内存中保持明文
   }
 
   /**

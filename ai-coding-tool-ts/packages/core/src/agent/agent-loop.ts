@@ -36,6 +36,7 @@ import type {
 } from '../index';
 import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
 import { ProjectContextManager } from '../context/project-context';
+import { logOperation } from '../security/security-manager';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -270,6 +271,15 @@ export class AgentLoop {
 
             yield { type: 'tool_end', toolName, result };
 
+            // 记录操作日志
+            logOperation({
+              timestamp: new Date().toISOString(),
+              tool: toolName,
+              params: JSON.stringify(params),
+              success: result.success,
+              outputPreview: result.output || result.error || '',
+            }).catch(() => {});
+
             this.messages.push({
               role: 'tool',
               tool_call_id: tc.id,
@@ -286,6 +296,14 @@ export class AgentLoop {
               error: timeoutMsg,
             };
             yield { type: 'tool_end', toolName, result: timeoutResult };
+
+            logOperation({
+              timestamp: new Date().toISOString(),
+              tool: toolName,
+              params: JSON.stringify(params),
+              success: false,
+              outputPreview: timeoutMsg,
+            }).catch(() => {});
 
             this.messages.push({
               role: 'tool',
