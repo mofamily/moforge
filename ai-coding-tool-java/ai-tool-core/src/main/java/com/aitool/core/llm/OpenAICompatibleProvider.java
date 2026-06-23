@@ -1,0 +1,416 @@
+package com.aitool.core.llm;
+
+import com.aitool.core.model.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.Flow;
+import java.util.concurrent.SubmissionPublisher;
+
+/**
+ * OpenAI 兼容协议的 LLM Provider 实现。
+ *
+ * 使用 Java 11 内置的 java.net.http.HttpClient 发送 HTTP 请求，
+ * 不依赖任何第三方 HTTP 客户端库。
+ *
+ * 关键设计：
+ * - 统一 OpenAI 兼容协议，通过 baseURL 区分不同服务商
+ * - 支持流式响应（SSE - Server-Sent Events）
+ * - Java 11 HttpClient 原生支持异步和流式处理
+ *
+ * 国内支持的服务商：
+ * - 通义千问 (Qwen)：    https://dashscope.aliyuncs.com/compatible-mode/v1
+ * - DeepSeek：           https://api.deepseek.com/v1
+ * - 智谱 GLM：           https://open.bigmodel.cn/api/paas/v4
+ * - Moonshot (Kimi)：    https://api.moonshot.cn/v1
+ *
+ * 参考：
+ * - Java 11 HttpClient：https://docs.oracle.com/en/java/javase/11/docs/api/java.net.http/java/net/http/HttpClient.html
+ * - SSE 规范：           https://html.spec.whatwg.org/multipage/server-sent-events.html
+ * - OpenAI API 参考：    https://platform.openai.com/docs/api-reference/chat
+ */
+public class OpenAICompatibleProvider implements LLMProvider {
+
+    /** HTTP 客户端实例，全局复用 */
+    private final HttpClient httpClient;
+
+    /** JSON 序列化/反序列化 */
+    private final ObjectMapper objectMapper;
+
+    /** API 密钥（Bearer Token 鉴权） */
+    private final String apiKey;
+
+    /** API 端点基础 URL */
+    private final String baseURL;
+
+    /** 默认模型名称 */
+    private final String defaultModel;
+
+    /**
+     * @param apiKey     API 密钥
+     * @param baseURL    API 端点（如 https://api.deepseek.com/v1）
+     * @param model      默认模型名
+     */
+    public OpenAICompatibleProvider(String apiKey, String baseURL, String model) {
+        this.apiKey = apiKey;
+        this.baseURL = baseURL.endsWith("/") ? baseURL.substring(0, baseURL.length() - 1) : baseURL;
+        this.defaultModel = model;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(30))
+                .build();
+        this.objectMapper = new ObjectMapper();
+    }
+
+    /**
+     * 流式对话。
+     *
+     * 通过 Java 9+ 的 Flow API (Reactive Streams) 实现流式响应。
+     * 调用方通过 Flow.Subscriber 订阅事件，逐块接收 LLM 输出。
+     *
+     * 实现原理：
+     * 1. 发送 HTTP POST 请求，设置 stream=true
+     * 2. 服务端返回 SSE（Server-Sent Events）格式的流式数据
+     * 3. 解析 SSE 的每一行，提取 data: {...} 中的 JSON
+     * 4. 通过 SubmissionPublisher 发布给订阅者
+     *
+     * SSE 数据格式示例：
+     *   data: {"choices":[{"delta":{"content":"你"},"index":0}]}
+     *   data: {"choices":[{"delta":{"content":"好"},"index":0}]}
+     *   data: [DONE]  ← 表示流结束
+     */
+    @Override
+    public Flow.Publisher<ChatChunk> chat(List<Message> messages, ChatOptions options) {
+        SubmissionPublisher<ChatChunk> publisher = new SubmissionPublisher<>();
+
+        // 在后台线程中执行 HTTP 请求和流式解析
+        // 使用普通线程（Java 17）；Java 21+ 可改用 Thread.startVirtualThread()
+        new Thread(() -> {
+            try {
+                // 构造请求体 JSON
+                String requestBody = buildRequestBody(messages, options);
+                System.out.println("[DEBUG] 请求体: " + requestBody);
+
+                // 构造 HTTP 请求
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(baseURL + "/chat/completions"))
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", "Bearer " + apiKey)
+                        .POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8))
+                        .timeout(Duration.ofMinutes(5))
+                        .build();
+
+                // 发送请求，获取流式响应体
+                // 使用 ofInputStream 获取原始字节流，再包装为 BufferedReader 逐行解析 SSE
+                HttpResponse<java.io.InputStream> response = httpClient.send(
+                        request,
+                        HttpResponse.BodyHandlers.ofInputStream()
+                );
+
+                int statusCode = response.statusCode();
+                if (statusCode != 200) {
+                    // 非 200 状态码说明请求失败，读取完整错误信息
+                    String errorBody = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
+                    publisher.submit(new ChatChunk("", null, "error"));
+                    // 通过 closeExceptionally 通知订阅者发生错误
+                    publisher.closeExceptionally(
+                            new RuntimeException("HTTP " + statusCode + ": " + errorBody)
+                    );
+                    return;
+                }
+
+                /*
+                 * 流式解析 SSE 响应。
+                 *
+                 * SSE 格式要点：
+                 * - 每个事件块由空行分隔
+                 * - data: 行包含 JSON 数据
+                 * - data: [DONE] 表示流结束
+                 * - 其他行（event:、id:、retry:）可以忽略
+                 *
+                 * 解析策略：逐行读取，遇到 data: 开头的行就解析 JSON。
+                 * 注意：JSON 中的 content 字段可能为空字符串（如工具调用时），
+                 * 这是正常的，不是错误。
+                 */
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+                String line;
+                StringBuilder contentBuilder = new StringBuilder(); // 聚合当前消息的文本
+
+                while ((line = reader.readLine()) != null) {
+                    // 跳过非 data 行
+                    if (!line.startsWith("data: ")) {
+                        continue;
+                    }
+
+                    String data = line.substring(6).trim(); // 去掉 "data: " 前缀
+
+                    // SSE 结束标记
+                    if ("[DONE]".equals(data)) {
+                        publisher.submit(new ChatChunk("", null, "stop"));
+                        break;
+                    }
+
+                    // 解析 JSON 数据块
+                    try {
+                        JsonNode chunk = objectMapper.readTree(data);
+                        JsonNode choices = chunk.get("choices");
+                        if (choices == null || choices.isEmpty()) {
+                            continue;
+                        }
+
+                        JsonNode delta = choices.get(0).get("delta");
+                        if (delta == null) {
+                            continue;
+                        }
+
+                        // 提取文本内容
+                        JsonNode contentNode = delta.get("content");
+                        String content = (contentNode != null && !contentNode.isNull())
+                                ? contentNode.asText()
+                                : "";
+
+                        // 提取 finish_reason（最后一块才有值）
+                        JsonNode finishReasonNode = choices.get(0).get("finish_reason");
+                        String finishReason = (finishReasonNode != null && !finishReasonNode.isNull())
+                                ? finishReasonNode.asText()
+                                : null;
+
+                        // 提取工具调用（Phase 2 使用）
+                        List<ToolCall> toolCalls = null;
+                        JsonNode toolCallsNode = delta.get("tool_calls");
+                        if (toolCallsNode != null && toolCallsNode.isArray()) {
+                            toolCalls = new ArrayList<>();
+                            for (JsonNode tc : toolCallsNode) {
+                                JsonNode idNode = tc.get("id");
+                                JsonNode funcNode = tc.get("function");
+                                if (idNode != null && funcNode != null) {
+                                    toolCalls.add(new ToolCall(
+                                            idNode.asText(),
+                                            new ToolCallFunction(
+                                                    funcNode.get("name").asText(),
+                                                    funcNode.get("arguments").asText()
+                                            )
+                                    ));
+                                }
+                            }
+                        }
+
+                        publisher.submit(new ChatChunk(content, toolCalls, finishReason));
+
+                    } catch (Exception e) {
+                        // JSON 解析失败，跳过这块数据
+                        // 这种情况通常发生在 JSON 跨行分割的边界情况
+                        System.err.println("[WARN] 解析 SSE 数据块失败: " + e.getMessage());
+                    }
+                }
+                publisher.close();
+
+            } catch (Exception e) {
+                publisher.closeExceptionally(e);
+            }
+        }).start();
+
+        return publisher;
+    }
+
+    /**
+     * 非流式对话。
+     *
+     * 发送一次请求，等待完整响应后返回。
+     * 适用于不需要实时展示的场景。
+     */
+    @Override
+    public ChatResponse chatSync(List<Message> messages, ChatOptions options) {
+        try {
+            String requestBody = buildRequestBody(messages,
+                    new ChatOptions(options.model(), options.maxTokens(),
+                            options.temperature(), options.tools(), false)); // stream=false
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseURL + "/chat/completions"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8))
+                    .timeout(Duration.ofMinutes(5))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString()
+            );
+
+            if (response.statusCode() != 200) {
+                throw new RuntimeException("HTTP " + response.statusCode() + ": " + response.body());
+            }
+
+            JsonNode json = objectMapper.readTree(response.body());
+            JsonNode choice = json.get("choices").get(0);
+            JsonNode message = choice.get("message");
+
+            String content = message.get("content").asText();
+
+            // 解析工具调用
+            List<ToolCall> toolCalls = null;
+            JsonNode tcNode = message.get("tool_calls");
+            if (tcNode != null && tcNode.isArray()) {
+                toolCalls = new ArrayList<>();
+                for (JsonNode tc : tcNode) {
+                    toolCalls.add(new ToolCall(
+                            tc.get("id").asText(),
+                            new ToolCallFunction(
+                                    tc.get("function").get("name").asText(),
+                                    tc.get("function").get("arguments").asText()
+                            )
+                    ));
+                }
+            }
+
+            return new ChatResponse(content, toolCalls);
+
+        } catch (Exception e) {
+            throw new RuntimeException("LLM API 调用失败", e);
+        }
+    }
+
+    /**
+     * 粗略估算 token 数量（与 TS 版本保持一致的策略）
+     */
+    @Override
+    public int countTokens(List<Message> messages, String model) {
+        int totalChars = 0;
+        for (Message msg : messages) {
+            if (msg.content() instanceof String s) {
+                totalChars += s.length();
+            }
+        }
+        return (int) Math.ceil(totalChars / 3.0); // 每 3 字符约 1 token
+    }
+
+    @Override
+    public boolean supportsFunctionCalling() {
+        return true;
+    }
+
+    /**
+     * 构造 OpenAI 兼容的请求体 JSON。
+     *
+     * 请求体格式：
+     * {
+     *   "model": "qwen-plus",
+     *   "messages": [{"role":"user","content":"你好"}],
+     *   "stream": true,
+     *   "max_tokens": 4096,
+     *   "temperature": 0.7,
+     *   "tools": [...]  // 可选，Function Calling 时使用
+     * }
+     */
+    private String buildRequestBody(List<Message> messages, ChatOptions options) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", options.model() != null ? options.model() : defaultModel);
+            body.put("stream", options.stream());
+            body.put("max_tokens", options.maxTokens());
+            body.put("temperature", options.temperature());
+
+            // 构建 messages 数组
+            List<Map<String, Object>> msgs = new ArrayList<>();
+            for (Message msg : messages) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("role", msg.role());
+                m.put("content", msg.content());
+                if (msg.toolCallId() != null) {
+                    m.put("tool_call_id", msg.toolCallId());
+                }
+                if (msg.toolCalls() != null && !msg.toolCalls().isEmpty()) {
+                    List<Map<String, Object>> tcs = new ArrayList<>();
+                    for (ToolCall tc : msg.toolCalls()) {
+                        Map<String, Object> tcMap = new LinkedHashMap<>();
+                        tcMap.put("id", tc.id());
+                        tcMap.put("type", "function");
+                        Map<String, String> func = new LinkedHashMap<>();
+                        func.put("name", tc.function().name());
+                        func.put("arguments", tc.function().arguments());
+                        tcMap.put("function", func);
+                        tcs.add(tcMap);
+                    }
+                    m.put("tool_calls", tcs);
+                }
+                msgs.add(m);
+            }
+            body.put("messages", msgs);
+
+            // 构建 tools 数组（Function Calling 工具定义）
+            if (options.tools() != null && !options.tools().isEmpty()) {
+                List<Map<String, Object>> tools = new ArrayList<>();
+                for (ToolDefinition td : options.tools()) {
+                    Map<String, Object> tool = new LinkedHashMap<>();
+                    tool.put("type", "function");
+                    tool.put("function", td.function());
+                    tools.add(tool);
+                }
+                body.put("tools", tools);
+            }
+
+            return objectMapper.writeValueAsString(body);
+        } catch (Exception e) {
+            throw new RuntimeException("构建请求体失败", e);
+        }
+    }
+
+    // ---- 工厂方法：创建常用国内服务商的 Provider ----
+
+    /**
+     * 创建通义千问 Provider
+     */
+    public static OpenAICompatibleProvider qwen(String apiKey, String model) {
+        return new OpenAICompatibleProvider(apiKey,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                model != null ? model : "qwen-plus");
+    }
+
+    /**
+     * 创建 DeepSeek Provider
+     */
+    public static OpenAICompatibleProvider deepseek(String apiKey, String model) {
+        return new OpenAICompatibleProvider(apiKey,
+                "https://api.deepseek.com/v1",
+                model != null ? model : "deepseek-chat");
+    }
+
+    /**
+     * 创建智谱 GLM Provider
+     */
+    public static OpenAICompatibleProvider zhipu(String apiKey, String model) {
+        return new OpenAICompatibleProvider(apiKey,
+                "https://open.bigmodel.cn/api/paas/v4",
+                model != null ? model : "glm-4-flash");
+    }
+
+    /**
+     * 从环境变量自动检测并创建 Provider
+     */
+    public static OpenAICompatibleProvider fromEnv() {
+        String deepseekKey = System.getenv("DEEPSEEK_API_KEY");
+        if (deepseekKey != null && !deepseekKey.isEmpty()) {
+            return deepseek(deepseekKey, null);
+        }
+        String qwenKey = System.getenv("QWEN_API_KEY");
+        if (qwenKey == null) qwenKey = System.getenv("DASHSCOPE_API_KEY");
+        if (qwenKey != null && !qwenKey.isEmpty()) {
+            return qwen(qwenKey, null);
+        }
+        String zhipuKey = System.getenv("ZHIPU_API_KEY");
+        if (zhipuKey != null && !zhipuKey.isEmpty()) {
+            return zhipu(zhipuKey, null);
+        }
+        return null;
+    }
+}

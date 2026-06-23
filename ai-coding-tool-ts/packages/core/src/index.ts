@@ -1,0 +1,215 @@
+/**
+ * AI Coding Tool - Core Engine
+ * 
+ * 核心接口定义，所有实现基于此抽象。
+ * Phase 1: LLM Provider   → 简单对话
+ * Phase 2: Tool Registry   → Agent 工具调用
+ * Phase 3: Context Manager → 项目上下文
+ * Phase 4: Desktop IPC     → 桌面应用通信
+ */
+
+// ============================================================
+// LLM Provider
+// ============================================================
+
+export interface Message {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | ContentBlock[];
+  tool_call_id?: string;
+  tool_calls?: ToolCall[];
+  name?: string;
+}
+
+export interface ContentBlock {
+  type: 'text' | 'image_url';
+  text?: string;
+  image_url?: { url: string };
+}
+
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string; // JSON string
+  };
+}
+
+export interface ChatOptions {
+  model: string;
+  maxTokens?: number;
+  temperature?: number;
+  tools?: ToolDefinition[];
+  stream?: boolean;
+}
+
+export interface ChatChunk {
+  content: string;
+  /** 当前 chunk 中的工具调用片段（跨 chunk 聚合后的完整状态） */
+  toolCalls?: ToolCall[];
+  finishReason: 'stop' | 'tool_calls' | 'length' | null;
+}
+
+export interface LLMProvider {
+  /** 流式对话 */
+  chat(messages: Message[], options: ChatOptions): AsyncIterable<ChatChunk>;
+  
+  /** 计算 token 数 */
+  countTokens(messages: Message[], model: string): Promise<number>;
+  
+  /** 是否支持 Function Calling */
+  supportsFunctionCalling(): boolean;
+}
+
+// ============================================================
+// Tool System
+// ============================================================
+
+export interface ToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>; // JSON Schema
+  };
+}
+
+export type RiskLevel = 'safe' | 'moderate' | 'dangerous';
+
+export interface Tool {
+  definition: ToolDefinition;
+  riskLevel: RiskLevel;
+  requiresApproval: boolean;
+  handler: (params: Record<string, unknown>, context: ToolContext) => Promise<ToolResult>;
+}
+
+export interface ToolContext {
+  workspacePath: string;
+  sessionId: string;
+  requestApproval: (message: string) => Promise<boolean>;
+}
+
+export interface ToolResult {
+  success: boolean;
+  output: string;
+  error?: string;
+  metadata?: Record<string, unknown>;
+}
+
+// ============================================================
+// Agent Loop
+// ============================================================
+
+export interface AgentState {
+  turns: number;
+  maxTurns: number;
+  status: 'idle' | 'thinking' | 'acting' | 'done' | 'error';
+}
+
+export type AgentEvent =
+  | { type: 'text'; content: string }
+  | { type: 'tool_start'; toolName: string; params: Record<string, unknown> }
+  | { type: 'tool_end'; toolName: string; result: ToolResult }
+  | { type: 'error'; message: string }
+  | { type: 'done' };
+
+export interface IAgentLoop {
+  run(userMessage: string): AsyncIterable<AgentEvent>;
+  getState(): AgentState;
+}
+
+// ============================================================
+// Context Manager
+// ============================================================
+
+export interface ProjectInfo {
+  type: 'node' | 'java' | 'python' | 'go' | 'rust' | 'unknown';
+  name: string;
+  rootPath: string;
+  configFiles: string[];
+  structSummary: string;
+}
+
+export interface FileContext {
+  path: string;
+  content: string;
+  relevance: number; // 0-1
+  tokens: number;
+}
+
+export interface ContextManager {
+  /** 检测项目信息 */
+  detectProject(): Promise<ProjectInfo>;
+
+  /** 搜索相关文件 */
+  findRelevantFiles(query: string, maxTokens: number): Promise<FileContext[]>;
+
+  /** 构建发送给 LLM 的消息列表 */
+  buildMessages(userInput: string): Promise<Message[]>;
+}
+
+// ============================================================
+// Session & Config
+// ============================================================
+
+export interface Conversation {
+  id: string;
+  title: string;
+  projectPath: string;
+  model: string;
+  messages: Message[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionManager {
+  createConversation(projectPath: string, model: string): Conversation;
+  getConversation(id: string): Conversation | null;
+  listConversations(projectPath?: string): Conversation[];
+  addMessage(conversationId: string, message: Message): void;
+  deleteConversation(id: string): void;
+}
+
+export interface AppConfig {
+  llm: {
+    provider: 'openai' | 'anthropic' | 'deepseek' | 'qwen';
+    apiKey: string;
+    baseURL: string;
+    model: string;
+    maxTokens: number;
+  };
+  workspace: {
+    allowedPaths: string[];
+    excludePatterns: string[];
+  };
+  agent: {
+    maxTurns: number;
+    toolTimeout: number;
+  };
+  security: {
+    blockedCommands: string[];
+    requireApproval: RiskLevel[];
+  };
+}
+
+export interface ConfigManager {
+  load(): AppConfig;
+  save(config: Partial<AppConfig>): void;
+  get(key: string): unknown;
+  set(key: string, value: unknown): void;
+}
+
+export { AppConfig as Config };
+
+// ---- 子模块导出 ----
+
+export { OpenAICompatibleProvider, LLM_PROVIDERS } from './llm/openai-compatible-provider';
+export type { LLMProviderName } from './llm/openai-compatible-provider';
+export { createProvider, createProviderFromEnv } from './llm/providers';
+export { buildSystemPrompt, DEFAULT_CONFIG } from './config/default-config';
+export { ToolRegistry } from './tools/tool-registry';
+export { createFileTools } from './tools/file-tools';
+export { bashTool } from './tools/bash-tool';
+export { createSearchTools } from './tools/search-tools';
+export { AgentLoop } from './agent/agent-loop';
+export type { AgentLoopConfig } from './agent/agent-loop';
