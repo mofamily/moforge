@@ -4,12 +4,11 @@
 
 | 文档类型 | 位置 | 命名 | 说明 |
 |---------|------|------|------|
-| 需求文档 | `.monkeycode/specs/{feature}/requirements.md` | EARS 规范 | 描述"做什么" |
-| 技术设计 | `.monkeycode/specs/{feature}/design.md` | 架构图 + 组件设计 | 描述"怎么做" |
-| 架构文档 | `.monkeycode/docs/architecture.md` | 项目级 | 整体架构说明 |
-| 学习指南 | `.monkeycode/docs/learning-guide.md` | 技术科普 | 新领域学习资料 |
+| 需求文档 | `设计文档/ai-coding-tool/requirements.md` | EARS 规范 | 描述"做什么" |
+| 技术设计 | `设计文档/ai-coding-tool/design.md` | 架构图 + 组件设计 | 描述"怎么做" |
+| 学习指南 | `学习文档/learning-guide.md` | 技术科普 | 新领域学习资料 |
 | 接口文档 | 代码内 JSDoc/JavaDoc | 标准注释 | 随代码维护 |
-| 变更记录 | `.monkeycode/specs/{feature}/CHANGELOG.md` | 日期 + 变更内容 | 每次调整记录 |
+| 变更记录 | `设计文档/ai-coding-tool/CHANGELOG.md` | 日期 + 变更内容 | 每次调整记录 |
 
 ## 设计文档编写规则
 

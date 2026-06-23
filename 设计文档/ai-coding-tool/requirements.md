@@ -239,6 +239,73 @@ Updated: 2026-06-23
 
 ---
 
+### 需求 R9: 模型管理与本地 LLM 支持
+
+**User Story:** AS 开发者，I want 能灵活切换不同的大语言模型（包括本地运行的 Ollama 模型），so that 我可以根据场景选择性价比最优的模型，且在没有网络的环境下也能使用 AI 编程助手。
+
+#### 验收标准
+
+1. 系统 SHALL 支持通过配置文件切换预置的云端模型（通义千问、DeepSeek、智谱 GLM、Moonshot、OpenAI 等）
+2. 系统 SHALL 支持自定义 Provider（用户指定 baseURL + apiKey + model）
+3. 系统 SHALL 支持对接 Ollama 本地模型（通过 Ollama 的 OpenAI 兼容端点）
+4. 系统 SHALL 在 apiKey 为空时不发送 Authorization 头（Ollama 默认无鉴权）
+5. 系统 SHALL 允许在对话运行时动态切换模型（/model 命令）
+6. 系统 SHALL 支持列出可用模型和当前使用的模型（/models 命令）
+7. 系统 SHALL 验证模型连接可用性（快速 ping 检查 /models 端点）
+8. 系统 SHALL 将模型配置持久化到配置文件，下次启动时自动加载
+
+#### 需要掌握的知识
+
+| 知识领域 | 具体内容 | 难度 | 与你现有技能的关系 |
+|----------|----------|------|---------------------|
+| Ollama | 本地 LLM 运行平台，通过 `ollama pull qwen2.5:7b` 拉取模型 | 低 | 类似 Docker 镜像管理 |
+| Ollama API | 提供 OpenAI 兼容端点 `http://localhost:11434/v1` | 低 | 与云端 API 完全相同的格式 |
+| 模型切换策略 | 不同模型的能力差异、价格差异、适用场景 | 中 | 理解模型能力的 trade-off |
+| 无鉴权 API | Ollama 默认无 API Key，需处理 Authorization header 的条件发送 | 低 | 条件逻辑，Java/TS 基础 |
+
+#### Ollama 简介（Java + Vue 开发者视角）
+
+Ollama 是一个在本地运行大语言模型的工具，类比 Docker：
+- `ollama pull qwen2.5:7b` 类似于 `docker pull image`
+- `ollama run qwen2.5:7b` 类似于 `docker run`
+- Ollama 启动后在 `localhost:11434` 提供 REST API，并提供 OpenAI 兼容端点 `/v1`
+
+Ollama 的 OpenAI 兼容端点意味着：代码中只需把 `baseURL` 从 `https://api.deepseek.com/v1` 改为 `http://localhost:11434/v1`，apiKey 传任意非空字符串（如 "ollama"），其余逻辑完全不变。
+
+#### 配置文件扩展
+
+```json
+// ~/.ai-coding-tool/config.json 新增 providers 和 activeProvider 字段
+{
+  "defaultProvider": "ollama-qwen",
+  "providers": {
+    "deepseek": {
+      "type": "openai-compatible",
+      "baseURL": "https://api.deepseek.com/v1",
+      "apiKey": "${DEEPSEEK_API_KEY}",
+      "model": "deepseek-chat",
+      "description": "DeepSeek 云端模型"
+    },
+    "ollama-qwen": {
+      "type": "openai-compatible",
+      "baseURL": "http://localhost:11434/v1",
+      "apiKey": "ollama",
+      "model": "qwen2.5:7b",
+      "description": "本地 Ollama 通义千问 2.5 7B"
+    },
+    "ollama-llama": {
+      "type": "openai-compatible",
+      "baseURL": "http://localhost:11434/v1",
+      "apiKey": "ollama",
+      "model": "llama3:8b",
+      "description": "本地 Ollama Llama 3 8B"
+    }
+  }
+}
+```
+
+---
+
 ## 总体知识体系总结
 
 ### 你已有的优势技能（可直接复用）
@@ -271,8 +338,9 @@ Updated: 2026-06-23
 第 5-6 周：完整工具系统 + CLI 界面
 第 7-8 周：项目上下文 + 代码搜索
 第 9-10 周：安全系统 + 会话管理
-第 11-14 周：桌面应用封装（Vue + Electron/Tauri）
-第 15-16 周：打包、签名、安装器制作
+第 11-12 周：模型管理 + 本地模型（Ollama）支持
+第 13-16 周：桌面应用封装（Vue + Electron/Tauri）
+第 17-18 周：打包、签名、安装器制作
 ```
 
 ---

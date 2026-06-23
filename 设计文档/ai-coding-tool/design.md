@@ -38,17 +38,23 @@ ai-tool-java/
 
 ## 国内 LLM 对接方案
 
-国内模型统一通过 **OpenAI 兼容协议** 对接，一套代码覆盖多个模型：
+国内模型统一通过 **OpenAI 兼容协议** 对接，一套代码覆盖多个模型（含本地模型）：
 
-| 模型 | API 端点 | 兼容 OpenAI 协议 |
-|------|----------|-------------------|
-| 通义千问 (Qwen) | dashscope.aliyuncs.com/compatible-mode/v1 | 是 |
-| DeepSeek | api.deepseek.com/v1 | 是 |
-| 智谱 GLM | open.bigmodel.cn/api/paas/v4 | 是 |
-| Moonshot (Kimi) | api.moonshot.cn/v1 | 是 |
-| 零一万物 | api.lingyiwanwu.com/v1 | 是 |
+| 模型 | API 端点 | 兼容 OpenAI 协议 | 备注 |
+|------|----------|-------------------|------|
+| 通义千问 (Qwen) | dashscope.aliyuncs.com/compatible-mode/v1 | 是 | 云端 API |
+| DeepSeek | api.deepseek.com/v1 | 是 | 云端 API |
+| 智谱 GLM | open.bigmodel.cn/api/paas/v4 | 是 | 云端 API |
+| Moonshot (Kimi) | api.moonshot.cn/v1 | 是 | 云端 API |
+| 零一万物 | api.lingyiwanwu.com/v1 | 是 | 云端 API |
+| **Ollama (本地)** | **localhost:11434/v1** | **是** | **本地运行，无需 API Key** |
 
 **关键设计**：LLM Provider 接口统一为 OpenAI Chat Completions 格式，通过 `baseURL` 参数切换服务商。
+Ollama 的关键差异在于：
+- baseURL 指向 `http://localhost:11434/v1`（本地地址）
+- apiKey 可为任意非空字符串（Ollama 默认不校验）
+- 模型名使用 Ollama 格式（如 `qwen2.5:7b`、`llama3:8b`），而非云端模型名
+
 如需对接 Anthropic Claude（非 OpenAI 协议），需单独实现 Anthropic Messages API Provider。
 
 ## 总体架构
@@ -136,7 +142,7 @@ graph TD
 
 ### 1. LLM Provider 层
 
-负责与各类大语言模型 API 通信。
+负责与各类大语言模型 API 通信，支持云端 API 和本地模型。
 
 ```
 interface LLMProvider {
@@ -145,7 +151,7 @@ interface LLMProvider {
   supportsFunctionCalling(): boolean;
 }
 
-class OpenAIProvider implements LLMProvider { ... }
+class OpenAICompatibleProvider implements LLMProvider { ... }
 class AnthropicProvider implements LLMProvider { ... }
 class OpenRouterProvider implements LLMProvider { ... }
 ```
@@ -155,6 +161,61 @@ class OpenRouterProvider implements LLMProvider { ... }
 - 流式响应统一为 AsyncIterator 接口
 - 自动重试与指数退避（429 Rate Limit）
 - Provider 通过配置注册，支持热切换
+- 支持自定义 Provider（用户指定 baseURL + apiKey + model）
+
+#### 模型切换机制
+
+系统维护一个 **Provider 注册表**，每个 Provider 有唯一标识（如 `deepseek`、`ollama-qwen`）。
+切换模型时只需更换 active Provider 标识，底层 HTTP 客户端参数（baseURL、apiKey、model）自动更新。
+
+```
+config.json:
+{
+  "activeProvider": "ollama-qwen",
+  "providers": {
+    "deepseek": { "baseURL": "https://api.deepseek.com/v1", "apiKey": "sk-xxx", "model": "deepseek-chat" },
+    "ollama-qwen": { "baseURL": "http://localhost:11434/v1", "apiKey": "ollama", "model": "qwen2.5:7b" },
+    "ollama-llama": { "baseURL": "http://localhost:11434/v1", "apiKey": "ollama", "model": "llama3:8b" }
+  }
+}
+```
+
+运行时切换：
+```
+> /model ollama-llama       # 切换到本地 Llama 3 8B
+> /model deepseek           # 切换到云端 DeepSeek
+> /models                   # 列出所有可用模型及其状态
+```
+
+#### Ollama 本地模型对接方案
+
+Ollama 提供了与 OpenAI 完全兼容的 `/v1` 端点，因此 **无需新写 Provider 类**。
+`OpenAICompatibleProvider` 可直接对接 Ollama，只需：
+
+1. **baseURL** 设为 `http://localhost:11434/v1`
+2. **apiKey** 传入任意非空字符串（Ollama 默认不校验，但 OpenAI 客户端库要求非空）
+3. **model** 使用 Ollama 模型名称（如 `qwen2.5:7b`、`llama3:8b`、`codellama:7b`）
+
+```typescript
+// 对 Ollama 使用 OpenAI 兼容 Provider（TypeScript）
+const ollamaProvider = new OpenAICompatibleProvider('ollama', 'ollama', 'qwen2.5:7b');
+// 实际发往 http://localhost:11434/v1/chat/completions
+
+// Java 同理
+var ollamaProvider = new OpenAICompatibleProvider("ollama", "http://localhost:11434/v1", "qwen2.5:7b");
+```
+
+**Ollama 使用的两个关键差异处理**：
+
+1. **无鉴权模式**：Ollama 默认不需要 API Key。OpenAI 兼容客户端库（TS 的 `openai` npm 包）在 apiKey 为空时会抛异常，因此传入 `"ollama"` 作为占位符。Ollama 服务端会忽略 Authorization 头。
+
+2. **模型发现**：Ollama 提供 `/api/tags` 端点列出本地已拉取的模型。可通过此端点验证连接并获取可用模型列表：
+   ```
+   GET http://localhost:11434/api/tags
+   → {"models":[{"name":"qwen2.5:7b"},{"name":"llama3:8b"}]}
+   ```
+
+3. **本地优先策略**：当检测到 `localhost:11434` 可连通时，自动将 Ollama 模型加入可用列表。环境变量 `OLLAMA_HOST` 可覆盖默认地址。
 
 ### 2. Agent Loop 核心
 
@@ -307,6 +368,27 @@ src/
 ---
 
 ## 数据模型
+
+### AppConfig（应用配置）
+
+```
+{
+  activeProvider: string,                         // 当前使用的 Provider 标识
+  providers: Record<string, ProviderConfig>,      // Provider 注册表
+  workspace: { allowedPaths, excludePatterns },
+  agent: { maxTurns, toolTimeout },
+  security: { blockedCommands, requireApproval }
+}
+
+// 单个 Provider 的配置
+{
+  type: 'openai-compatible',     // Provider 类型
+  baseURL: string,               // API 端点 URL
+  apiKey: string,                // API 密钥（可空字符串表无需鉴权）
+  model: string,                 // 模型名称
+  description?: string           // 用户可读描述
+}
+```
 
 ### Conversation（对话）
 
@@ -462,7 +544,8 @@ CREATE TABLE config (
 ├── Agent Loop 完整实现
 ├── 安全沙箱 v0（路径限制 + 命令黑名单）
 ├── 项目上下文自动检测
-└── 对话历史持久化（SQLite）
+├── 对话历史持久化（SQLite）
+└── 模型管理（自定义 Provider + Ollama 本地模型 + /model 切换命令）
 ```
 
 ### Phase 3: CLI 产品化（第 9-12 周）
@@ -473,7 +556,7 @@ CREATE TABLE config (
 交付物：
 ├── Ink 终端 UI（Markdown 渲染、代码高亮）
 ├── 命令补全 + 历史搜索
-├── 配置面板（API Key、模型选择）
+├── 配置面板（API Key、模型选择、模型列表）
 ├── 会话管理（多会话切换、恢复）
 ├── MCP 协议支持（可选）
 ├── 规则系统（.aitoolrc）
