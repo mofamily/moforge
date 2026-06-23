@@ -14,6 +14,29 @@
 
 不是简单的聊天机器人，而是能真正动手修改代码、执行任务的 AI Agent。
 
+## 支持的模型
+
+### 云端模型（需要 API Key）
+
+| 标识 | 模型 | 提供商 | 说明 |
+|------|------|--------|------|
+| `qwen` | qwen-plus | 阿里云通义千问 | 中文能力强，性价比高 |
+| `deepseek` | deepseek-chat | DeepSeek | 编程能力强，价格便宜 |
+| `zhipu` | glm-4-flash | 智谱 AI | 多模态支持好 |
+| `moonshot` | moonshot-v1-8k | Moonshot (Kimi) | 超长上下文 |
+| `openai` | gpt-4o-mini | OpenAI | 综合能力最强 |
+
+### 本地模型（免费，通过 Ollama 运行）
+
+| 模型 | 大小 | 推荐场景 | 拉取命令 |
+|------|------|----------|----------|
+| qwen2.5:7b | ~4.4GB | 中文编程（推荐） | `ollama pull qwen2.5:7b` |
+| llama3:8b | ~4.7GB | 通用编程 | `ollama pull llama3:8b` |
+| codellama:7b | ~3.8GB | 代码生成专用 | `ollama pull codellama:7b` |
+| deepseek-coder-v2:16b | ~8.9GB | 高质量代码（需好显卡） | `ollama pull deepseek-coder-v2:16b` |
+
+> Ollama 模型列表：https://ollama.com/search
+
 ## 技术栈
 
 项目采用双技术栈并行开发策略：
@@ -55,7 +78,9 @@
 - **TypeScript 版本**：Node.js >= 20、npm >= 10
 - **Java 版本**：JDK 17+、Maven 3.8+
 
-### 获取 LLM API Key
+### 获取 LLM API Key（两种方式任选）
+
+#### 方式一：使用云端 API（需要 API Key）
 
 任选一个国内服务商注册并获取 API Key：
 
@@ -65,6 +90,26 @@
 | DeepSeek | https://platform.deepseek.com/ | `DEEPSEEK_API_KEY` |
 | 智谱 GLM | https://open.bigmodel.cn/ | `ZHIPU_API_KEY` |
 
+#### 方式二：使用本地 Ollama 模型（免费，无需 API Key）
+
+[Ollama](https://ollama.com) 是一个在本地运行大语言模型的工具，无需联网，无需 API Key，数据完全保存在本地。
+
+```bash
+# 1. 安装 Ollama
+# 访问 https://ollama.com 下载并安装
+
+# 2. 拉取模型（Docker 类比：ollama pull = docker pull）
+ollama pull qwen2.5:7b        # 通义千问 2.5 7B（推荐，中文能力强）
+ollama pull llama3:8b          # Meta Llama 3 8B
+ollama pull codellama:7b       # 代码生成专用模型
+
+# 3. 确认模型已就绪
+ollama list
+
+# 4. 启动时使用 Ollama
+./start.sh -p ollama -m qwen2.5:7b
+```
+
 ### 启动 TypeScript 版本
 
 ```bash
@@ -72,14 +117,16 @@
 cd ai-coding-tool-ts
 npm install
 
-# 设置 API Key（以 DeepSeek 为例）
+# 方式一：使用云端 API Key
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxx
-
-# 启动对话
 ./start.sh -p deepseek
+
+# 方式二：使用本地 Ollama（无需 API Key，需先运行 ollama serve）
+./start.sh -p ollama -m qwen2.5:7b
 
 # 或直接使用 npm
 npx tsx packages/cli/src/index.ts chat -p deepseek -k sk-xxxxxxxxxxxxx
+npx tsx packages/cli/src/index.ts chat -p ollama -m qwen2.5:7b -k ollama
 ```
 
 ### 启动 Java 版本
@@ -89,11 +136,12 @@ npx tsx packages/cli/src/index.ts chat -p deepseek -k sk-xxxxxxxxxxxxx
 cd ai-coding-tool-java
 mvn compile
 
-# 设置 API Key
+# 方式一：使用云端 API Key
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxx
-
-# 启动对话
 ./start.sh -p deepseek
+
+# 方式二：使用本地 Ollama
+./start.sh -p ollama -m qwen2.5:7b
 
 # 或直接使用 Maven
 mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.args="-p deepseek"
@@ -106,13 +154,44 @@ mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.a
 | 输入文本然后回车 | 发送消息给 AI |
 | `/exit` | 退出程序 |
 | `/clear` | 清空对话历史 |
+| `/model <name>` | 切换使用的模型（如 `/model ollama-qwen`） |
+| `/models` | 列出所有已配置的可用模型 |
+
+### 模型切换
+
+工具支持在配置文件中预定义多个模型（云端或本地），运行时通过命令切换：
+
+```json
+// ~/.ai-coding-tool/config.json
+{
+  "activeProvider": "ollama-qwen",
+  "providers": {
+    "deepseek": {
+      "baseURL": "https://api.deepseek.com/v1",
+      "apiKey": "sk-xxx",
+      "model": "deepseek-chat"
+    },
+    "ollama-qwen": {
+      "baseURL": "http://localhost:11434/v1",
+      "apiKey": "ollama",
+      "model": "qwen2.5:7b"
+    }
+  }
+}
+```
+
+启动时指定模型：
+```bash
+./start.sh -p ollama -m qwen2.5:7b     # 使用本地 Ollama 千问
+./start.sh -p deepseek                   # 使用云端 DeepSeek
+```
 
 ## 开发阶段
 
 | 阶段 | 状态 | 内容 |
 |------|------|------|
 | Phase 1 | 已完成 | LLM 对接 + 流式对话 REPL |
-| Phase 2 | 进行中 | 工具系统（读写文件、搜索、命令执行） |
+| Phase 2 | 进行中 | 工具系统（读写文件、搜索、命令执行）+ 模型管理（自定义 Provider、Ollama 本地模型） |
 | Phase 3 | 未开始 | CLI 产品化（TUI 界面、会话管理） |
 | Phase 4 | 未开始 | 桌面应用封装（Windows .exe 安装包） |
 
