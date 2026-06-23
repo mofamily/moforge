@@ -31,6 +31,7 @@ public class AgentLoopImpl {
     private final String model;
     private final int maxTurns;
     private final int maxContextTokens;
+    private final long toolTimeoutMs;
     private final String workspacePath;
 
     /** 对话历史 */
@@ -41,6 +42,7 @@ public class AgentLoopImpl {
     private String status = "idle";
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
+    private static final long DEFAULT_TOOL_TIMEOUT_MS = 120_000;
 
     public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
                           String model, int maxTurns, String workspacePath) {
@@ -49,11 +51,18 @@ public class AgentLoopImpl {
 
     public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
                           String model, int maxTurns, int maxContextTokens, String workspacePath) {
+        this(provider, toolRegistry, model, maxTurns, maxContextTokens, DEFAULT_TOOL_TIMEOUT_MS, workspacePath);
+    }
+
+    public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
+                          String model, int maxTurns, int maxContextTokens,
+                          long toolTimeoutMs, String workspacePath) {
         this.provider = provider;
         this.toolRegistry = toolRegistry;
         this.model = model;
         this.maxTurns = maxTurns;
         this.maxContextTokens = maxContextTokens;
+        this.toolTimeoutMs = toolTimeoutMs;
         this.workspacePath = workspacePath;
     }
 
@@ -198,18 +207,27 @@ public class AgentLoopImpl {
 
                     for (ToolCall tc : finalToolCalls) {
                         String toolName = tc.function().name();
-                        Map<String, Object> params;
-                        try {
-                            params = new com.fasterxml.jackson.databind.ObjectMapper()
-                                    .readValue(tc.function().arguments(), Map.class);
-                        } catch (Exception e) {
-                            params = Map.of();
-                        }
+                        Map<String, Object> params = parseToolParams(tc);
 
                         handler.onEvent(new ToolStartEvent(toolName, params));
 
-                        ToolResult result = toolRegistry.execute(toolName, params,
-                                new ToolContext(workspacePath, "default"));
+                        final String fToolName = toolName;
+                        final Map<String, Object> finalParams = params;
+                        ToolResult result;
+                        try {
+                            result = CompletableFuture
+                                    .supplyAsync(() -> toolRegistry.execute(fToolName, finalParams,
+                                            new ToolContext(workspacePath, "default")))
+                                    .orTimeout(toolTimeoutMs, TimeUnit.MILLISECONDS)
+                                    .join();
+                        } catch (CompletionException e) {
+                            var cause = e.getCause();
+                            result = new ToolResult(false, "",
+                                    cause != null ? cause.getMessage() : "工具执行超时 (" + toolTimeoutMs / 1000 + "s)");
+                        } catch (Exception e) {
+                            result = new ToolResult(false, "",
+                                    "工具执行异常: " + e.getMessage());
+                        }
 
                         handler.onEvent(new ToolEndEvent(toolName, result));
 
@@ -253,6 +271,16 @@ public class AgentLoopImpl {
 
     public int getTurns() { return turns; }
     public String getStatus() { return status; }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseToolParams(ToolCall tc) {
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readValue(tc.function().arguments(), Map.class);
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
 
     private static String getSystemPrompt() {
         return """

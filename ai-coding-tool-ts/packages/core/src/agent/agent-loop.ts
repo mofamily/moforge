@@ -34,7 +34,7 @@ import type {
   ToolRegistry,
   ToolCall,
 } from '../index';
-import { buildSystemPrompt } from '../config/default-config';
+import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -44,6 +44,7 @@ export interface AgentLoopConfig {
   model: string;
   maxTurns?: number;
   maxContextTokens?: number;
+  toolTimeout?: number;
   workspacePath?: string;
   requestApproval?: (message: string) => Promise<boolean>;
 }
@@ -54,6 +55,7 @@ export class AgentLoop {
   private model: string;
   private maxTurns: number;
   private maxContextTokens: number;
+  private toolTimeout: number;
   private workspacePath: string;
   private requestApproval?: (message: string) => Promise<boolean>;
   private messages: Message[] = [];
@@ -65,6 +67,7 @@ export class AgentLoop {
     this.model = config.model;
     this.maxTurns = config.maxTurns || 30;
     this.maxContextTokens = config.maxContextTokens || DEFAULT_MAX_CONTEXT_TOKENS;
+    this.toolTimeout = config.toolTimeout || DEFAULT_CONFIG.agent.toolTimeout;
     this.workspacePath = config.workspacePath || process.cwd();
     this.requestApproval = config.requestApproval;
     this.state.maxTurns = this.maxTurns;
@@ -239,26 +242,48 @@ export class AgentLoop {
 
           yield { type: 'tool_start', toolName, params };
 
-          const result = await this.toolRegistry.execute(
-            toolName,
-            params,
-            {
-              workspacePath: this.workspacePath,
-              sessionId: 'default',
-              requestApproval: this.requestApproval || (async () => true),
-            },
-          );
+          // 工具执行超时保护
+          const timeoutMs = this.toolTimeout;
+          try {
+            const result = await Promise.race([
+              this.toolRegistry.execute(toolName, params, {
+                workspacePath: this.workspacePath,
+                sessionId: 'default',
+                requestApproval: this.requestApproval || (async () => true),
+              }),
+              new Promise<never>((_, reject) =>
+                setTimeout(
+                  () => reject(new Error(`工具 ${toolName} 执行超时 (${timeoutMs / 1000}s)`)),
+                  timeoutMs,
+                ),
+              ),
+            ]);
 
-          yield { type: 'tool_end', toolName, result };
+            yield { type: 'tool_end', toolName, result };
 
-          // 将工具执行结果加入对话历史
-          this.messages.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            content: result.success
-              ? result.output
-              : `错误: ${result.error}`,
-          });
+            this.messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: result.success
+                ? result.output
+                : `错误: ${result.error}`,
+            });
+          } catch (timeoutErr: unknown) {
+            const timeoutMsg =
+              timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
+            const timeoutResult = {
+              success: false,
+              output: '',
+              error: timeoutMsg,
+            };
+            yield { type: 'tool_end', toolName, result: timeoutResult };
+
+            this.messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: `错误: ${timeoutMsg}`,
+            });
+          }
         }
 
         // 工具执行完毕，继续下一轮循环
