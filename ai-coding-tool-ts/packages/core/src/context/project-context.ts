@@ -13,12 +13,17 @@ const PROJECT_MARKERS: Record<string, string> = {
   'go.mod': 'go',
   'Cargo.toml': 'rust',
   'Cargo.lock': 'rust',
+  'composer.json': 'php',
+  'Gemfile': 'ruby',
+  '*.csproj': 'dotnet',
+  '*.sln': 'dotnet',
 };
 
 export class ProjectContextManager {
   private rootPath: string;
   private projectInfo: ProjectInfo | null = null;
   private fileIndex: Map<string, string> = new Map();
+  private gitignorePatterns: string[] = [];
 
   constructor(rootPath: string = process.cwd()) {
     this.rootPath = path.resolve(rootPath);
@@ -35,7 +40,11 @@ export class ProjectContextManager {
     const configFiles: string[] = [];
 
     for (const [marker, type] of Object.entries(PROJECT_MARKERS)) {
-      if (files.includes(marker)) {
+      const isGlob = marker.includes('*');
+      const found = isGlob
+        ? files.some((f) => f.endsWith(marker.replace('*', '')))
+        : files.includes(marker);
+      if (found) {
         projectType = type as ProjectInfo['type'];
         configFiles.push(marker);
       }
@@ -44,7 +53,6 @@ export class ProjectContextManager {
     const name = path.basename(this.rootPath);
     this.projectInfo = { type: projectType, name, rootPath: this.rootPath, configFiles, structSummary: '' };
 
-    // Build a brief structural summary
     if (projectType !== 'unknown') {
       this.projectInfo.structSummary = await this.buildSummary(projectType);
     }
@@ -66,16 +74,68 @@ export class ProjectContextManager {
       const entries = await fs.readdir(this.rootPath, { withFileTypes: true });
       const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'target').map((e) => e.name);
       const topFiles = entries.filter((e) => e.isFile() && !e.name.startsWith('.')).map((e) => e.name);
-      return `Type: ${type}, Dirs: ${dirs.slice(0, 8).join(', ')}, Files: ${topFiles.slice(0, 8).join(', ')}`;
+      const configSummary = await this.readConfigSummary(type);
+      return `Type: ${type}, Dirs: ${dirs.slice(0, 8).join(', ')}, Files: ${topFiles.slice(0, 8).join(', ')}${configSummary ? '\nConfig: ' + configSummary : ''}`;
     } catch {
       return `Type: ${type}`;
     }
   }
 
   /**
+   * 深度读取项目配置文件，提取依赖、脚本、框架等关键信息。
+   */
+  private async readConfigSummary(type: string): Promise<string> {
+    try {
+      switch (type) {
+        case 'node': {
+          const pkgRaw = await fs.readFile(path.join(this.rootPath, 'package.json'), 'utf-8');
+          const pkg = JSON.parse(pkgRaw);
+          const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+          const depNames = Object.keys(deps).slice(0, 20).join(', ');
+          const scripts = Object.keys(pkg.scripts || {}).slice(0, 10).join(', ');
+          return `Name: ${pkg.name || 'unknown'}, Deps: ${depNames}${scripts ? ', Scripts: ' + scripts : ''}`;
+        }
+        case 'java': {
+          const pomPath = path.join(this.rootPath, 'pom.xml');
+          const pomRaw = await fs.readFile(pomPath, 'utf-8');
+          const artifactMatch = pomRaw.match(/<artifactId>(\S+)<\/artifactId>/);
+          const deps = [...pomRaw.matchAll(/<groupId>(\S+)<\/groupId>/g)].map(m => m[1]).slice(0, 10).join(', ');
+          return `Artifact: ${artifactMatch?.[1] || 'unknown'}, Groups: ${deps}`;
+        }
+        case 'python': {
+          const reqPath = path.join(this.rootPath, 'requirements.txt');
+          if (await this.fileExists(reqPath)) {
+            const deps = (await fs.readFile(reqPath, 'utf-8')).split('\n').filter(l => l.trim() && !l.startsWith('#')).slice(0, 15).join(', ');
+            return `Deps: ${deps}`;
+          }
+          return '';
+        }
+        case 'go': {
+          const modRaw = await fs.readFile(path.join(this.rootPath, 'go.mod'), 'utf-8');
+          const modMatch = modRaw.match(/module\s+(\S+)/);
+          return `Module: ${modMatch?.[1] || 'unknown'}`;
+        }
+        case 'rust': {
+          const cargoRaw = await fs.readFile(path.join(this.rootPath, 'Cargo.toml'), 'utf-8');
+          const nameMatch = cargoRaw.match(/name\s*=\s*"(\S+)"/);
+          return `Crate: ${nameMatch?.[1] || 'unknown'}`;
+        }
+        default:
+          return '';
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  private async fileExists(p: string): Promise<boolean> {
+    try { await fs.access(p); return true; } catch { return false; }
+  }
+
+  /**
    * 搜索相关文件（基于关键词匹配文件路径和名称）
    */
-  async findRelevantFiles(query: string, maxTokens: number): Promise<FileContext[]> {
+  async findRelevantFiles(query: string, _maxTokens: number): Promise<FileContext[]> {
     if (this.fileIndex.size === 0) {
       await this.buildIndex();
     }
@@ -100,11 +160,47 @@ export class ProjectContextManager {
   }
 
   /**
-   * 构建文件索引（排除 node_modules, .git, dist, target 等）
+   * 构建文件索引（排除 .gitignore 规则 + node_modules/.git/dist/target 等）
    */
   private async buildIndex(): Promise<void> {
-    const exclude = new Set(['node_modules', '.git', 'dist', 'target', 'build', '.next', 'coverage']);
+    await this.loadGitignore();
+    const exclude = new Set(['node_modules', '.git', 'dist', 'target', 'build', '.next', 'coverage', '__pycache__', '.venv', 'vendor']);
     await this.walkDir(this.rootPath, exclude);
+  }
+
+  /**
+   * 加载并解析 .gitignore 文件
+   */
+  private async loadGitignore(): Promise<void> {
+    try {
+      const raw = await fs.readFile(path.join(this.rootPath, '.gitignore'), 'utf-8');
+      this.gitignorePatterns = raw
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#'))
+        .map((p) => p.replace(/\/+$/, '')); // strip trailing slashes
+    } catch {
+      this.gitignorePatterns = [];
+    }
+  }
+
+  /**
+   * 检查路径是否匹配 .gitignore 规则
+   */
+  private matchesGitignore(relativePath: string): boolean {
+    for (const pattern of this.gitignorePatterns) {
+      if (pattern.startsWith('/')) {
+        if (relativePath === pattern.slice(1) || relativePath.startsWith(pattern.slice(1) + '/')) return true;
+      } else if (pattern.endsWith('/')) {
+        if (relativePath === pattern.slice(0, -1) || relativePath.startsWith(pattern.slice(0, -1) + '/')) return true;
+      } else if (pattern.includes('*')) {
+        const regex = new RegExp('^' + pattern.replace(/\./g, '\\.').replace(/\*/g, '.*') + '$');
+        if (regex.test(relativePath) || regex.test(relativePath.split('/').pop() || '')) return true;
+      } else {
+        if (relativePath === pattern || relativePath.startsWith(pattern + '/') || relativePath.endsWith('/' + pattern)) return true;
+      }
+    }
+    return false;
   }
 
   private async walkDir(dir: string, exclude: Set<string>): Promise<void> {
@@ -113,12 +209,14 @@ export class ProjectContextManager {
       for (const entry of entries) {
         if (entry.name.startsWith('.') || exclude.has(entry.name)) continue;
         const fullPath = path.join(dir, entry.name);
+        const relative = path.relative(this.rootPath, fullPath);
+        if (this.matchesGitignore(relative)) continue;
         if (entry.isDirectory()) {
           await this.walkDir(fullPath, exclude);
-        } else if (entry.isFile() && /\.(ts|js|java|py|go|rs|vue|jsx|tsx|json|xml|yaml|yml|md|css|html)$/i.test(entry.name)) {
+        } else if (entry.isFile() && /\.(ts|js|java|py|go|rs|vue|jsx|tsx|json|xml|yaml|yml|md|css|html|toml|gradle|kts)$/i.test(entry.name)) {
           try {
             const content = await fs.readFile(fullPath, 'utf-8');
-            this.fileIndex.set(path.relative(this.rootPath, fullPath), content);
+            this.fileIndex.set(relative, content);
           } catch { /* skip unreadable files */ }
         }
       }
