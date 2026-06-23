@@ -1,0 +1,19 @@
+{
+  "name": "ai-coding-tool-ts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI 编程助手 - TypeScript 实现（CLI 优先，后续封装 Tauri 桌面应用）",
+  "workspaces": [
+    "packages/core",
+    "packages/cli",
+    "packages/desktop"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w packages/cli",
+    "build": "npm run build -w packages/core && npm run build -w packages/cli",
+    "test": "npm run test -w packages/core"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

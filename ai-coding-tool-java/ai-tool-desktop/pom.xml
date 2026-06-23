@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.aitool</groupId>
+        <artifactId>ai-coding-tool-java</artifactId>
+        <version>0.1.0</version>
+    </parent>
+
+    <artifactId>ai-tool-desktop</artifactId>
+    <name>AI Tool Desktop</name>
+    <description>AI 编程助手桌面应用 - JavaFX</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.aitool</groupId>
+            <artifactId>ai-tool-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- JavaFX (通过模块路径提供) -->
+        <!-- 测试 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- jpackage 打包为 .exe 安装包 -->
+            <plugin>
+                <groupId>org.panteleyev</groupId>
+                <artifactId>jpackage-maven-plugin</artifactId>
+                <version>1.6.1</version>
+                <!-- Phase 4 桌面阶段启用 -->
+            </plugin>
+        </plugins>
+    </build>
+</project>
