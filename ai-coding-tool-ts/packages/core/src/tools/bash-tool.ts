@@ -38,6 +38,13 @@ const BLOCKED_PATTERNS = [
   /curl.*\|\s*sh/,       // 下载并执行脚本
 ];
 
+/**
+ * 安全命令白名单。
+ * 如果配置了白名单（非空数组），则只允许匹配白名单的命令，
+ * 黑名单不再生效。白名单为空时，使用黑名单模式。
+ */
+const ALLOWED_PATTERNS: RegExp[] = [];
+
 export const bashTool: Tool = {
   definition: {
     type: 'function' as const,
@@ -72,14 +79,25 @@ export const bashTool: Tool = {
     const command = params.command as string;
     const timeoutSec = (params.timeout as number) || 120;
 
-    // 安全检查：匹配命令黑名单
-    for (const pattern of BLOCKED_PATTERNS) {
-      if (pattern.test(command)) {
+    // 安全检查：白名单模式 > 黑名单模式
+    if (ALLOWED_PATTERNS.length > 0) {
+      const allowed = ALLOWED_PATTERNS.some((p) => p.test(command));
+      if (!allowed) {
         return {
           success: false,
           output: '',
-          error: `命令被安全策略拒绝。匹配到危险模式: ${pattern}`,
+          error: '命令不在安全白名单中。当前仅允许特定命令模式执行。',
         };
+      }
+    } else {
+      for (const pattern of BLOCKED_PATTERNS) {
+        if (pattern.test(command)) {
+          return {
+            success: false,
+            output: '',
+            error: `命令被安全策略拒绝。匹配到危险模式: ${pattern}`,
+          };
+        }
       }
     }
 

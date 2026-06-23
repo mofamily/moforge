@@ -24,7 +24,7 @@ import type { Tool, ToolContext, ToolResult } from '../index';
  * 创建所有文件工具
  */
 export function createFileTools(): Tool[] {
-  return [readFileTool, writeFileTool, editFileTool, listFilesTool];
+  return [readFileTool, writeFileTool, editFileTool, listFilesTool, deleteFileTool];
 }
 
 /**
@@ -258,7 +258,7 @@ const editFileTool: Tool = {
           oldLength: oldString.length,
           newLength: newString.length,
           changeType: oldString.length > newString.length ? '删除' : '新增',
-        },
+        }
       };
     } catch (error: unknown) {
       return {
@@ -269,6 +269,50 @@ const editFileTool: Tool = {
     }
   },
 };
+
+// ---- 删除文件工具 ----
+
+const deleteFileTool: Tool = {
+  definition: {
+    type: 'function' as const,
+    function: {
+      name: 'delete_file',
+      description: '删除指定文件。此操作不可逆，需要用户确认。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '要删除的文件路径（相对于项目根目录）',
+          },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  riskLevel: 'dangerous',
+  requiresApproval: true,
+  handler: async (params, context) => {
+    const filePath = params.path as string;
+    if (!filePath) return { success: false, output: '', error: '缺少 path 参数' };
+
+    try {
+      const absolutePath = resolveSafePath(filePath, context.workspacePath);
+      if (!fs.existsSync(absolutePath)) {
+        return { success: false, output: '', error: `文件不存在: ${filePath}` };
+      }
+      await fs.promises.unlink(absolutePath);
+      return { success: true, output: `文件已删除: ${filePath}` };
+    } catch (error: unknown) {
+      return {
+        success: false,
+        output: '',
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  },
+};
+
 
 // ---- 列出目录文件工具 ----
 

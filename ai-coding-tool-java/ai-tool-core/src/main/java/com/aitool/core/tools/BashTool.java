@@ -17,6 +17,9 @@ import java.util.regex.Pattern;
  */
 public class BashTool {
 
+    /** 安全命令白名单（如果非空，则只允许白名单命令，黑名单不生效） */
+    private static final List<Pattern> ALLOWED_PATTERNS = List.of();
+
     /** 危险命令黑名单正则 */
     private static final List<Pattern> BLOCKED_PATTERNS = List.of(
         Pattern.compile("rm\\s+-rf\\s+/"),
@@ -58,11 +61,20 @@ public class BashTool {
                         ? ((Number) params.get("timeout")).intValue()
                         : 120;
 
-                // 安全检查
-                for (Pattern pattern : BLOCKED_PATTERNS) {
-                    if (pattern.matcher(command).find()) {
+                // 安全检查：白名单模式 > 黑名单模式
+                if (!ALLOWED_PATTERNS.isEmpty()) {
+                    boolean allowed = ALLOWED_PATTERNS.stream()
+                            .anyMatch(p -> p.matcher(command).find());
+                    if (!allowed) {
                         return new ToolResult(false, "",
-                                "命令被安全策略拒绝。匹配到危险模式: " + pattern.pattern());
+                                "命令不在安全白名单中。当前仅允许特定命令模式执行。");
+                    }
+                } else {
+                    for (Pattern pattern : BLOCKED_PATTERNS) {
+                        if (pattern.matcher(command).find()) {
+                            return new ToolResult(false, "",
+                                    "命令被安全策略拒绝。匹配到危险模式: " + pattern.pattern());
+                        }
                     }
                 }
 

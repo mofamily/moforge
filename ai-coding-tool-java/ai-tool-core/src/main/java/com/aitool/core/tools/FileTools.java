@@ -22,7 +22,7 @@ public class FileTools {
      * 创建所有文件工具
      */
     public static List<Tool> createAll() {
-        return List.of(readFile(), writeFile(), editFile(), listFiles());
+        return List.of(readFile(), writeFile(), editFile(), listFiles(), deleteFile());
     }
 
     // ================================================================
@@ -230,6 +230,49 @@ public class FileTools {
                         }
                     }
                     return new ToolResult(true, sb.toString().trim(), null);
+                } catch (Exception e) {
+                    return new ToolResult(false, "", e.getMessage());
+                }
+            }
+        };
+    }
+
+    // ================================================================
+    // delete_file
+    // ================================================================
+    public static Tool deleteFile() {
+        return new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "delete_file",
+                    "删除指定文件。此操作不可逆，需要用户确认。",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "path", Map.of("type", "string", "description", "要删除的文件路径")
+                        ),
+                        "required", List.of("path")
+                    )
+                ));
+            }
+
+            @Override public RiskLevel riskLevel() { return RiskLevel.DANGEROUS; }
+            @Override public boolean requiresApproval() { return true; }
+
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                String filePath = (String) params.get("path");
+                if (filePath == null || filePath.isEmpty()) {
+                    return new ToolResult(false, "", "缺少 path 参数");
+                }
+                try {
+                    Path absolutePath = resolveSafePath(filePath, context.workspacePath());
+                    if (!Files.exists(absolutePath)) {
+                        return new ToolResult(false, "", "文件不存在: " + filePath);
+                    }
+                    Files.delete(absolutePath);
+                    return new ToolResult(true, "文件已删除: " + filePath, null);
                 } catch (Exception e) {
                     return new ToolResult(false, "", e.getMessage());
                 }
