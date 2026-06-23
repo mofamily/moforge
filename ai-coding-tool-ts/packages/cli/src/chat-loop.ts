@@ -17,6 +17,8 @@ import {
   createFileTools,
   bashTool,
   createSearchTools,
+  createGitTools,
+  createWebTools,
   AgentLoop,
   DEFAULT_CONFIG,
 } from '@ai-tool/core';
@@ -40,6 +42,8 @@ export async function startChatLoop(options: {
     toolRegistry.registerAll(createFileTools());
     toolRegistry.register(bashTool);
     toolRegistry.registerAll(createSearchTools());
+    toolRegistry.registerAll(createGitTools());
+    toolRegistry.registerAll(createWebTools());
     const workspacePath = options.workspacePath || process.cwd();
     return new AgentLoop({
       provider,
@@ -65,7 +69,7 @@ export async function startChatLoop(options: {
 
   console.log('AI Coding Tool (TypeScript) - Phase 2 Agent 模式');
   console.log(`Provider: ${currentProviderName} | Model: ${currentModel}`);
-  console.log(`Tools: ${agent.getTools ? 'read_file, write_file, edit_file, list_files, bash, grep, glob' : ''}`);
+  console.log(`Tools: read_file, write_file, edit_file, list_files, bash, grep, glob, git_status, git_diff, git_log, web_search, web_fetch`);
   console.log('输入消息开始对话，输入 /exit 退出，输入 /clear 清空历史');
   console.log('/model <name> 切换模型  /models 列出可用模型');
   console.log('');

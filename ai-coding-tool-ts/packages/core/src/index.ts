@@ -211,5 +211,7 @@ export { ToolRegistry } from './tools/tool-registry';
 export { createFileTools } from './tools/file-tools';
 export { bashTool } from './tools/bash-tool';
 export { createSearchTools } from './tools/search-tools';
+export { createGitTools } from './tools/git-tools';
+export { createWebTools } from './tools/web-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';

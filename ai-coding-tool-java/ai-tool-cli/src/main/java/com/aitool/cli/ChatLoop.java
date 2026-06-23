@@ -42,6 +42,8 @@ public class ChatLoop {
         toolRegistry.registerAll(FileTools.createAll());
         toolRegistry.register(BashTool.create());
         toolRegistry.registerAll(SearchTools.createAll());
+        toolRegistry.registerAll(GitTools.createAll());
+        toolRegistry.registerAll(WebTools.createAll());
         return new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
     }
 
@@ -62,7 +64,7 @@ public class ChatLoop {
 
     public void start() {
         System.out.println("AI Coding Tool (Java) - Phase 2 Agent 模式");
-        System.out.println("Tools: read_file, write_file, edit_file, list_files, bash, grep, glob");
+        System.out.println("Tools: read_file, write_file, edit_file, list_files, bash, grep, glob, git_status, git_diff, git_log, web_search, web_fetch");
         System.out.println("输入消息开始对话，输入 /exit 退出，输入 /clear 清空历史");
         System.out.println("/model <name> 切换模型  /models 列出可用模型");
         System.out.println();
