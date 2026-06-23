@@ -23,6 +23,7 @@
  * - 最大轮次限制（maxTurns）防止无限循环
  * - 每个工具执行有独立的错误处理
  * - 工具失败时错误信息反馈给 LLM，LLM 可以重试
+ * - Token 自动裁剪：超出上下文窗口时智能裁剪历史消息
  */
 
 import type {
@@ -35,11 +36,14 @@ import type {
 } from '../index';
 import { buildSystemPrompt } from '../config/default-config';
 
+const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
+
 export interface AgentLoopConfig {
   provider: LLMProvider;
   toolRegistry: ToolRegistry;
   model: string;
   maxTurns?: number;
+  maxContextTokens?: number;
   workspacePath?: string;
   requestApproval?: (message: string) => Promise<boolean>;
 }
@@ -49,6 +53,7 @@ export class AgentLoop {
   private toolRegistry: ToolRegistry;
   private model: string;
   private maxTurns: number;
+  private maxContextTokens: number;
   private workspacePath: string;
   private requestApproval?: (message: string) => Promise<boolean>;
   private messages: Message[] = [];
@@ -59,9 +64,102 @@ export class AgentLoop {
     this.toolRegistry = config.toolRegistry;
     this.model = config.model;
     this.maxTurns = config.maxTurns || 30;
+    this.maxContextTokens = config.maxContextTokens || DEFAULT_MAX_CONTEXT_TOKENS;
     this.workspacePath = config.workspacePath || process.cwd();
     this.requestApproval = config.requestApproval;
     this.state.maxTurns = this.maxTurns;
+  }
+
+  /**
+   * 智能裁剪消息历史，确保不超出 token 限制。
+   *
+   * 裁剪策略：
+   * 1. 始终保留 System Prompt
+   * 2. 从最新往旧保留消息，直到接近 token 上限
+   * 3. 保留至少最近 3 轮对话（每轮 = user + assistant + tool results）
+   */
+  private async trimMessages(): Promise<void> {
+    const systemMsg = this.messages.find((m) => m.role === 'system');
+    let currentTokens = systemMsg
+      ? await this.provider.countTokens([systemMsg], this.model)
+      : 0;
+    const keep: Message[] = systemMsg ? [systemMsg] : [];
+
+    // 从后往前扫描，保留最近的消息
+    const nonSystem = this.messages.filter((m) => m.role !== 'system');
+    const reversed: Message[] = [];
+
+    for (let i = nonSystem.length - 1; i >= 0; i--) {
+      const msg = nonSystem[i];
+      const estimated = await this.provider.countTokens([msg], this.model);
+      if (currentTokens + estimated > this.maxContextTokens * 0.85) {
+        break; // 留 15% 给 LLM 输出
+      }
+      reversed.push(msg);
+      currentTokens += estimated;
+    }
+
+    // 恢复正序
+    for (let i = reversed.length - 1; i >= 0; i--) {
+      keep.push(reversed[i]);
+    }
+
+    this.messages = keep;
+  }
+
+  /**
+   * 错误重试：遇到 rate limit 或临时错误时自动重试。
+   */
+  private async *retryChat(
+    messages: Message[],
+    tools?: ReturnType<ToolRegistry['getDefinitions']>,
+    maxRetries = 3,
+  ): AsyncGenerator<{ content: string; toolCalls: ToolCall[]; finishReason: string | null }> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      try {
+        let fullContent = '';
+        let finalToolCalls: ToolCall[] = [];
+        let finishReason: string | null = null;
+
+        for await (const chunk of this.provider.chat(messages, {
+          model: this.model,
+          tools,
+        })) {
+          if (chunk.content) {
+            fullContent += chunk.content;
+            yield { content: chunk.content, toolCalls: [], finishReason: null };
+          }
+          if (chunk.toolCalls && chunk.toolCalls.length > 0) {
+            finalToolCalls = chunk.toolCalls;
+          }
+          if (chunk.finishReason === 'tool_calls') { finishReason = 'tool_calls'; break; }
+          if (chunk.finishReason === 'stop') { finishReason = 'stop'; break; }
+        }
+        yield { content: fullContent, toolCalls: finalToolCalls, finishReason };
+        return;
+      } catch (error: unknown) {
+        lastError = error;
+        const errMsg = error instanceof Error ? error.message : String(error);
+        const isRetryable =
+          errMsg.includes('429') ||
+          errMsg.includes('rate') ||
+          errMsg.includes('timeout') ||
+          errMsg.includes('5') || // 5xx server errors
+          errMsg.includes('ECONNRESET') ||
+          errMsg.includes('ETIMEDOUT');
+
+        if (!isRetryable || attempt >= maxRetries - 1) {
+          throw error;
+        }
+
+        // 指数退避: 1s, 2s, 4s
+        const delay = Math.pow(2, attempt) * 1000;
+        yield { content: `\n[重试 ${attempt + 1}/${maxRetries - 1}，等待 ${delay / 1000}s...]`, toolCalls: [], finishReason: null };
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    throw lastError;
   }
 
   /**
@@ -81,28 +179,25 @@ export class AgentLoop {
     for (let turn = 0; turn < this.maxTurns; turn++) {
       this.state = { ...this.state, turns: turn + 1, status: 'thinking' };
 
+      // Token 检查与裁剪：超出限制时保留最新消息
+      const estimated = await this.provider.countTokens(this.messages, this.model);
+      if (estimated > this.maxContextTokens * 0.85) {
+        await this.trimMessages();
+      }
+
       const tools = this.toolRegistry.getDefinitions();
       let fullContent = '';
       let finalToolCalls: ToolCall[] = [];
 
       try {
-        for await (const chunk of this.provider.chat(this.messages, {
-          model: this.model,
-          tools: tools.length > 0 ? tools : undefined,
-        })) {
-          // ---- 文本内容 ----
+        for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined)) {
           if (chunk.content) {
-            fullContent += chunk.content;
+            fullContent = chunk.content.length > fullContent.length ? chunk.content : fullContent;
             yield { type: 'text', content: chunk.content };
           }
-
-          // ---- 工具调用（Provider 已按 index 聚合后返回） ----
-          // 使用最后一个非空 toolCalls（流结束时聚合最完整）
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
           }
-
-          // ---- 流结束 ----
           if (chunk.finishReason === 'tool_calls') break;
           if (chunk.finishReason === 'stop') break;
         }

@@ -22,6 +22,7 @@ import java.util.concurrent.*;
  * 安全机制：
  * - 最大轮次限制（默认 30）防止无限循环
  * - 工具执行异常不影响整体流程
+ * - Token 自动裁剪：超出上下文窗口时智能裁剪历史消息
  */
 public class AgentLoopImpl {
 
@@ -29,6 +30,7 @@ public class AgentLoopImpl {
     private final ToolRegistry toolRegistry;
     private final String model;
     private final int maxTurns;
+    private final int maxContextTokens;
     private final String workspacePath;
 
     /** 对话历史 */
@@ -38,13 +40,63 @@ public class AgentLoopImpl {
     private int turns = 0;
     private String status = "idle";
 
+    private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
+
     public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
                           String model, int maxTurns, String workspacePath) {
+        this(provider, toolRegistry, model, maxTurns, DEFAULT_MAX_CONTEXT_TOKENS, workspacePath);
+    }
+
+    public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
+                          String model, int maxTurns, int maxContextTokens, String workspacePath) {
         this.provider = provider;
         this.toolRegistry = toolRegistry;
         this.model = model;
         this.maxTurns = maxTurns;
+        this.maxContextTokens = maxContextTokens;
         this.workspacePath = workspacePath;
+    }
+
+    /**
+     * 智能裁剪消息历史，确保不超出 token 限制。
+     *
+     * 裁剪策略：
+     * 1. 始终保留 System Prompt
+     * 2. 从最新往旧保留消息，直到接近 token 上限
+     * 3. 保留 85% 给上下文，15% 给 LLM 输出
+     */
+    private void trimMessages() {
+        Message systemMsg = messages.stream()
+                .filter(m -> "system".equals(m.role()))
+                .findFirst().orElse(null);
+
+        int currentTokens = systemMsg != null
+                ? provider.countTokens(List.of(systemMsg), model) : 0;
+
+        List<Message> keep = new ArrayList<>();
+        if (systemMsg != null) keep.add(systemMsg);
+
+        List<Message> nonSystem = messages.stream()
+                .filter(m -> !"system".equals(m.role()))
+                .toList();
+
+        List<Message> reversed = new ArrayList<>();
+        for (int i = nonSystem.size() - 1; i >= 0; i--) {
+            Message msg = nonSystem.get(i);
+            int estimated = provider.countTokens(List.of(msg), model);
+            if (currentTokens + estimated > maxContextTokens * 0.85) {
+                break;
+            }
+            reversed.add(msg);
+            currentTokens += estimated;
+        }
+
+        for (int i = reversed.size() - 1; i >= 0; i--) {
+            keep.add(reversed.get(i));
+        }
+
+        messages.clear();
+        messages.addAll(keep);
     }
 
     /**
@@ -68,6 +120,12 @@ public class AgentLoopImpl {
         for (int turn = 0; turn < maxTurns; turn++) {
             this.turns = turn + 1;
             this.status = "thinking";
+
+            // Token 检查与裁剪：超出限制时保留最新消息
+            int estimated = provider.countTokens(messages, model);
+            if (estimated > maxContextTokens * 0.85) {
+                trimMessages();
+            }
 
             try {
                 ChatOptions options = new ChatOptions(
