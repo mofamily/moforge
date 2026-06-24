@@ -8,6 +8,7 @@ import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.Callable;
 
@@ -48,7 +49,7 @@ public class AIToolCLI implements Callable<Integer> {
     private String baseURL;
 
     @Override
-    public Integer call() {
+    public Integer call() throws IOException {
         ConfigPersistence configPersistence = new ConfigPersistence();
 
         // 从配置文件加载（作为最低优先级兜底），读取 activeProvider + apiKey
