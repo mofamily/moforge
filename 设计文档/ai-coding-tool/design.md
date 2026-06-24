@@ -549,15 +549,6 @@ CREATE TABLE config (
 ├── 删除确认交互 (requestApproval 回调)         [完成 2026-06-24]
 └── 安全白名单模式 (validateCommand/Path)       [完成 2026-06-24]
 ```
-交付物：
-├── Tool Registry + 10 个基础工具
-├── Function Calling / Tool Use 协议实现
-├── Agent Loop 完整实现
-├── 安全沙箱 v0（路径限制 + 命令黑名单）
-├── 项目上下文自动检测
-├── 对话历史持久化（SQLite）
-└── 模型管理（自定义 Provider + Ollama 本地模型 + /model 切换命令）
-```
 
 ### Phase 3: CLI 产品化（第 9-12 周）
 
@@ -565,13 +556,14 @@ CREATE TABLE config (
 
 ```
 交付物：
-├── Ink 终端 UI（Markdown 渲染、代码高亮）
-├── 命令补全 + 历史搜索
-├── 配置面板（API Key、模型选择、模型列表）
-├── 会话管理（多会话切换、恢复）
-├── MCP 协议支持（可选）
-├── 规则系统（.aitoolrc）
-└── npm 发布（npm install -g ai-coding-tool）
+├── Ink/Chalk 终端 UI（Markdown 渲染、代码高亮）    [完成 2026-06-24]
+├── 命令补全 + 历史搜索                               [完成 2026-06-24]
+├── Ctrl+C 中断控制                                   [完成 2026-06-24]
+├── 配置面板（API Key、模型选择、模型列表）            [完成 - /model /models 命令]
+├── 会话管理（多会话切换、SQLite 持久化 /session）     [完成 2026-06-24]
+├── 规则系统（.aitoolrc 结构化解析 + /rules 命令）     [完成 2026-06-24]
+├── MCP 协议支持                                      [待完成]
+└── npm 发布                                          [待完成]
 ```
 
 ### Phase 4: 桌面应用（第 13-18 周）
