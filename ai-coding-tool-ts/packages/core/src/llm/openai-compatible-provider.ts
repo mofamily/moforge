@@ -66,7 +66,7 @@ export const LLM_PROVIDERS = {
   },
 } as const;
 
-export type LLMProviderName = keyof typeof LLM_PROVIDERS;
+export type LLMProviderName = keyof typeof LLM_PROVIDERS | 'anthropic';
 
 function getOllamaBaseURL(): string {
   const host = process.env.OLLAMA_HOST || 'localhost:11434';
@@ -102,7 +102,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     customBaseURL?: string,
     proxy?: string,
   ) {
-    const provider = LLM_PROVIDERS[providerName];
+    const provider = (LLM_PROVIDERS as Record<string, { name: string; baseURL: string; defaultModel: string }>)[providerName];
     const baseURL = customBaseURL || provider.baseURL;
 
     const clientOpts: any = {

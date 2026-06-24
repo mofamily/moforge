@@ -14,7 +14,18 @@ import java.security.spec.KeySpec;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 
+/**
+ * 安全管理器
+ *
+ * 提供 API Key 加密、操作日志、命令/路径白名单等安全功能。
+ *
+ * 安全策略模式:
+ * - blacklist (默认): 阻止危险命令，其余允许
+ * - whitelist (严格): 仅允许白名单中的命令和路径
+ */
 public class SecurityManager {
 
     private static final String ALGORITHM = "AES/GCM/NoPadding";
@@ -109,5 +120,135 @@ public class SecurityManager {
         } catch (Exception e) {
             return "(读取日志失败)";
         }
+    }
+
+    // ============================================================
+    // 白名单 / 黑名单安全策略
+    // ============================================================
+
+    /** 安全模式 */
+    public enum Mode {
+        BLACKLIST,  // 默认: 阻止危险操作，其余允许
+        WHITELIST   // 严格: 仅允许白名单中的操作
+    }
+
+    private static Mode currentMode = Mode.BLACKLIST;
+
+    /** 始终禁止的危险命令 */
+    private static final Set<String> DANGEROUS_COMMANDS = Set.of(
+        "shutdown", "reboot", "poweroff", "halt", "init", "telinit",
+        "update-grub", "grub-install", "sysctl", "modprobe", "insmod", "rmmod",
+        "fdisk", "parted", "gdisk", "mkfs", "mount", "umount",
+        "lvcreate", "lvremove", "pvcreate", "vgcreate",
+        "iptables", "ip6tables", "nft", "ufw", "firewall-cmd",
+        "useradd", "userdel", "usermod", "passwd", "visudo",
+        "chroot", "groupadd", "groupdel", "sudo"
+    );
+
+    /** 白名单命令模式 */
+    private static final Pattern[] ALLOWED_PATTERNS = {
+        Pattern.compile("^(ls|dir|cat|head|tail|wc|du|df|stat|file|find|locate)(\\s|$)"),
+        Pattern.compile("^(echo|printf|grep|rg|sed|awk|sort|uniq|cut|tr|tee)(\\s|$)"),
+        Pattern.compile("^(ps|top|htop|pgrep|kill|pkill|killall)(\\s|$)"),
+        Pattern.compile("^(curl|wget|ping|nc|netstat|ss|dig|nslookup)(\\s|$)"),
+        Pattern.compile("^(git|npm|yarn|pnpm|node|python|python3?)(\\s|$)"),
+        Pattern.compile("^(pip|pip3?|go|cargo|rustc|java|javac?|mvn|gradle|make|cmake|gcc|g\\+\\+|clang)(\\s|$)"),
+        Pattern.compile("^(docker|docker-compose|tsc|eslint|prettier)(\\s|$)"),
+        Pattern.compile("^(uname|whoami|id|date|uptime|hostname|env|printenv)(\\s|$)"),
+        Pattern.compile("^(chmod|chown)(\\s|$)"),
+        Pattern.compile("^(vi|vim|nano|emacs)(\\s|$)"),
+        Pattern.compile("^(tar|gzip|gunzip|zip|unzip|bzip2|bunzip2|xz)(\\s|$)"),
+        Pattern.compile("^(ssh|scp|rsync)(\\s|$)"),
+    };
+
+    /** 禁止访问的系统关键路径 */
+    private static final Set<String> FORBIDDEN_PATHS = Set.of(
+        "/etc", "/boot", "/sys", "/proc", "/dev"
+    );
+
+    /** 禁止写入/删除的敏感目录 */
+    private static final Set<String> PROTECTED_DIRS = Set.of(
+        ".ssh", ".gnupg", ".aws", ".azure"
+    );
+
+    /** 设置安全模式 */
+    public static void setMode(Mode mode) { currentMode = mode; }
+
+    /** 获取当前安全模式 */
+    public static Mode getMode() { return currentMode; }
+
+    /**
+     * 验证命令是否允许执行
+     *
+     * @param command 完整的命令行字符串
+     * @return 如果禁止，返回原因；如果允许，返回 null
+     */
+    public static String validateCommand(String command) {
+        String trimmed = command.trim();
+        String cmdName = trimmed.split("\\s+")[0];
+
+        // 始终阻止危险命令
+        if (DANGEROUS_COMMANDS.contains(cmdName)) {
+            return "命令 \"" + cmdName + "\" 被安全策略禁止";
+        }
+        if (trimmed.startsWith("rm -rf /") || trimmed.startsWith("rm -rf /*")) {
+            return "禁止递归删除根目录";
+        }
+
+        // 白名单模式: 额外检查
+        if (currentMode == Mode.WHITELIST) {
+            boolean matched = false;
+            for (Pattern p : ALLOWED_PATTERNS) {
+                if (p.matcher(trimmed).find()) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                return "命令 \"" + cmdName + "\" 不在白名单中";
+            }
+        }
+
+        return null; // 允许
+    }
+
+    /**
+     * 验证文件路径是否允许操作
+     *
+     * @param filePath 文件路径
+     * @param operation 操作类型: read, write, delete
+     * @param workspaceRoot 工作空间根目录
+     * @return 如果禁止，返回原因；如果允许，返回 null
+     */
+    public static String validatePath(String filePath, String operation, String workspaceRoot) {
+        Path resolved = Path.of(filePath).toAbsolutePath().normalize();
+        String resolvedStr = resolved.toString();
+
+        // 禁止操作系统关键路径
+        for (String fp : FORBIDDEN_PATHS) {
+            if (resolvedStr.startsWith(fp)) {
+                return "路径 \"" + resolvedStr + "\" 为系统关键目录，禁止访问";
+            }
+        }
+
+        // 白名单模式: 仅允许工作空间内
+        if (currentMode == Mode.WHITELIST) {
+            Path ws = Path.of(workspaceRoot).toAbsolutePath().normalize();
+            if (!resolved.startsWith(ws)) {
+                return "路径 \"" + resolvedStr + "\" 不在工作空间白名单中";
+            }
+        }
+
+        // 禁止写入/删除敏感目录
+        if (("write".equals(operation) || "delete".equals(operation))
+                && resolvedStr.startsWith(System.getProperty("user.home"))) {
+            for (String pd : PROTECTED_DIRS) {
+                if (resolvedStr.contains(pd)) {
+                    return "路径包含敏感目录，禁止" + ("delete".equals(operation) ? "删除" : "写入");
+                }
+            }
+        }
+
+        return null; // 允许
     }
 }

@@ -17,6 +17,14 @@ import java.util.*;
 public class ToolRegistry {
 
     private final Map<String, Tool> tools = new LinkedHashMap<>();
+    private ConfirmationCallback confirmationCallback;
+
+    /**
+     * 设置确认回调（用于危险操作的用户确认）
+     */
+    public void setConfirmationCallback(ConfirmationCallback callback) {
+        this.confirmationCallback = callback;
+    }
 
     /**
      * 注册一个工具
@@ -71,9 +79,12 @@ public class ToolRegistry {
         }
 
         // 需要批准的操作用户确认
-        if (tool.requiresApproval()) {
-            // Phase 2: 默认自动批准
-            // Phase 3: 交互式确认
+        if (tool.requiresApproval() && confirmationCallback != null) {
+            String msg = "工具 \"" + name + "\" 需要确认执行: "
+                    + (params != null ? params.toString() : "无参数");
+            if (!confirmationCallback.requestApproval(name, msg)) {
+                return new ToolResult(false, "", "用户拒绝了操作: \"" + name + "\"");
+            }
         }
 
         try {

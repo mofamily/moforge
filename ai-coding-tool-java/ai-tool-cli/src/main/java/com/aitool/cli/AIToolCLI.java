@@ -2,6 +2,7 @@ package com.aitool.cli;
 
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.llm.OpenAICompatibleProvider;
+import com.aitool.core.llm.AnthropicProvider;
 import com.aitool.core.config.ConfigPersistence;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -31,7 +32,7 @@ import java.util.concurrent.Callable;
 )
 public class AIToolCLI implements Callable<Integer> {
 
-    @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama")
+    @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama, anthropic")
     private String providerName;
 
     @Option(names = {"-m", "--model"}, description = "模型名称（不传则使用服务商默认模型）")
@@ -100,7 +101,9 @@ public class AIToolCLI implements Callable<Integer> {
         LLMProvider provider = null;
         String pn = providerName.toLowerCase();
 
-        if (baseURL != null && !baseURL.isEmpty()) {
+        if ("anthropic".equals(pn)) {
+            provider = new AnthropicProvider(key, model);
+        } else if (baseURL != null && !baseURL.isEmpty()) {
             provider = OpenAICompatibleProvider.custom(key, baseURL, model);
         } else {
             provider = switch (pn) {
@@ -112,7 +115,7 @@ public class AIToolCLI implements Callable<Integer> {
                 case "ollama" -> OpenAICompatibleProvider.ollama(model);
                 default -> {
                     System.err.println("未知服务商: " + providerName);
-                    System.err.println("支持的服务商: qwen, deepseek, zhipu, moonshot, openai, ollama");
+                    System.err.println("支持的服务商: qwen, deepseek, zhipu, moonshot, openai, ollama, anthropic");
                     yield null;
                 }
             };
@@ -149,6 +152,7 @@ public class AIToolCLI implements Callable<Integer> {
             case "moonshot" -> System.getenv().getOrDefault("MOONSHOT_API_KEY", "");
             case "openai" -> System.getenv().getOrDefault("OPENAI_API_KEY", "");
             case "ollama" -> "ollama";
+            case "anthropic" -> System.getenv().getOrDefault("ANTHROPIC_API_KEY", "");
             default -> "";
         };
     }
@@ -161,6 +165,7 @@ public class AIToolCLI implements Callable<Integer> {
             case "moonshot" -> "moonshot-v1-8k";
             case "openai" -> "gpt-4o-mini";
             case "ollama" -> "qwen2.5:7b";
+            case "anthropic" -> "claude-sonnet-4-20250514";
             default -> "qwen-plus";
         };
     }

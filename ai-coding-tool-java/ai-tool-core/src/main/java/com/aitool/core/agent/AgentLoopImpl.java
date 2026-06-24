@@ -73,6 +73,13 @@ public class AgentLoopImpl {
     }
 
     /**
+     * 设置工具确认回调 (危险操作需要用户手动批准)
+     */
+    public void setConfirmationCallback(ConfirmationCallback callback) {
+        toolRegistry.setConfirmationCallback(callback);
+    }
+
+    /**
      * 智能裁剪消息历史，确保不超出 token 限制。
      *
      * 裁剪策略：
@@ -283,6 +290,13 @@ public class AgentLoopImpl {
                 .findFirst().orElse(null);
         messages.clear();
         if (systemMsg != null) messages.add(systemMsg);
+    }
+
+    /** 获取当前会话的全部消息 (不含 system prompt) */
+    public List<Message> getMessages() {
+        return messages.stream()
+                .filter(m -> !"system".equals(m.role()))
+                .collect(java.util.stream.Collectors.toList());
     }
 
     public int getTurns() { return turns; }

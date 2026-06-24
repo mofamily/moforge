@@ -16,6 +16,7 @@ import {
   LLM_PROVIDERS,
   type LLMProviderName,
 } from './openai-compatible-provider';
+import { AnthropicProvider } from './anthropic-provider';
 import type { LLMProvider } from '../index';
 
 /**
@@ -43,24 +44,34 @@ export function createProvider(
   customBaseURL?: string,
   proxy?: string,
 ): LLMProvider {
-  return new OpenAICompatibleProvider(provider, apiKey, model, customBaseURL, proxy);
+  if (provider === 'anthropic') {
+    return new AnthropicProvider(apiKey, model || 'claude-sonnet-4-20250514');
+  }
+  return new OpenAICompatibleProvider(provider as any, apiKey, model, customBaseURL, proxy);
 }
 
 /**
  * 列出所有可用的 Provider 预设信息
  */
 export function listProviders(): Array<{
-  id: LLMProviderName;
+  id: string;
   name: string;
   baseURL: string;
   defaultModel: string;
 }> {
-  return Object.entries(LLM_PROVIDERS).map(([id, info]) => ({
-    id: id as LLMProviderName,
+  const list: Array<{ id: string; name: string; baseURL: string; defaultModel: string }> = Object.entries(LLM_PROVIDERS).map(([id, info]) => ({
+    id,
     name: info.name,
     baseURL: info.baseURL,
     defaultModel: info.defaultModel,
   }));
+  list.push({
+    id: 'anthropic',
+    name: 'Anthropic (Claude)',
+    baseURL: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-sonnet-4-20250514',
+  });
+  return list;
 }
 
 /**
@@ -96,6 +107,10 @@ export function createProviderFromEnv(): LLMProvider | null {
   // 检查 OpenAI
   if (process.env.OPENAI_API_KEY) {
     return createProvider('openai', process.env.OPENAI_API_KEY);
+  }
+  // 检查 Anthropic Claude
+  if (process.env.ANTHROPIC_API_KEY) {
+    return createProvider('anthropic', process.env.ANTHROPIC_API_KEY);
   }
   return null;
 }

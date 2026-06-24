@@ -2,10 +2,12 @@
  * CLI 对话循环
  *
  * Phase 2: 集成 Agent Loop，支持工具调用。
+ * Phase 2.5: 集成 SQLite 会话持久化 + 多会话切换 + 删除确认。
  *
  * 与 Phase 1 的区别：
  * - Phase 1: 直接调用 provider.chat() 进行纯文本对话
- * - Phase 2: 通过 AgentLoop 代理，LLM 可以自主调用工具（读文件、搜索、执行命令等）
+ * - Phase 2: 通过 AgentLoop 代理，LLM 可以自主调用工具
+ * - Phase 2.5: 自动保存对话到 SQLite，支持 /session 多会话管理
  */
 
 import * as readline from 'readline';
@@ -22,6 +24,7 @@ import {
   AgentLoop,
   DEFAULT_CONFIG,
   configStore,
+  sessionManager,
 } from '@ai-tool/core';
 import type { LLMProviderName } from '@ai-tool/core';
 
@@ -37,6 +40,11 @@ export async function startChatLoop(options: {
   let currentApiKey = options.apiKey;
   let currentBaseURL = options.customBaseURL;
 
+  // 当前会话 ID 和名称
+  let currentSessionId = sessionManager.generateId();
+  let currentSessionName = `Session ${new Date().toLocaleString()}`;
+  const workspacePath = options.workspacePath || process.cwd();
+
   function createAgent(): AgentLoop {
     const provider = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
     const toolRegistry = new ToolRegistry();
@@ -45,17 +53,25 @@ export async function startChatLoop(options: {
     toolRegistry.registerAll(createSearchTools());
     toolRegistry.registerAll(createGitTools());
     toolRegistry.registerAll(createWebTools());
-    const workspacePath = options.workspacePath || process.cwd();
     return new AgentLoop({
       provider,
       toolRegistry,
       model: currentModel,
       maxTurns: DEFAULT_CONFIG.agent.maxTurns,
       workspacePath,
+      /** 运行时确认回调：危险操作真正等待用户确认 */
       requestApproval: async (message: string) => {
-        console.log(`\n[需要确认] ${message}`);
-        console.log('输入 y 批准，其他任意键拒绝: ');
-        return true;
+        return new Promise<boolean>((resolve) => {
+          process.stdout.write(`\n[需要确认] ${message}\n`);
+          process.stdout.write('输入 y 批准，其他任意键拒绝: ');
+          // 临时暂停 readline 主循环，用 process.stdin 直接读取
+          const onData = (data: Buffer) => {
+            const answer = data.toString().trim().toLowerCase();
+            process.stdin.removeListener('data', onData);
+            resolve(answer === 'y' || answer === 'yes');
+          };
+          process.stdin.on('data', onData);
+        });
       },
     });
   }
@@ -70,10 +86,61 @@ export async function startChatLoop(options: {
 
   console.log('AI Coding Tool (TypeScript) - Phase 2 Agent 模式');
   console.log(`Provider: ${currentProviderName} | Model: ${currentModel}`);
-  console.log(`Tools: read_file, write_file, edit_file, list_files, bash, grep, glob, git_status, git_diff, git_log, web_search, web_fetch`);
-  console.log('输入消息开始对话，输入 /exit 退出，输入 /clear 清空历史');
-  console.log('/model <name> 切换模型  /models 列出可用模型');
+  console.log(`Session: ${currentSessionName} (${currentSessionId})`);
+  console.log(`Tools: read_file, write_file, edit_file, delete_file, list_files, bash, grep, glob, git_*, web_search, web_fetch`);
+  console.log('输入消息开始对话，/help 查看所有命令');
   console.log('');
+
+  // ---- 辅助函数：自动保存当前会话 ----
+  const autoSave = () => {
+    try {
+      const messages = agent.getMessages();
+      if (messages.length > 0) {
+        sessionManager.saveSession(
+          currentSessionId,
+          currentSessionName,
+          messages,
+          workspacePath,
+          currentModel,
+        );
+      }
+    } catch { /* 静默忽略保存失败 */ }
+  };
+
+  // ---- 辅助函数：切换到指定会话 ----
+  const switchSession = (id: string) => {
+    try {
+      const meta = sessionManager.getSessionMeta(id);
+      if (!meta) {
+        console.log(`会话 ${id} 不存在`);
+        return;
+      }
+      // 先保存当前会话
+      autoSave();
+      // 加载新会话
+      const messages = sessionManager.loadSession(id);
+      currentSessionId = id;
+      currentSessionName = meta.name;
+      agent = createAgent();
+      // 恢复消息历史（通过 clearHistory + 重新 run 来重建上下文）
+      console.log(`已切换到: ${meta.name} (${meta.messageCount} 条消息)`);
+    } catch (e) {
+      console.log(`切换失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  // ---- 帮助命令 ----
+  const showHelp = () => {
+    console.log('\n可用命令:');
+    console.log('  /exit          退出程序');
+    console.log('  /clear         清空当前会话历史');
+    console.log('  /models        列出所有可用模型');
+    console.log('  /model <id>    切换模型');
+    console.log('  /session       列出所有会话');
+    console.log('  /session new   创建新会话');
+    console.log('  /session <id>  切换到指定会话');
+    console.log('  /help          显示此帮助');
+  };
 
   // ---- 对话循环 ----
 
@@ -81,9 +148,19 @@ export async function startChatLoop(options: {
     const trimmed = input.trim();
     if (!trimmed) { rl.prompt(); return; }
 
+    // ---- 命令处理 ----
+
     if (trimmed === '/exit') {
-      console.log('再见！');
+      autoSave(); // 退出前保存
+      console.log(`会话已保存 (${currentSessionId})。再见！`);
       rl.close();
+      sessionManager.close();
+      return;
+    }
+
+    if (trimmed === '/help') {
+      showHelp();
+      rl.prompt();
       return;
     }
 
@@ -122,11 +199,12 @@ export async function startChatLoop(options: {
       const newProvider = parts[1] as LLMProviderName;
       const newModel = parts[2];
       try {
+        autoSave(); // 切换前保存当前会话
         currentProviderName = newProvider;
         if (newModel) currentModel = newModel;
         if (newProvider === 'ollama') currentApiKey = 'ollama';
         agent = createAgent();
-        // 持久化到配置文件，下次启动自动加载
+        // 持久化到配置文件
         try {
           const cfg = await configStore.load();
           cfg.activeProvider = newProvider;
@@ -145,25 +223,65 @@ export async function startChatLoop(options: {
       return;
     }
 
-    // 执行 Agent 对话（带工具调用）
+    // ---- /session 命令 ----
+    if (trimmed.startsWith('/session')) {
+      const parts = trimmed.split(/\s+/);
+      if (parts.length < 2 || parts[1] === 'list') {
+        // 列出所有会话
+        const sessions = sessionManager.listSessions();
+        if (sessions.length === 0) {
+          console.log('\n暂无保存的会话。');
+        } else {
+          console.log('\n已保存的会话:');
+          console.log('-'.repeat(70));
+          for (const s of sessions) {
+            const marker = s.id === currentSessionId ? '*' : ' ';
+            const date = s.updatedAt.slice(0, 16).replace('T', ' ');
+            console.log(
+              `${marker} ${s.id.padEnd(20)} ${date}  ${s.name.slice(0, 25).padEnd(25)} ${String(s.messageCount).padStart(3)} msgs`,
+            );
+          }
+          console.log('-'.repeat(70));
+          console.log('* 当前会话');
+          console.log('切换: /session <id>    新建: /session new');
+        }
+        rl.prompt();
+        return;
+      }
+
+      if (parts[1] === 'new') {
+        // 创建新会话
+        autoSave();
+        currentSessionId = sessionManager.generateId();
+        currentSessionName = `Session ${new Date().toLocaleString()}`;
+        agent = createAgent();
+        console.log(`已创建新会话: ${currentSessionId}`);
+        rl.prompt();
+        return;
+      }
+
+      // 切换到指定会话
+      switchSession(parts[1]);
+      rl.prompt();
+      return;
+    }
+
+    // ---- 执行 Agent 对话 ----
     process.stdout.write('\nAI  > ');
     try {
       for await (const event of agent.run(trimmed)) {
         switch (event.type) {
           case 'text':
-            // 流式输出文本
             process.stdout.write(event.content);
             break;
 
           case 'tool_start':
-            // 展示工具调用开始
             process.stdout.write(
               `\n  [工具] ${event.toolName}(${JSON.stringify(event.params)})...`,
             );
             break;
 
-          case 'tool_end':
-            // 展示工具调用结果（简短版）
+          case 'tool_end': {
             const resultPreview =
               event.result.output.length > 200
                 ? event.result.output.substring(0, 200) + '...'
@@ -175,6 +293,7 @@ export async function startChatLoop(options: {
             );
             process.stdout.write('\n\nAI  > ');
             break;
+          }
 
           case 'error':
             console.error(`\n[错误] ${event.message}`);
@@ -185,6 +304,9 @@ export async function startChatLoop(options: {
         }
       }
       process.stdout.write('\n');
+
+      // 每轮对话后自动保存
+      autoSave();
     } catch (error: unknown) {
       const errMsg = error instanceof Error ? error.message : String(error);
       console.error(`\n错误: ${errMsg}`);

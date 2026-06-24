@@ -26,7 +26,7 @@ program
 program
   .command('chat')
   .description('启动交互式对话 (REPL)')
-  .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai|ollama)')
+  .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai|ollama|anthropic)')
   .option('-m, --model <model>', '模型名称（不传则使用服务商默认模型）')
   .option('-k, --key <key>', 'API Key（也可通过环境变量设置）')
   .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
@@ -105,6 +105,8 @@ function getAPIKeyForProvider(provider: LLMProviderName): string {
       return process.env.OPENAI_API_KEY || '';
     case 'ollama':
       return 'ollama'; // Ollama 无需真实 API Key
+    case 'anthropic':
+      return process.env.ANTHROPIC_API_KEY || '';
     default:
       return '';
   }
@@ -114,13 +116,14 @@ function getAPIKeyForProvider(provider: LLMProviderName): string {
  * 获取服务商的默认模型
  */
 function getDefaultModel(provider: LLMProviderName): string {
-  const defaults: Record<LLMProviderName, string> = {
+  const defaults: Record<string, string> = {
     qwen: 'qwen-plus',
     deepseek: 'deepseek-chat',
     zhipu: 'glm-4-flash',
     moonshot: 'moonshot-v1-8k',
     openai: 'gpt-4o-mini',
     ollama: 'qwen2.5:7b',
+    anthropic: 'claude-sonnet-4-20250514',
   };
-  return defaults[provider];
+  return defaults[provider] ?? 'qwen-plus';
 }

@@ -338,4 +338,9 @@ export class AgentLoop {
     const systemMsg = this.messages.find((m) => m.role === 'system');
     this.messages = systemMsg ? [systemMsg] : [];
   }
+
+  /** 获取当前会话的全部消息（不含 system prompt） */
+  getMessages(): Message[] {
+    return this.messages.filter((m) => m.role !== 'system');
+  }
 }

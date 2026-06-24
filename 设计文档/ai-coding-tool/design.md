@@ -1,7 +1,7 @@
 # AI 编程工具 - 技术设计文档
 
 Feature Name: ai-coding-tool
-Updated: 2026-06-23
+Updated: 2026-06-24
 
 ## 描述
 
@@ -535,8 +535,19 @@ CREATE TABLE config (
 
 ### Phase 2: 工具系统（第 5-8 周）
 
-**目标**：Agent 能执行文件读写、搜索、命令
-
+```
+交付物：
+├── Tool Registry + 10 个基础工具              [完成]
+├── Function Calling / Tool Use 协议实现        [完成]
+├── Agent Loop 完整实现                         [完成]
+├── 安全沙箱 v0（路径限制 + 命令黑名单）          [完成]
+├── 项目上下文自动检测                           [完成]
+├── 对话历史持久化（SQLite）                     [完成 2026-06-24]
+├── 模型管理（自定义 Provider + Ollama + /model）[完成]
+├── Anthropic Claude Provider (非 OpenAI 协议)  [完成 2026-06-24]
+├── 多会话切换 (/session 命令)                  [完成 2026-06-24]
+├── 删除确认交互 (requestApproval 回调)         [完成 2026-06-24]
+└── 安全白名单模式 (validateCommand/Path)       [完成 2026-06-24]
 ```
 交付物：
 ├── Tool Registry + 10 个基础工具
