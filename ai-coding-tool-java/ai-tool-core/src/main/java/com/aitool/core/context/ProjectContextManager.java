@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public class ProjectContextManager {
 
@@ -250,7 +251,7 @@ public class ProjectContextManager {
     }
 
     /**
-     * 加载项目自定义规则文件（.cursorrules / .aitoolrc）
+     * 加载项目自定义规则文件（.cursorrules / .aitoolrc），注入到 System Prompt。
      */
     public String loadProjectRules() {
         String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
@@ -264,6 +265,112 @@ public class ProjectContextManager {
             } catch (IOException ignored) { }
         }
         return null;
+    }
+
+    /**
+     * .aitoolrc 结构化配置
+     */
+    public static class AitoolrcConfig {
+        public String behavior = "";
+        public List<String> allowedCommands;
+        public List<String> allowedPaths;
+        public String model;
+    }
+
+    /**
+     * 解析 .aitoolrc 结构化配置（含 Behavior + Security + Settings）。
+     */
+    public AitoolrcConfig loadAitoolrc() {
+        String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
+        for (String fileName : ruleFiles) {
+            try {
+                Path rulePath = rootPath.resolve(fileName);
+                if (Files.exists(rulePath)) {
+                    String content = Files.readString(rulePath).trim();
+                    if (!content.isEmpty()) return parseAitoolrc(content);
+                }
+            } catch (IOException ignored) { }
+        }
+        return null;
+    }
+
+    /**
+     * 列出规则文件状态
+     */
+    public static class RuleFileStatus {
+        public String fileName;
+        public boolean exists;
+        public long size;
+        public RuleFileStatus(String fn, boolean ex, long sz) {
+            this.fileName = fn; this.exists = ex; this.size = sz;
+        }
+    }
+
+    public List<RuleFileStatus> listRuleFiles() {
+        String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
+        List<RuleFileStatus> results = new ArrayList<>();
+        for (String fileName : ruleFiles) {
+            try {
+                Path rulePath = rootPath.resolve(fileName);
+                if (Files.exists(rulePath)) {
+                    results.add(new RuleFileStatus(fileName, true, Files.size(rulePath)));
+                } else {
+                    results.add(new RuleFileStatus(fileName, false, 0));
+                }
+            } catch (IOException e) {
+                results.add(new RuleFileStatus(fileName, false, 0));
+            }
+        }
+        return results;
+    }
+
+    private static AitoolrcConfig parseAitoolrc(String content) {
+        AitoolrcConfig config = new AitoolrcConfig();
+        List<String> behaviorLines = new ArrayList<>();
+        List<String> securityLines = new ArrayList<>();
+        List<String> settingsLines = new ArrayList<>();
+        List<String> currentSection = behaviorLines;
+
+        for (String line : content.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("# ")) {
+                String sectionName = trimmed.replaceAll("^#\\s+", "").toLowerCase();
+                if (sectionName.startsWith("behavior")) currentSection = behaviorLines;
+                else if (sectionName.startsWith("security")) currentSection = securityLines;
+                else if (sectionName.startsWith("settings")) currentSection = settingsLines;
+                continue;
+            }
+            currentSection.add(line);
+        }
+
+        config.behavior = String.join("\n", behaviorLines).trim();
+
+        String secText = String.join("\n", securityLines);
+        java.util.regex.Matcher cmdMatch = java.util.regex.Pattern
+                .compile("allowed_commands\\s*:\\s*(.+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(secText);
+        if (cmdMatch.find()) {
+            config.allowedCommands = Arrays.stream(cmdMatch.group(1).split(","))
+                    .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
+        }
+
+        java.util.regex.Matcher pathMatch = java.util.regex.Pattern
+                .compile("allowed_paths\\s*:\\s*(.+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(secText);
+        if (pathMatch.find()) {
+            config.allowedPaths = Arrays.stream(pathMatch.group(1).split(","))
+                    .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
+        }
+
+        String setText = String.join("\n", settingsLines);
+        java.util.regex.Matcher modelMatch = java.util.regex.Pattern
+                .compile("model\\s*:\\s*(.+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(setText);
+        if (modelMatch.find()) {
+            config.model = modelMatch.group(1).trim();
+        }
+
+        return config;
     }
 
     public String getProjectType() { return projectType; }

@@ -5,6 +5,9 @@ import com.aitool.core.llm.*;
 import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
 import com.aitool.core.config.ConfigPersistence;
+import com.aitool.core.context.ProjectContextManager;
+import com.aitool.core.context.ProjectContextManager.AitoolrcConfig;
+import com.aitool.core.context.ProjectContextManager.RuleFileStatus;
 import com.aitool.core.session.SessionManager;
 
 import org.jline.reader.*;
@@ -60,7 +63,7 @@ public class ChatLoop {
 
     /** 命令候选列表 */
     private static final List<String> COMMANDS = List.of(
-        "/help", "/exit", "/clear", "/models", "/model", "/session"
+        "/help", "/exit", "/clear", "/models", "/model", "/session", "/rules"
     );
 
     /** 历史文件路径 */
@@ -215,6 +218,7 @@ public class ChatLoop {
             if ("/models".equals(trimmed)) { showModels(); continue; }
             if (trimmed.startsWith("/model")) { handleModelSwitch(trimmed); continue; }
             if (trimmed.startsWith("/session")) { handleSessionCommand(trimmed); continue; }
+            if ("/rules".equals(trimmed)) { showRules(); continue; }
 
             // ---- Agent 对话 ----
             agentAborted = false;
@@ -284,6 +288,7 @@ public class ChatLoop {
             {"/session", "列出所有会话"},
             {"/session new", "创建新会话"},
             {"/session <id>", "切换到指定会话"},
+            {"/rules", "显示当前项目 .aitoolrc 规则"},
             {"/help", "显示此帮助"},
             {"Ctrl+C", "中断 Agent 运行"},
             {"Tab", "自动补全命令"},
@@ -415,6 +420,50 @@ public class ChatLoop {
         agent = buildAgent(provider, currentModel);
         writer.println(ANSI_GREEN + "已切换到: " + meta.get("name") + " ("
                 + meta.get("messageCount") + " 条消息)" + ANSI_RESET);
+        writer.flush();
+    }
+
+    // ---- 规则显示 ----
+    private void showRules() {
+        var writer = reader.getTerminal().writer();
+        try {
+            ProjectContextManager ctx = new ProjectContextManager(Path.of(workspacePath));
+            writer.println(ANSI_BOLD + "\n项目规则文件:" + ANSI_RESET);
+            for (RuleFileStatus f : ctx.listRuleFiles()) {
+                String icon = f.exists ? ANSI_GREEN + "[存在]" + ANSI_RESET : ANSI_GRAY + "[不存在]" + ANSI_RESET;
+                writer.println(String.format("  %s %s%-18s%s %s(%d bytes)%s",
+                        icon, ANSI_CYAN, f.fileName, ANSI_RESET, ANSI_GRAY, f.size, ANSI_RESET));
+            }
+            AitoolrcConfig conf = ctx.loadAitoolrc();
+            if (conf != null && conf.behavior != null && !conf.behavior.isEmpty()) {
+                writer.println(ANSI_BOLD + "\n行为规则 (注入 System Prompt):" + ANSI_RESET);
+                for (String line : conf.behavior.split("\n")) {
+                    if (!line.trim().isEmpty()) {
+                        writer.println("  " + ANSI_GRAY + "|" + ANSI_RESET + " " + line.trim());
+                    }
+                }
+            }
+            if (conf != null && conf.allowedCommands != null && !conf.allowedCommands.isEmpty()) {
+                writer.println(ANSI_BOLD + "\n额外允许的命令: " + ANSI_RESET +
+                        String.join(", ", conf.allowedCommands));
+            }
+            if (conf != null && conf.allowedPaths != null && !conf.allowedPaths.isEmpty()) {
+                writer.println(ANSI_BOLD + "额外允许的路径: " + ANSI_RESET +
+                        String.join(", ", conf.allowedPaths));
+            }
+            if (conf != null && conf.model != null && !conf.model.isEmpty()) {
+                writer.println(ANSI_BOLD + "项目指定模型: " + ANSI_RESET + conf.model);
+            }
+            if (conf == null || ((conf.behavior == null || conf.behavior.isEmpty())
+                    && (conf.allowedCommands == null || conf.allowedCommands.isEmpty())
+                    && (conf.allowedPaths == null || conf.allowedPaths.isEmpty())
+                    && (conf.model == null || conf.model.isEmpty()))) {
+                writer.println(ANSI_GRAY + "\n(未检测到 .aitoolrc 配置，或规则为空)" + ANSI_RESET);
+                writer.println(ANSI_GRAY + "在项目根目录创建 .aitoolrc 文件即可自定义 AI 规则。" + ANSI_RESET);
+            }
+        } catch (Exception e) {
+            writer.println(ANSI_RED + "读取规则失败: " + e.getMessage() + ANSI_RESET);
+        }
         writer.flush();
     }
 

@@ -210,7 +210,7 @@ export { AnthropicProvider } from './llm/anthropic-provider';
 export { createProvider, createProviderFromEnv, listProviders } from './llm/providers';
 export { buildSystemPrompt, DEFAULT_CONFIG } from './config/default-config';
 export { ConfigPersistence, configStore } from './config/config-persistence';
-export { ProjectContextManager } from './context/project-context';
+export { ProjectContextManager, type AitoolrcConfig } from './context/project-context';
 export { ToolRegistry } from './tools/tool-registry';
 export { createFileTools } from './tools/file-tools';
 export { bashTool } from './tools/bash-tool';

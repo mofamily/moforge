@@ -4,6 +4,7 @@ import com.aitool.core.llm.*;
 import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
 import com.aitool.core.context.ProjectContextManager;
+import com.aitool.core.context.ProjectContextManager.AitoolrcConfig;
 import com.aitool.core.security.SecurityManager;
 
 import java.nio.file.Path;
@@ -44,6 +45,7 @@ public class AgentLoopImpl {
     private int turns = 0;
     private String status = "idle";
     private String projectRules = null;
+    private AitoolrcConfig aitoolrc = null;
     private final ProjectContextManager projectContext;
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
@@ -128,10 +130,24 @@ public class AgentLoopImpl {
      * @param handler     事件处理器（接收文本/工具调用/错误/完成事件）
      */
     public void run(String userMessage, AgentEventHandler handler) {
-        // 初始化 System Prompt（含项目自定义规则）
+        // 初始化 System Prompt + 项目规则 + 安全配置
         if (messages.isEmpty()) {
             if (projectRules == null) {
-                projectRules = projectContext.loadProjectRules();
+                aitoolrc = projectContext.loadAitoolrc();
+                projectRules = aitoolrc != null ? aitoolrc.behavior : null;
+            }
+            // 安全规则自定义：从 .aitoolrc 注入额外允许的命令和路径
+            if (aitoolrc != null) {
+                if (aitoolrc.allowedCommands != null) {
+                    for (String cmd : aitoolrc.allowedCommands) {
+                        SecurityManager.addAllowedCommand(cmd);
+                    }
+                }
+                if (aitoolrc.allowedPaths != null) {
+                    for (String p : aitoolrc.allowedPaths) {
+                        SecurityManager.addAllowedPath(p);
+                    }
+                }
             }
             projectContext.detectProject();
             messages.add(new Message("system", getSystemPrompt(projectRules), null, null));

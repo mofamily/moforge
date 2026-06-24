@@ -2,6 +2,77 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import type { ProjectInfo, FileContext } from '../index';
 
+/**
+ * .aitoolrc 结构化配置
+ *
+ * 格式示例:
+ *   # Behavior Rules
+ *   - 使用 TypeScript 编写代码
+ *   - 所有函数需要 JSDoc 注释
+ *
+ *   # Security
+ *   allowed_commands: git, npm, node, cargo
+ *   allowed_paths: src/, tests/, docs/
+ *
+ *   # Settings
+ *   model: qwen-plus
+ */
+export interface AitoolrcConfig {
+  /** 行为规则文本（注入 system prompt） */
+  behavior: string;
+  /** 额外允许的 shell 命令 */
+  allowedCommands?: string[];
+  /** 额外允许的文件路径模式 */
+  allowedPaths?: string[];
+  /** 项目指定的默认模型 */
+  model?: string;
+}
+
+/**
+ * 简单 KV 解析器，从 # Section 格式的文本中提取结构化配置
+ */
+function parseAitoolrc(content: string): AitoolrcConfig {
+  const lines = content.split('\n');
+  let currentSection = 'behavior';
+  const sections: Record<string, string[]> = { behavior: [] };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('# ')) {
+      const sectionName = trimmed.replace(/^#\s+/, '').toLowerCase();
+      if (['behavior', 'behavior rules', 'security', 'security rules', 'settings'].includes(sectionName)) {
+        currentSection = sectionName.startsWith('behavior') ? 'behavior'
+          : sectionName.startsWith('security') ? 'security' : 'settings';
+        sections[currentSection] = sections[currentSection] || [];
+        continue;
+      }
+    }
+    (sections[currentSection] ??= []).push(line);
+  }
+
+  const behavior = sections.behavior.filter(l => !l.trimStart().startsWith('#')).join('\n').trim();
+
+  const config: AitoolrcConfig = { behavior };
+
+  const securityLines = (sections.security || []).join('\n');
+  const allowedCommands = securityLines.match(/allowed_commands\s*:\s*(.+)/i);
+  if (allowedCommands) {
+    config.allowedCommands = allowedCommands[1].split(',').map(s => s.trim()).filter(Boolean);
+  }
+  const allowedPaths = securityLines.match(/allowed_paths\s*:\s*(.+)/i);
+  if (allowedPaths) {
+    config.allowedPaths = allowedPaths[1].split(',').map(s => s.trim()).filter(Boolean);
+  }
+
+  const settingsLines = (sections.settings || []).join('\n');
+  const model = settingsLines.match(/model\s*:\s*(.+)/i);
+  if (model) {
+    config.model = model[1].trim();
+  }
+
+  return config;
+}
+
 const PROJECT_MARKERS: Record<string, string> = {
   'package.json': 'node',
   'pom.xml': 'java',
@@ -133,8 +204,8 @@ export class ProjectContextManager {
   }
 
   /**
-   * 加载项目自定义规则文件（.cursorrules / .aitoolrc）
-   * 注入到 System Prompt 中，控制 AI 行为。
+   * 加载项目自定义规则文件（.cursorrules / .aitoolrc），注入到 System Prompt。
+   * 返回原始规则文本（保持现有行为兼容）。
    */
   async loadProjectRules(): Promise<string | null> {
     const ruleFiles = ['.cursorrules', '.aitoolrc', '.aitoolrules'];
@@ -145,6 +216,38 @@ export class ProjectContextManager {
       } catch { /* file not found */ }
     }
     return null;
+  }
+
+  /**
+   * 解析 .aitoolrc 结构化配置（含 Behavior + Security + Settings）。
+   * 行为规则部分作为 system prompt 注入，安全规则交给 SecurityManager。
+   */
+  async loadAitoolrc(): Promise<AitoolrcConfig | null> {
+    const ruleFiles = ['.cursorrules', '.aitoolrc', '.aitoolrules'];
+    for (const file of ruleFiles) {
+      try {
+        const content = await fs.readFile(path.join(this.rootPath, file), 'utf-8');
+        if (content.trim()) return parseAitoolrc(content);
+      } catch { /* file not found */ }
+    }
+    return null;
+  }
+
+  /**
+   * 列出当前项目规则文件的存在状态
+   */
+  async listRuleFiles(): Promise<{ fileName: string; exists: boolean; size: number }[]> {
+    const ruleFiles = ['.cursorrules', '.aitoolrc', '.aitoolrules'];
+    const results: { fileName: string; exists: boolean; size: number }[] = [];
+    for (const file of ruleFiles) {
+      try {
+        const stat = await fs.stat(path.join(this.rootPath, file));
+        results.push({ fileName: file, exists: true, size: stat.size });
+      } catch {
+        results.push({ fileName: file, exists: false, size: 0 });
+      }
+    }
+    return results;
   }
 
   /**

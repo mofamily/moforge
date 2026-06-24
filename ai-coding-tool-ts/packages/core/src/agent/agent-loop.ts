@@ -35,8 +35,8 @@ import type {
   ToolCall,
 } from '../index';
 import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
-import { ProjectContextManager } from '../context/project-context';
-import { logOperation } from '../security/security-manager';
+import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
+import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -63,6 +63,7 @@ export class AgentLoop {
   private messages: Message[] = [];
   private state: AgentState = { turns: 0, maxTurns: 30, status: 'idle' };
   private projectRules: string | null = null;
+  private aitoolrc: AitoolrcConfig | null = null;
   private projectContext: ProjectContextManager;
 
   constructor(config: AgentLoopConfig) {
@@ -176,10 +177,26 @@ export class AgentLoop {
    * 返回 AsyncGenerator，逐事件通知外部（供 CLI/Desktop UI 订阅）。
    */
   async *run(userMessage: string): AsyncGenerator<AgentEvent> {
-    // 首次调用时加入 system prompt（含项目自定义规则）
+    // 首次调用时初始化 system prompt + 项目规则 + 安全配置
     if (this.messages.length === 0) {
       if (this.projectRules === null) {
-        try { this.projectRules = await this.projectContext.loadProjectRules(); } catch { }
+        try {
+          this.aitoolrc = await this.projectContext.loadAitoolrc();
+          this.projectRules = this.aitoolrc?.behavior || null;
+        } catch { }
+      }
+      // 安全规则自定义：从 .aitoolrc 注入额外允许的命令和路径
+      if (this.aitoolrc) {
+        if (this.aitoolrc.allowedCommands) {
+          for (const cmd of this.aitoolrc.allowedCommands) {
+            addAllowedCommand(cmd);
+          }
+        }
+        if (this.aitoolrc.allowedPaths) {
+          for (const p of this.aitoolrc.allowedPaths) {
+            addAllowedPath(p);
+          }
+        }
       }
       await this.projectContext.detectProject();
       const rules = this.projectRules || undefined;

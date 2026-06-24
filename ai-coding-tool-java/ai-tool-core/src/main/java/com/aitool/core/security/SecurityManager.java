@@ -13,6 +13,7 @@ import java.security.SecureRandom;
 import java.security.spec.KeySpec;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -171,6 +172,21 @@ public class SecurityManager {
         ".ssh", ".gnupg", ".aws", ".azure"
     );
 
+    /** 运行时可扩展的允许命令（从 .aitoolrc 加载） */
+    private static final Set<String> extraAllowedCommands = new HashSet<>();
+    /** 运行时可扩展的允许路径（从 .aitoolrc 加载） */
+    private static final Set<String> extraAllowedPaths = new HashSet<>();
+
+    /** 添加额外允许的命令 */
+    public static void addAllowedCommand(String cmd) {
+        extraAllowedCommands.add(cmd);
+    }
+
+    /** 添加额外允许的路径 */
+    public static void addAllowedPath(String filePath) {
+        extraAllowedPaths.add(Path.of(filePath).toAbsolutePath().normalize().toString());
+    }
+
     /** 设置安全模式 */
     public static void setMode(Mode mode) { currentMode = mode; }
 
@@ -187,9 +203,11 @@ public class SecurityManager {
         String trimmed = command.trim();
         String cmdName = trimmed.split("\\s+")[0];
 
-        // 始终阻止危险命令
+        // 始终阻止危险命令（除非在额外允许列表中）
         if (DANGEROUS_COMMANDS.contains(cmdName)) {
-            return "命令 \"" + cmdName + "\" 被安全策略禁止";
+            if (!extraAllowedCommands.contains(cmdName)) {
+                return "命令 \"" + cmdName + "\" 被安全策略禁止";
+            }
         }
         if (trimmed.startsWith("rm -rf /") || trimmed.startsWith("rm -rf /*")) {
             return "禁止递归删除根目录";
@@ -204,7 +222,7 @@ public class SecurityManager {
                     break;
                 }
             }
-            if (!matched) {
+            if (!matched && !extraAllowedCommands.contains(cmdName)) {
                 return "命令 \"" + cmdName + "\" 不在白名单中";
             }
         }
@@ -224,17 +242,20 @@ public class SecurityManager {
         Path resolved = Path.of(filePath).toAbsolutePath().normalize();
         String resolvedStr = resolved.toString();
 
-        // 禁止操作系统关键路径
+        // 禁止操作系统关键路径（除非在额外允许列表中）
         for (String fp : FORBIDDEN_PATHS) {
             if (resolvedStr.startsWith(fp)) {
-                return "路径 \"" + resolvedStr + "\" 为系统关键目录，禁止访问";
+                if (!extraAllowedPaths.stream().anyMatch(resolvedStr::startsWith)) {
+                    return "路径 \"" + resolvedStr + "\" 为系统关键目录，禁止访问";
+                }
             }
         }
 
-        // 白名单模式: 仅允许工作空间内
+        // 白名单模式: 仅允许工作空间内或额外允许的路径
         if (currentMode == Mode.WHITELIST) {
             Path ws = Path.of(workspaceRoot).toAbsolutePath().normalize();
-            if (!resolved.startsWith(ws)) {
+            if (!resolved.startsWith(ws)
+                    && extraAllowedPaths.stream().noneMatch(resolvedStr::startsWith)) {
                 return "路径 \"" + resolvedStr + "\" 不在工作空间白名单中";
             }
         }
