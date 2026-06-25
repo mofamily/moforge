@@ -37,6 +37,7 @@ import type {
 import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
 import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
 import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
+import { McpManager } from '../mcp/mcp-manager';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -65,6 +66,7 @@ export class AgentLoop {
   private projectRules: string | null = null;
   private aitoolrc: AitoolrcConfig | null = null;
   private projectContext: ProjectContextManager;
+  private mcpManager: McpManager | null = null;
 
   constructor(config: AgentLoopConfig) {
     this.provider = config.provider;
@@ -198,6 +200,24 @@ export class AgentLoop {
           }
         }
       }
+
+      // MCP 服务器发现与工具注册
+      if (!this.mcpManager) {
+        this.mcpManager = new McpManager();
+        try {
+          const configs = this.mcpManager.loadServerConfigs(this.workspacePath);
+          if (configs.size > 0) {
+            const connected = await this.mcpManager.connectAll(configs);
+            if (connected.length > 0) {
+              const proxyTools = await this.mcpManager.getProxyToolDefs();
+              for (const tool of proxyTools) {
+                this.toolRegistry.register(tool);
+              }
+            }
+          }
+        } catch { /* MCP init failure is non-fatal */ }
+      }
+
       await this.projectContext.detectProject();
       const rules = this.projectRules || undefined;
       this.messages.push({ role: 'system', content: buildSystemPrompt(rules) });
@@ -358,6 +378,11 @@ export class AgentLoop {
 
   /** 获取当前会话的全部消息（不含 system prompt） */
   getMessages(): Message[] {
-    return this.messages.filter((m) => m.role !== 'system');
+    return [...this.messages];
+  }
+
+  /** 获取 MCP 管理器（供 CLI 展示状态） */
+  getMcpManager(): McpManager | null {
+    return this.mcpManager;
   }
 }

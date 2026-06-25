@@ -31,6 +31,7 @@ import {
   configStore,
   getSessionManager,
   ProjectContextManager,
+  McpManager,
 } from '@ai-tool/core';
 import type { LLMProviderName, AitoolrcConfig } from '@ai-tool/core';
 
@@ -107,7 +108,7 @@ function renderMarkdown(text: string): string {
 /** Tab 补全函数 */
 function completer(line: string): [string[], string] {
   const commands = [
-    '/help', '/exit', '/clear', '/models', '/model', '/session', '/rules',
+    '/help', '/exit', '/clear', '/models', '/model', '/session', '/rules', '/mcp',
   ];
   const hits = commands.filter((c) => c.startsWith(line));
   return [hits.length > 0 ? hits : commands, line];
@@ -208,6 +209,12 @@ export async function startChatLoop(options: {
   console.log(chalk.gray(`Provider: ${currentProviderName} | Model: ${currentModel}`));
   console.log(chalk.gray(`Session: ${session.name} (${session.id})`));
   console.log(chalk.gray('输入消息开始对话，') + chalk.cyan('/help') + chalk.gray(' 查看命令'));
+
+  // MCP 状态
+  const mcpServers = agent.getMcpManager()?.getConnectedServers();
+  if (mcpServers && mcpServers.length > 0) {
+    console.log(chalk.gray(`MCP: ${mcpServers.join(', ')} (${mcpServers.length} 服务器已连接)`));
+  }
   console.log('');
 
   // ---- 辅助函数 ----
@@ -231,6 +238,7 @@ export async function startChatLoop(options: {
       ['/session new', '创建新会话'],
       ['/session <id>', '切换到指定会话'],
       ['/rules', '显示当前项目 .aitoolrc 规则'],
+      ['/mcp', '列出 MCP 服务器连接状态'],
       ['/help', '显示此帮助'],
       ['Ctrl+C', '中断 Agent 运行'],
       ['Tab', '自动补全命令'],
@@ -449,6 +457,25 @@ export async function startChatLoop(options: {
         }
       } catch (e) {
         console.log(chalk.red(`读取规则失败: ${e instanceof Error ? e.message : String(e)}`));
+      }
+      rl.prompt(); return;
+    }
+
+    if (trimmed === '/mcp') {
+      const mcp = agent.getMcpManager();
+      if (!mcp) {
+        console.log(chalk.gray('MCP 未初始化。'));
+      } else {
+        const servers = mcp.getConnectedServers();
+        if (servers.length === 0) {
+          console.log(chalk.gray('\n无已连接的 MCP 服务器。'));
+          console.log(chalk.gray('在 .aitoolrc 或 config.json 中配置 mcp_servers 字段即可启用。'));
+        } else {
+          console.log(chalk.bold('\n已连接的 MCP 服务器:'));
+          for (const name of servers) {
+            console.log(`  ${chalk.green('[OK]')} ${chalk.cyan(name)}`);
+          }
+        }
       }
       rl.prompt(); return;
     }

@@ -223,3 +223,6 @@ export { getSessionManager } from './session/session-manager';
 export type { SessionMeta } from './session/session-manager';
 export { encryptApiKey, decryptApiKey, logOperation, readOperationLog } from './security/security-manager';
 export type { OperationLogEntry } from './security/security-manager';
+export { McpManager } from './mcp/mcp-manager';
+export { McpClient } from './mcp/mcp-client';
+export type { McpServerConfig } from './mcp/mcp-types';

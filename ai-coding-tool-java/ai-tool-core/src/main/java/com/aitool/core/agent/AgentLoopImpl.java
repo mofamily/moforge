@@ -5,6 +5,7 @@ import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
 import com.aitool.core.context.ProjectContextManager;
 import com.aitool.core.context.ProjectContextManager.AitoolrcConfig;
+import com.aitool.core.mcp.McpManager;
 import com.aitool.core.security.SecurityManager;
 
 import java.nio.file.Path;
@@ -47,6 +48,7 @@ public class AgentLoopImpl {
     private String projectRules = null;
     private AitoolrcConfig aitoolrc = null;
     private final ProjectContextManager projectContext;
+    private McpManager mcpManager = null;
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
     private static final long DEFAULT_TOOL_TIMEOUT_MS = 120_000;
@@ -149,6 +151,28 @@ public class AgentLoopImpl {
                     }
                 }
             }
+
+            // MCP 服务器发现与工具注册
+            if (mcpManager == null) {
+                mcpManager = new McpManager();
+                try {
+                    // 从 .aitoolrc 或 project rules 中加载 MCP 配置
+                    String rulesContent = projectContext.loadProjectRules();
+                    if (rulesContent != null && !rulesContent.isEmpty()) {
+                        Map<String, String> mcpConfigs = McpManager.parseMcpServers(rulesContent);
+                        if (!mcpConfigs.isEmpty()) {
+                            List<String> connected = mcpManager.connectAll(mcpConfigs);
+                            if (!connected.isEmpty()) {
+                                List<Map<String, Object>> proxyTools = mcpManager.getProxyTools();
+                                for (Map<String, Object> toolMap : proxyTools) {
+                                    registerMcpTool(toolMap);
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) { /* MCP init failure is non-fatal */ }
+            }
+
             projectContext.detectProject();
             messages.add(new Message("system", getSystemPrompt(projectRules), null, null));
         }
@@ -310,9 +334,41 @@ public class AgentLoopImpl {
 
     /** 获取当前会话的全部消息 (不含 system prompt) */
     public List<Message> getMessages() {
-        return messages.stream()
-                .filter(m -> !"system".equals(m.role()))
-                .collect(java.util.stream.Collectors.toList());
+        return new ArrayList<>(messages);
+    }
+
+    /** 获取 MCP 管理器（供 CLI 展示状态） */
+    public McpManager getMcpManager() {
+        return mcpManager;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void registerMcpTool(Map<String, Object> toolMap) {
+        String name = (String) toolMap.get("name");
+        String description = (String) toolMap.get("description");
+        java.util.function.Function<Map<String, Object>, Map<String, Object>> handler =
+                (java.util.function.Function<Map<String, Object>, Map<String, Object>>) toolMap.get("handler");
+
+        Tool tool = new Tool() {
+            @Override
+            public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(name, description,
+                        Map.of("type", "object", "properties", Map.of())));
+            }
+            @Override
+            public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
+            @Override
+            public boolean requiresApproval() { return false; }
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext ctx) {
+                Map<String, Object> result = handler.apply(params);
+                boolean success = (boolean) result.get("success");
+                String output = (String) result.get("output");
+                String error = (String) result.get("error");
+                return new ToolResult(success, output, error);
+            }
+        };
+        toolRegistry.register(tool);
     }
 
     public int getTurns() { return turns; }
