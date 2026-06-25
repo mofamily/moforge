@@ -294,6 +294,18 @@ export class SessionManager {
 }
 
 /**
- * 全局单例
+ * 全局单例（懒加载）
  */
-export const sessionManager = new SessionManager();
+let _sessionManager: SessionManager | null = null;
+
+export function getSessionManager(): SessionManager {
+  if (!_sessionManager) {
+    const dir = path.dirname(DB_PATH);
+    try {
+      const { mkdirSync, existsSync } = require('fs');
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    } catch { /* ignore */ }
+    _sessionManager = new SessionManager();
+  }
+  return _sessionManager;
+}

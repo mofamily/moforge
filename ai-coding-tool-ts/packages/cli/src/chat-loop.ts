@@ -29,7 +29,7 @@ import {
   AgentLoop,
   DEFAULT_CONFIG,
   configStore,
-  sessionManager,
+  getSessionManager,
   ProjectContextManager,
 } from '@ai-tool/core';
 import type { LLMProviderName, AitoolrcConfig } from '@ai-tool/core';
@@ -130,7 +130,7 @@ export async function startChatLoop(options: {
 
   // 会话状态
   const session: SessionState = {
-    id: sessionManager.generateId(),
+    id: getSessionManager().generateId(),
     name: `Session ${new Date().toLocaleString()}`,
   };
 
@@ -181,7 +181,7 @@ export async function startChatLoop(options: {
     } else {
       process.stdout.write(chalk.red('\n[退出]\n'));
       autoSave();
-      sessionManager.close();
+      getSessionManager().close();
       process.exit(0);
     }
     // 重置计数（3秒后）
@@ -215,7 +215,7 @@ export async function startChatLoop(options: {
     try {
       const messages = agent.getMessages();
       if (messages.length > 0) {
-        sessionManager.saveSession(session.id, session.name, messages, workspacePath, currentModel);
+        getSessionManager().saveSession(session.id, session.name, messages, workspacePath, currentModel);
       }
     } catch { /* silent */ }
   };
@@ -256,7 +256,7 @@ export async function startChatLoop(options: {
 
   const switchSession = (id: string) => {
     try {
-      const meta = sessionManager.getSessionMeta(id);
+      const meta = getSessionManager().getSessionMeta(id);
       if (!meta) {
         console.log(chalk.red(`会话 ${id} 不存在`));
         return;
@@ -345,7 +345,7 @@ export async function startChatLoop(options: {
       autoSave();
       console.log(chalk.green(`会话已保存 (${session.id})。再见！`));
       rl.close();
-      sessionManager.close();
+      getSessionManager().close();
       process.exit(0);
     }
 
@@ -387,7 +387,7 @@ export async function startChatLoop(options: {
     if (trimmed.startsWith('/session')) {
       const parts = trimmed.split(/\s+/);
       if (parts.length < 2 || parts[1] === 'list') {
-        const sessions = sessionManager.listSessions();
+        const sessions = getSessionManager().listSessions();
         if (sessions.length === 0) {
           console.log(chalk.gray('\n暂无保存的会话。'));
         } else {
@@ -408,7 +408,7 @@ export async function startChatLoop(options: {
       }
       if (parts[1] === 'new') {
         autoSave();
-        session.id = sessionManager.generateId();
+        session.id = getSessionManager().generateId();
         session.name = `Session ${new Date().toLocaleString()}`;
         agent = createAgent();
         console.log(chalk.green(`已创建新会话: ${session.id}`));

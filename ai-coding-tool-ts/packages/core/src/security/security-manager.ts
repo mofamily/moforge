@@ -200,12 +200,18 @@ export function addAllowedPath(filePath: string): void {
  */
 function isDangerousCommand(command: string): boolean {
   const trimmed = command.trim();
+  const parts = trimmed.split(/\s+/);
+  const cmdName = parts[0];
   return DANGEROUS_COMMANDS.some((d) => {
     if (d.includes(' ')) {
       return trimmed.startsWith(d);
     }
-    const parts = trimmed.split(/\s+/);
-    return parts[0] === d || trimmed.startsWith(d + ' ');
+    // 精确匹配或前缀匹配（如 mkfs.ext4 匹配 mkfs）
+    if (cmdName === d || cmdName.startsWith(d + '.') || trimmed.startsWith(d + ' ')) {
+      // 检查是否在额外允许列表中
+      return !extraAllowedCommands.some((c) => cmdName === c || cmdName.startsWith(c));
+    }
+    return false;
   });
 }
 

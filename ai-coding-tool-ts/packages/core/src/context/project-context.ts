@@ -227,7 +227,7 @@ export class ProjectContextManager {
     for (const file of ruleFiles) {
       try {
         const content = await fs.readFile(path.join(this.rootPath, file), 'utf-8');
-        if (content.trim()) return parseAitoolrc(content);
+        return parseAitoolrc(content);
       } catch { /* file not found */ }
     }
     return null;

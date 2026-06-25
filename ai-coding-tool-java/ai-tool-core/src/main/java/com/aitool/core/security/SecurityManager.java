@@ -203,10 +203,20 @@ public class SecurityManager {
         String trimmed = command.trim();
         String cmdName = trimmed.split("\\s+")[0];
 
-        // 始终阻止危险命令（除非在额外允许列表中）
-        if (DANGEROUS_COMMANDS.contains(cmdName)) {
-            if (!extraAllowedCommands.contains(cmdName)) {
-                return "命令 \"" + cmdName + "\" 被安全策略禁止";
+        // 始终阻止危险命令（支持前缀匹配如 mkfs.ext4），同时检查额外允许列表
+        for (String d : DANGEROUS_COMMANDS) {
+            if (d.contains(" ")) {
+                if (trimmed.startsWith(d)) {
+                    if (!extraAllowedCommands.contains(cmdName)) {
+                        return "命令 \"" + cmdName + "\" 被安全策略禁止";
+                    }
+                }
+            } else {
+                if (cmdName.equals(d) || cmdName.startsWith(d + ".") || trimmed.startsWith(d + " ")) {
+                    if (!extraAllowedCommands.contains(cmdName)) {
+                        return "命令 \"" + cmdName + "\" 被安全策略禁止";
+                    }
+                }
             }
         }
         if (trimmed.startsWith("rm -rf /") || trimmed.startsWith("rm -rf /*")) {

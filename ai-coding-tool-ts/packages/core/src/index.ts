@@ -219,7 +219,7 @@ export { createGitTools } from './tools/git-tools';
 export { createWebTools } from './tools/web-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';
-export { sessionManager } from './session/session-manager';
+export { getSessionManager } from './session/session-manager';
 export type { SessionMeta } from './session/session-manager';
 export { encryptApiKey, decryptApiKey, logOperation, readOperationLog } from './security/security-manager';
 export type { OperationLogEntry } from './security/security-manager';
