@@ -1,14 +1,18 @@
 {
   "name": "@ai-tool/core",
   "version": "0.1.0",
-  "private": true,
   "description": "AI 编程助手核心引擎",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist/",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
     "better-sqlite3": "^11.0.0",
@@ -22,5 +26,20 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.5.0",
     "vitest": "^1.6.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "ai",
+    "coding",
+    "agent",
+    "llm",
+    "openai-compatible"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/example/ai-coding-tool"
   }
 }

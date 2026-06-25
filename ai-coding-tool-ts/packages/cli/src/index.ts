@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * AI Coding Tool - CLI Entry Point
  *
