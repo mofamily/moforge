@@ -2,22 +2,30 @@
   "name": "ai-coding-tool-ts",
   "version": "0.1.0",
   "private": true,
-  "description": "AI 编程助手 - TypeScript 实现（CLI 优先，后续封装 Tauri 桌面应用）",
+  "description": "AI 编程助手 - TypeScript 实现（CLI / 桌面 / 浏览器）",
   "workspaces": [
     "packages/core",
     "packages/cli",
-    "packages/desktop"
+    "packages/desktop",
+    "packages/server",
+    "packages/web"
   ],
   "scripts": {
     "dev": "npm run dev -w packages/cli",
     "dev:desktop": "npm run dev -w packages/desktop",
+    "dev:web": "concurrently \"npm run dev -w packages/server\" \"npm run dev -w packages/web\"",
+    "dev:server": "npm run dev -w packages/server",
     "build": "npm run build -w packages/core && npm run build -w packages/cli",
-    "build:all": "npm run build -w packages/core && npm run build -w packages/cli && npm run build -w packages/desktop",
+    "build:all": "npm run build -w packages/core && npm run build -w packages/cli && npm run build -w packages/desktop && npm run build -w packages/server && npm run build -w packages/web",
     "build:core": "npm run build -w packages/core",
     "build:desktop": "npm run build -w packages/core && npm run build -w packages/desktop",
+    "build:web": "npm run build -w packages/core && npm run build -w packages/server && npm run build -w packages/web",
     "test": "npm run test -w packages/core"
   },
   "engines": {
     "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.3"
   }
 }

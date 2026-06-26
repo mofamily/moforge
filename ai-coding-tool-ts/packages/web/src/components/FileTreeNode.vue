@@ -1,0 +1,91 @@
+<template>
+  <div class="file-tree-node" :style="{ paddingLeft: depth * 16 + 8 + 'px' }">
+    <div
+      class="ftn-row"
+      :class="{ selected: projectStore.selectedFile === file.path }"
+      @click="handleClick"
+    >
+      <span v-if="file.type === 'directory'" class="ftn-arrow" :class="{ expanded: file.expanded }">
+        >
+      </span>
+      <span v-else class="ftn-arrow-placeholder"></span>
+      <span class="ftn-icon">{{ file.type === "directory" ? "D" : "F" }}</span>
+      <span class="ftn-name" :title="file.path">{{ file.name }}</span>
+    </div>
+    <template v-if="file.type === 'directory' && file.expanded && file.children">
+      <FileTreeNode
+        v-for="child in file.children"
+        :key="child.path"
+        :file="child"
+        :depth="depth + 1"
+      />
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { useProjectStore, type ProjectFile } from "../stores/project";
+
+defineProps<{ file: ProjectFile; depth: number }>();
+const projectStore = useProjectStore();
+
+function handleClick() {
+  // handled by the FileTreeNode wrapper
+}
+</script>
+
+<style scoped>
+.file-tree-node {
+  user-select: none;
+}
+
+.ftn-row {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition: background var(--transition);
+}
+
+.ftn-row:hover {
+  background: var(--bg-input);
+}
+
+.ftn-row.selected {
+  background: rgba(137, 180, 250, 0.1);
+  color: var(--accent);
+}
+
+.ftn-arrow {
+  font-size: 10px;
+  width: 12px;
+  transition: transform var(--transition);
+  color: var(--text-muted);
+}
+
+.ftn-arrow.expanded {
+  transform: rotate(90deg);
+}
+
+.ftn-arrow-placeholder {
+  width: 12px;
+}
+
+.ftn-icon {
+  font-size: 10px;
+  font-weight: 700;
+  width: 16px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.ftn-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>
