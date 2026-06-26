@@ -66,7 +66,7 @@ const inputPlaceholder = computed(() => {
 });
 
 onMounted(() => {
-  // WebSocket auto-connects in useAgent constructor
+  agent.initialize();
 });
 
 function autoResize() {

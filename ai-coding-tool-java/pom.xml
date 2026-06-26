@@ -16,6 +16,7 @@
         <module>ai-tool-core</module>
         <module>ai-tool-cli</module>
         <module>ai-tool-desktop</module>
+        <module>ai-tool-web</module>
     </modules>
 
     <properties>

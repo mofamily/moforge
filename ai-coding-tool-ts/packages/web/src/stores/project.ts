@@ -19,6 +19,44 @@ export const useProjectStore = defineStore("project", () => {
 
   const fileTree = computed(() => files.value);
 
+  async function loadProjectInfo() {
+    try {
+      const res = await fetch("/api/project/info");
+      if (res.ok) {
+        const data = await res.json();
+        rootPath.value = data.rootPath;
+        projectName.value = data.name;
+        projectType.value = data.type;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadFileTree() {
+    try {
+      const res = await fetch("/api/project/files");
+      if (res.ok) {
+        files.value = await res.json();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadFileContent(path: string) {
+    try {
+      const res = await fetch(`/api/project/file?path=${encodeURIComponent(path)}`);
+      if (res.ok) {
+        const data = await res.json();
+        fileContent.value[path] = data.content;
+        selectedFile.value = path;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   function setProject(path: string, name: string, type: string) {
     rootPath.value = path;
     projectName.value = name;
@@ -43,8 +81,11 @@ export const useProjectStore = defineStore("project", () => {
     toggle(files.value);
   }
 
-  function selectFile(filePath: string) {
-    selectedFile.value = filePath;
+  function selectFile(path: string) {
+    selectedFile.value = path;
+    if (!fileContent.value[path]) {
+      loadFileContent(path);
+    }
   }
 
   function setFileContent(path: string, content: string) {
@@ -59,6 +100,9 @@ export const useProjectStore = defineStore("project", () => {
     selectedFile,
     fileContent,
     fileTree,
+    loadProjectInfo,
+    loadFileTree,
+    loadFileContent,
     setProject,
     setFiles,
     toggleExpand,

@@ -1,3 +1,10 @@
+/**
+ * Chat Store - 聊天消息状态管理（Web 版）
+ *
+ * 与 desktop 版的区别：
+ * - 移除 @ai-tool/core 类型依赖
+ * - 通过 API/WebSocket 与后端通信
+ */
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 
@@ -5,8 +12,8 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system" | "tool";
   content: string;
-  toolCalls?: { id: string; type: string; function: { name: string; arguments: string } }[];
-  toolResults?: { name: string; result: { success: boolean; output: string; error?: string } }[];
+  toolCalls?: { id: string; function: { name: string; arguments: string } }[];
+  toolResults?: { name: string; result: { success: boolean; output?: string; error?: string } }[];
   timestamp: number;
   streaming?: boolean;
 }
@@ -14,8 +21,6 @@ export interface ChatMessage {
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
   const isStreaming = ref(false);
-  const currentStreamContent = ref("");
-  const activeToolCalls = ref<Map<string, { name: string; params?: Record<string, unknown>; status: "running" | "success" | "error" }>>(new Map());
 
   const lastMessage = computed(() => messages.value[messages.value.length - 1]);
 
@@ -32,62 +37,38 @@ export const useChatStore = defineStore("chat", () => {
     }
   }
 
-  function appendToLastAssistant(content: string) {
-    const last = messages.value[messages.value.length - 1];
-    if (last && last.role === "assistant" && last.streaming) {
-      last.content += content;
+  function appendContent(id: string, content: string) {
+    const msg = messages.value.find((m) => m.id === id);
+    if (msg) {
+      msg.content += content;
     }
   }
 
-  function addToolCall(toolName: string, params?: Record<string, unknown>) {
-    const id = crypto.randomUUID();
-    activeToolCalls.value.set(id, { name: toolName, params, status: "running" });
-    return id;
-  }
-
-  function updateToolCall(id: string, status: "running" | "success" | "error") {
-    const tc = activeToolCalls.value.get(id);
-    if (tc) {
-      tc.status = status;
-    }
-  }
-
-  function updateToolCallByName(toolName: string, status: "running" | "success" | "error") {
-    for (const tc of activeToolCalls.value.values()) {
-      if (tc.name === toolName && tc.status === "running") {
-        tc.status = status;
-        return;
-      }
+  function addToolResult(msgId: string, name: string, result: { success: boolean; output?: string; error?: string }) {
+    const msg = messages.value.find((m) => m.id === msgId);
+    if (msg) {
+      if (!msg.toolResults) msg.toolResults = [];
+      msg.toolResults.push({ name, result });
     }
   }
 
   function clearMessages() {
     messages.value = [];
-    activeToolCalls.value.clear();
   }
 
   function setStreaming(val: boolean) {
     isStreaming.value = val;
   }
 
-  function setCurrentStreamContent(content: string) {
-    currentStreamContent.value = content;
-  }
-
   return {
     messages,
     isStreaming,
-    currentStreamContent,
-    activeToolCalls,
     lastMessage,
     addMessage,
     updateMessage,
-    appendToLastAssistant,
-    addToolCall,
-    updateToolCall,
-    updateToolCallByName,
+    appendContent,
+    addToolResult,
     clearMessages,
     setStreaming,
-    setCurrentStreamContent,
   };
 });

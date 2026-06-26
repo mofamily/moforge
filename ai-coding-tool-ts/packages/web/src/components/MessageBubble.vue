@@ -24,12 +24,6 @@ import CodeBlock from "./CodeBlock.vue";
 import ToolCallCard from "./ToolCallCard.vue";
 import type { ChatMessage } from "../stores/chat";
 
-interface ToolCallLike {
-  id: string;
-  type: string;
-  function: { name: string; arguments: string };
-}
-
 const props = defineProps<{ message: ChatMessage }>();
 
 const roleLabel = computed(() => {

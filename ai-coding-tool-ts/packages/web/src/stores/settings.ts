@@ -21,6 +21,7 @@ export interface AppSettings {
 
 export const useSettingsStore = defineStore("settings", () => {
   const isOpen = ref(false);
+  const initialized = ref(false);
 
   const settings = ref<AppSettings>({
     activeProvider: "deepseek",
@@ -60,17 +61,36 @@ export const useSettingsStore = defineStore("settings", () => {
     settings.value.providers.find((p) => p.id === settings.value.activeProvider)
   );
 
-  function openSettings() {
-    isOpen.value = true;
+  const apiKey = computed(() => activeProvider.value?.apiKey || "");
+
+  async function loadFromServer() {
+    try {
+      const res = await fetch("/api/config");
+      if (res.ok) {
+        const data = await res.json();
+        settings.value = { ...settings.value, ...data };
+      }
+    } catch {
+      // use defaults
+    }
+    initialized.value = true;
   }
 
-  function closeSettings() {
-    isOpen.value = false;
+  async function saveToServer() {
+    try {
+      await fetch("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings.value),
+      });
+    } catch {
+      // save failed silently
+    }
   }
 
-  function toggleSettings() {
-    isOpen.value = !isOpen.value;
-  }
+  function openSettings() { isOpen.value = true; }
+  function closeSettings() { isOpen.value = false; }
+  function toggleSettings() { isOpen.value = !isOpen.value; }
 
   function updateSettings(partial: Partial<AppSettings>) {
     Object.assign(settings.value, partial);
@@ -80,32 +100,26 @@ export const useSettingsStore = defineStore("settings", () => {
     settings.value.activeProvider = id;
   }
 
-  function addProvider(provider: ProviderConfig) {
-    settings.value.providers.push(provider);
-  }
-
-  function removeProvider(id: string) {
-    settings.value.providers = settings.value.providers.filter((p) => p.id !== id);
-  }
-
-  function updateProvider(id: string, updates: Partial<ProviderConfig>) {
+  function updateProvider(id: string, partial: Partial<ProviderConfig>) {
     const idx = settings.value.providers.findIndex((p) => p.id === id);
     if (idx !== -1) {
-      settings.value.providers[idx] = { ...settings.value.providers[idx], ...updates };
+      settings.value.providers[idx] = { ...settings.value.providers[idx], ...partial };
     }
   }
 
   return {
     isOpen,
+    initialized,
     settings,
     activeProvider,
+    apiKey,
+    loadFromServer,
+    saveToServer,
     openSettings,
     closeSettings,
     toggleSettings,
     updateSettings,
     setActiveProvider,
-    addProvider,
-    removeProvider,
     updateProvider,
   };
 });

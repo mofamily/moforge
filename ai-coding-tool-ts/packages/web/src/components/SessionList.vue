@@ -16,7 +16,7 @@
         <div class="sl-item-icon">C</div>
         <div class="sl-item-info">
           <div class="sl-item-name" v-if="renamingId !== session.id">
-            {{ session.title || "未命名会话" }}
+            {{ session.name || "未命名会话" }}
           </div>
           <input
             v-else
@@ -28,7 +28,7 @@
             @keydown.escape="renamingId = null"
           />
           <div class="sl-item-meta">
-            {{ session.model }}
+            {{ session.model }} · {{ session.messageCount }} 条消息
           </div>
         </div>
         <button
@@ -69,7 +69,7 @@ function handleNewSession() {
 
 function startRename(session: SessionMeta) {
   renamingId.value = session.id;
-  renameText.value = session.title;
+  renameText.value = session.name;
   nextTick(() => {
     renameInput.value?.focus();
     renameInput.value?.select();

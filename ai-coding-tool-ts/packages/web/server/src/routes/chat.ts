@@ -1,0 +1,42 @@
+import { Router } from "express";
+import { agentService } from "../services/agent-service.js";
+
+export const chatRouter = Router();
+
+chatRouter.post("/send", async (req, res) => {
+  const { sessionId, message, config } = req.body;
+
+  if (!sessionId || !message) {
+    return res.status(400).json({ error: "sessionId and message are required" });
+  }
+
+  if (!config?.providerId) {
+    return res.status(400).json({ error: "provider configuration is required" });
+  }
+
+  res.json({
+    sessionId,
+    status: "accepted",
+    message: "Agent started, connect via WebSocket to receive events",
+  });
+
+  agentService.runAgent(sessionId, message, {
+    providerId: config.providerId || "deepseek",
+    apiKey: config.apiKey || "",
+    model: config.model || "deepseek-chat",
+    baseURL: config.baseURL || "https://api.deepseek.com/v1",
+    maxTurns: config.maxTurns || 30,
+    toolTimeout: config.toolTimeout || 120,
+  }).catch((err) => {
+    agentService.emit("agentEvent", sessionId, {
+      type: "error",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  });
+});
+
+chatRouter.post("/cancel", (req, res) => {
+  const { sessionId } = req.body;
+  agentService.cancelAgent(sessionId);
+  res.json({ sessionId, status: "cancelled" });
+});

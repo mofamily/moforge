@@ -21,15 +21,10 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-
-interface ToolCallLike {
-  id: string;
-  type: string;
-  function: { name: string; arguments: string };
-}
+import type { ToolCall } from "@ai-tool/core";
 
 const props = defineProps<{
-  toolCall: ToolCallLike;
+  toolCall: ToolCall;
   status?: "running" | "success" | "error";
   result?: { success: boolean; output: string; error?: string } | null;
 }>();
