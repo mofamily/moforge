@@ -38,6 +38,7 @@ import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
 import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
 import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
 import { McpManager } from '../mcp/mcp-manager';
+import type { RagService } from '../rag/rag-service';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -50,6 +51,7 @@ export interface AgentLoopConfig {
   toolTimeout?: number;
   workspacePath?: string;
   requestApproval?: (message: string) => Promise<boolean>;
+  ragService?: RagService;
 }
 
 export class AgentLoop {
@@ -67,6 +69,7 @@ export class AgentLoop {
   private aitoolrc: AitoolrcConfig | null = null;
   private projectContext: ProjectContextManager;
   private mcpManager: McpManager | null = null;
+  private ragService: RagService | null = null;
 
   constructor(config: AgentLoopConfig) {
     this.provider = config.provider;
@@ -79,6 +82,7 @@ export class AgentLoop {
     this.requestApproval = config.requestApproval;
     this.state.maxTurns = this.maxTurns;
     this.projectContext = new ProjectContextManager(this.workspacePath);
+    this.ragService = config.ragService || null;
   }
 
   /**
@@ -216,6 +220,15 @@ export class AgentLoop {
             }
           }
         } catch { /* MCP init failure is non-fatal */ }
+      }
+
+      // RAG 工具注册
+      if (this.ragService) {
+        const { createRagTool, createRagIndexTool } = await import('../tools/rag-tool');
+        try {
+          this.toolRegistry.register(createRagTool(this.ragService));
+          this.toolRegistry.register(createRagIndexTool(this.ragService));
+        } catch { /* rag tool already registered */ }
       }
 
       await this.projectContext.detectProject();

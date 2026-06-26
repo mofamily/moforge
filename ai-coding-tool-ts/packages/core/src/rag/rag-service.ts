@@ -1,0 +1,239 @@
+/**
+ * RagService - 检索增强生成服务
+ *
+ * 核心服务层，封装:
+ * - 目录索引: 扫描项目文件并建立向量索引
+ * - 语义搜索: 自然语言查询代码库
+ * - 会话记忆: 对话历史向量检索
+ */
+
+import * as path from "path";
+import { promises as fs } from "fs";
+import { CollectionManager } from "./collection-manager";
+import { chunkFile, isIndexableFile, estimateTokens } from "./chunker";
+import { type EmbeddingProvider } from "./embedding-provider";
+
+export interface RagConfig {
+  workspacePath: string;
+  embeddingProvider: EmbeddingProvider;
+  maxFileSize?: number;
+  extensions?: string[];
+}
+
+export interface IndexOptions {
+  forceReindex?: boolean;
+  onProgress?: (current: number, total: number, filePath: string) => void;
+}
+
+export interface SearchOptions {
+  fileTypes?: string[];
+  minScore?: number;
+}
+
+export interface SearchResult {
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  content: string;
+  score: number;
+}
+
+export interface IndexStats {
+  files: number;
+  chunks: number;
+  durationMs: number;
+}
+
+const DEFAULT_MAX_FILE_SIZE = 200 * 1024;
+const MIN_SCORE = 0.3;
+const BATCH_SIZE = 20;
+
+export class RagService {
+  private cm: CollectionManager;
+  private embeddingProvider: EmbeddingProvider;
+  private workspacePath: string;
+  private maxFileSize: number;
+  private indexMeta: Map<string, number> = new Map(); // filePath → mtimeMs
+
+  constructor(config: RagConfig) {
+    this.workspacePath = config.workspacePath;
+    this.embeddingProvider = config.embeddingProvider;
+    this.maxFileSize = config.maxFileSize || DEFAULT_MAX_FILE_SIZE;
+    const dbPath = path.join(config.workspacePath, ".aitool", "rag");
+    this.cm = new CollectionManager(dbPath);
+  }
+
+  async initialize(): Promise<void> {
+    await this.cm.getOrCreate(
+      "code",
+      this.embeddingProvider.dimension,
+    );
+  }
+
+  async indexDirectory(
+    dirPath: string,
+    options: IndexOptions = {},
+  ): Promise<IndexStats> {
+    const startTime = Date.now();
+    const absoluteDir = path.resolve(this.workspacePath, dirPath);
+
+    await this.cm.getOrCreate("code", this.embeddingProvider.dimension);
+
+    const files = await this.scanFiles(absoluteDir);
+    let totalChunks = 0;
+
+    for (let i = 0; i < files.length; i += BATCH_SIZE) {
+      const batch = files.slice(i, i + BATCH_SIZE);
+      const batchDocs: Array<{
+        id: string;
+        vectors: Record<string, number[]>;
+        fields: Record<string, string | number>;
+      }> = [];
+
+      const batchTexts: string[] = [];
+      const batchMetas: Array<{ id: string; filePath: string; startLine: number; endLine: number }> = [];
+
+      for (const filePath of batch) {
+        if (options.onProgress) {
+          options.onProgress(i + batch.indexOf(filePath) + 1, files.length, filePath);
+        }
+
+        try {
+          const stat = await fs.stat(filePath);
+          if (stat.size > this.maxFileSize) continue;
+
+          if (!options.forceReindex) {
+            const prevMtime = this.indexMeta.get(filePath);
+            if (prevMtime === stat.mtimeMs) continue;
+          }
+
+          const content = await fs.readFile(filePath, "utf-8");
+          const chunks = chunkFile(content);
+          const relativePath = path.relative(this.workspacePath, filePath);
+
+          for (let ci = 0; ci < chunks.length; ci++) {
+            const chunk = chunks[ci];
+            const safePath = relativePath.replace(/\//g, "__");
+            const id = `${safePath}@L${chunk.startLine}-L${chunk.endLine}`;
+            batchTexts.push(chunk.content);
+            batchMetas.push({
+              id,
+              filePath: relativePath,
+              startLine: chunk.startLine,
+              endLine: chunk.endLine,
+            });
+          }
+
+          this.indexMeta.set(filePath, stat.mtimeMs);
+        } catch (err) {
+          // skip unreadable files silently
+        }
+      }
+
+      if (batchTexts.length > 0) {
+        const embeddings = await this.embeddingProvider.embed(batchTexts);
+
+        for (let j = 0; j < batchMetas.length; j++) {
+          const meta = batchMetas[j];
+          batchDocs.push({
+            id: meta.id,
+            vectors: { embedding: embeddings[j] },
+            fields: {
+              filePath: meta.filePath,
+              startLine: meta.startLine,
+              endLine: meta.endLine,
+            },
+          });
+        }
+
+        await this.cm.insert("code", batchDocs);
+        totalChunks += batchDocs.length;
+      }
+    }
+
+    return {
+      files: files.length,
+      chunks: totalChunks,
+      durationMs: Date.now() - startTime,
+    };
+  }
+
+  async search(
+    query: string,
+    topK: number = 10,
+    options: SearchOptions = {},
+  ): Promise<SearchResult[]> {
+    const minScore = options.minScore ?? MIN_SCORE;
+
+    const [queryVec] = await this.embeddingProvider.embed([query]);
+
+    const results = await this.cm.query("code", queryVec, topK * 2);
+
+    return results
+      .filter((r) => r.score >= minScore)
+      .filter((r) => {
+        if (!options.fileTypes || options.fileTypes.length === 0) return true;
+        const ext = path.extname(r.id).toLowerCase();
+        return options.fileTypes.some((ft) => ext === `.${ft}` || ext === ft);
+      })
+      .slice(0, topK)
+      .map((r) => ({
+        filePath: r.fields.filePath || r.id.split("@")[0].replace(/__/g, "/"),
+        startLine: r.fields.startLine || 0,
+        endLine: r.fields.endLine || 0,
+        content: "", // content needs to be read from disk on demand
+        score: r.score,
+      }));
+  }
+
+  async clearIndex(): Promise<void> {
+    await this.cm.drop("code");
+    this.indexMeta.clear();
+    await this.cm.getOrCreate("code", this.embeddingProvider.dimension);
+  }
+
+  getStats(): { name: string; docCount: number }[] {
+    return this.cm.listNames().map((name) => ({
+      name,
+      docCount: 0, // zvec doesn't expose doc count easily
+    }));
+  }
+
+  private async scanFiles(dir: string): Promise<string[]> {
+    const results: string[] = [];
+    const gitignorePatterns = await this.loadGitignore(dir);
+
+    async function walk(currentDir: string) {
+      const entries = await fs.readdir(currentDir, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(currentDir, entry.name);
+        const relative = path.relative(dir, fullPath);
+
+        if (relative.startsWith(".") || relative.includes("node_modules")) continue;
+        if (gitignorePatterns.some((p) => p.test(relative))) continue;
+
+        if (entry.isDirectory()) {
+          await walk(fullPath);
+        } else if (entry.isFile() && isIndexableFile(entry.name)) {
+          results.push(fullPath);
+        }
+      }
+    }
+
+    await walk(dir);
+    return results;
+  }
+
+  private async loadGitignore(dir: string): Promise<RegExp[]> {
+    try {
+      const content = await fs.readFile(path.join(dir, ".gitignore"), "utf-8");
+      return content
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"))
+        .map((p) => new RegExp("^" + p.replace(/\*/g, ".*").replace(/\?/g, ".") + ""));
+    } catch {
+      return [];
+    }
+  }
+}
