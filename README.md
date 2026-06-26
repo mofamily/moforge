@@ -58,16 +58,31 @@
 │       └── design.md             # 技术设计文档
 ├── 学习文档/                      # 技术学习资料
 │   └── learning-guide.md         # AI 编程工具原理科普
+├── 开发汇总/                      # 开发进度追踪（协作共享）
+│   ├── 功能汇总.md                # 全部功能矩阵
+│   ├── 开发进度_20260624.md       # 日进度归档
+│   ├── 开发进度_20260625.md
+│   ├── 开发进度_20260626.md
+│   └── 开发进度_20260626_今日实时.md # 当日实时进度
 ├── ai-coding-tool-ts/            # TypeScript 实现
 │   ├── packages/
 │   │   ├── core/                 # Agent 核心引擎
 │   │   ├── cli/                  # CLI 终端界面
-│   │   └── desktop/              # Vue + Tauri 桌面应用（规划中）
+│   │   └── desktop/              # Vue 3 + Tauri 桌面应用
+│   │       ├── src/components/   # Vue 组件 (ChatPanel/CodeBlock/FileTree 等)
+│   │       ├── src/stores/       # Pinia 状态管理
+│   │       ├── src/composables/  # 组合式 API (useAgent/useSession)
+│   │       └── src-tauri/        # Tauri 2.x Rust 配置
 │   └── start.sh                  # 启动脚本
 └── ai-coding-tool-java/          # Java 实现
     ├── ai-tool-core/             # Agent 核心引擎
     ├── ai-tool-cli/              # CLI 终端界面
-    ├── ai-tool-desktop/          # JavaFX 桌面应用（规划中）
+    ├── ai-tool-desktop/          # JavaFX 桌面应用
+    │   └── src/main/java/com/aitool/desktop/
+    │       ├── AIToolDesktopApp.java
+    │       ├── MainWindow.java
+    │       ├── component/        # UI 组件 (ChatPanel/CodeBlock 等)
+    │       └── service/          # AgentService 桥接层
     └── start.sh                  # 启动脚本
 ```
 
@@ -129,6 +144,24 @@ npx tsx packages/cli/src/index.ts chat -p deepseek -k sk-xxxxxxxxxxxxx
 npx tsx packages/cli/src/index.ts chat -p ollama -m qwen2.5:7b -k ollama
 ```
 
+### 启动桌面应用 (Web 预览)
+
+```bash
+cd ai-coding-tool-ts
+
+# 构建核心模块
+npm run build:core
+
+# 启动桌面 Web 预览
+npm run dev:desktop
+# 浏览器打开 http://localhost:1420
+
+# 构建生产版本
+npm run build:desktop
+```
+
+> Windows 原生 .exe 需安装 Rust 后执行 `cargo tauri dev`
+
 ### 启动 Java 版本
 
 ```bash
@@ -189,11 +222,11 @@ mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.a
 ## 开发阶段
 
 | 阶段 | 状态 | 内容 |
-|------|------|------|
+|------|:----:|------|
 | Phase 1 | 已完成 | LLM 对接 + 流式对话 REPL |
-| Phase 2 | 进行中 | 工具系统（读写文件、搜索、命令执行）+ 模型管理（自定义 Provider、Ollama 本地模型） |
-| Phase 3 | 未开始 | CLI 产品化（TUI 界面、会话管理） |
-| Phase 4 | 未开始 | 桌面应用封装（Windows .exe 安装包） |
+| Phase 2 | 已完成 | 工具系统 (14 个工具) + Agent 循环 (ReAct) + 模型管理 (6 Provider + Ollama) |
+| Phase 3 | 已完成 | CLI 产品化 (TUI/Markdown/历史/补全/会话/MCP/规则) |
+| Phase 4 | 进行中 | 桌面应用封装 — TS (Vue 3 + Tauri) + Java (JavaFX) 基础搭建完成，待编译打包 |
 
 ## 文档
 

@@ -1,0 +1,362 @@
+/* AI 编程助手 - JavaFX 桌面应用样式 */
+
+.root {
+    -fx-font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+    -fx-background-color: #11111b;
+}
+
+/* ---- 主布局 ---- */
+
+.split-pane-divider {
+    -fx-background-color: #45475a;
+}
+
+/* ---- 侧边栏 ---- */
+
+.sidebar {
+    -fx-background-color: #181825;
+}
+
+.sidebar-header {
+    -fx-border-color: transparent transparent #45475a transparent;
+}
+
+.app-title {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #89b4fa;
+}
+
+.version-label {
+    -fx-font-size: 11px;
+    -fx-text-fill: #6c7086;
+}
+
+.sidebar-content {
+    -fx-background-color: #181825;
+}
+
+.sidebar-section {
+    -fx-background-color: #181825;
+}
+
+.section-title {
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #6c7086;
+    -fx-letter-spacing: 0.5px;
+}
+
+.small-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #6c7086;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 4px;
+    -fx-font-size: 11px;
+    -fx-padding: 2px 8px;
+    -fx-cursor: hand;
+}
+
+.small-button:hover {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+}
+
+.small-button-accent {
+    -fx-background-color: #89b4fa;
+    -fx-text-fill: #11111b;
+    -fx-border-radius: 4px;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-padding: 2px 8px;
+    -fx-cursor: hand;
+}
+
+/* ---- 文件树 ---- */
+
+.file-tree {
+    -fx-background-color: #181825;
+}
+
+.tree-cell {
+    -fx-background-color: #181825;
+    -fx-text-fill: #a6adc8;
+    -fx-font-size: 13px;
+    -fx-padding: 4px 8px;
+}
+
+.tree-cell:hover {
+    -fx-background-color: #313244;
+}
+
+.tree-cell:selected {
+    -fx-background-color: rgba(137, 180, 250, 0.1);
+    -fx-text-fill: #89b4fa;
+}
+
+/* ---- 会话列表 ---- */
+
+.session-list {
+    -fx-background-color: #181825;
+}
+
+.list-cell {
+    -fx-background-color: #181825;
+    -fx-text-fill: #a6adc8;
+    -fx-font-size: 13px;
+    -fx-padding: 8px 12px;
+}
+
+.list-cell:hover {
+    -fx-background-color: #313244;
+}
+
+.list-cell:selected {
+    -fx-background-color: rgba(137, 180, 250, 0.1);
+    -fx-text-fill: #89b4fa;
+}
+
+/* ---- 聊天面板 ---- */
+
+.messages-container {
+    -fx-background-color: #1e1e2e;
+}
+
+.message-bubble {
+    -fx-background-color: #181825;
+    -fx-border-color: rgba(69, 71, 90, 0.3);
+    -fx-border-width: 0 0 1px 0;
+    -fx-padding: 12px 0;
+}
+
+.role-badge {
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-padding: 2px 8px;
+    -fx-background-radius: 4px;
+    -fx-background-color: #313244;
+    -fx-text-fill: #a6adc8;
+}
+
+.role-assistant .role-badge {
+    -fx-background-color: rgba(137, 180, 250, 0.15);
+    -fx-text-fill: #89b4fa;
+}
+
+.role-user .role-badge {
+    -fx-background-color: rgba(166, 227, 161, 0.15);
+    -fx-text-fill: #a6e3a1;
+}
+
+.message-content {
+    -fx-font-size: 14px;
+    -fx-text-fill: #cdd6f4;
+    -fx-line-spacing: 6px;
+}
+
+/* ---- 代码块 ---- */
+
+.code-block {
+    -fx-border-color: #45475a;
+    -fx-border-radius: 8px;
+    -fx-background-radius: 8px;
+    -fx-background-color: #181825;
+    -fx-margin: 8px 0 12px 0;
+}
+
+.code-header {
+    -fx-background-color: #313244;
+    -fx-border-color: transparent transparent #45475a transparent;
+    -fx-border-radius: 8px 8px 0 0;
+}
+
+.code-lang {
+    -fx-font-size: 11px;
+    -fx-text-fill: #6c7086;
+    -fx-font-weight: bold;
+}
+
+.copy-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #a6adc8;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 4px;
+    -fx-font-size: 11px;
+    -fx-padding: 2px 8px;
+    -fx-cursor: hand;
+}
+
+.copy-button:hover {
+    -fx-background-color: #11111b;
+}
+
+/* ---- 输入区域 ---- */
+
+.input-bar {
+    -fx-background-color: #1e1e2e;
+    -fx-border-color: #45475a transparent transparent transparent;
+}
+
+.message-input {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+    -fx-font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+    -fx-font-size: 14px;
+    -fx-padding: 8px 12px;
+    -fx-background-radius: 8px;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 8px;
+}
+
+.message-input:focused {
+    -fx-border-color: #89b4fa;
+}
+
+.message-input .content {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+}
+
+.send-button {
+    -fx-background-color: #89b4fa;
+    -fx-text-fill: #11111b;
+    -fx-font-weight: bold;
+    -fx-padding: 8px 20px;
+    -fx-background-radius: 8px;
+    -fx-cursor: hand;
+}
+
+.send-button:hover {
+    -fx-background-color: #74c7ec;
+}
+
+.send-button:disabled {
+    -fx-opacity: 0.4;
+}
+
+/* ---- 状态栏 ---- */
+
+.status-bar {
+    -fx-background-color: #181825;
+    -fx-border-color: #45475a transparent transparent transparent;
+}
+
+.status-text {
+    -fx-font-size: 12px;
+    -fx-text-fill: #6c7086;
+}
+
+.status-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #6c7086;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 4px;
+    -fx-font-size: 12px;
+    -fx-padding: 2px 8px;
+    -fx-cursor: hand;
+}
+
+.status-button:hover {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+}
+
+/* ---- 设置面板 ---- */
+
+.settings-panel {
+    -fx-background-color: #1e1e2e;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 12px;
+    -fx-background-radius: 12px;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.5), 24, 0, 0, 8);
+}
+
+.sp-header {
+    -fx-border-color: transparent transparent #45475a transparent;
+}
+
+.sp-title {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #cdd6f4;
+}
+
+.sp-close-btn {
+    -fx-background-color: transparent;
+    -fx-text-fill: #6c7086;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 6px;
+    -fx-font-size: 14px;
+    -fx-padding: 4px 10px;
+    -fx-cursor: hand;
+}
+
+.sp-close-btn:hover {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+}
+
+.sp-body {
+    -fx-background-color: #1e1e2e;
+}
+
+.field-label {
+    -fx-font-size: 13px;
+    -fx-text-fill: #a6adc8;
+}
+
+.field-control {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 8px;
+    -fx-background-radius: 8px;
+    -fx-font-size: 14px;
+    -fx-padding: 8px 12px;
+    -fx-min-width: 200px;
+}
+
+.field-control:focused {
+    -fx-border-color: #89b4fa;
+}
+
+.combo-box .list-cell {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+}
+
+.save-button {
+    -fx-background-color: #89b4fa;
+    -fx-text-fill: #11111b;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-padding: 8px 24px;
+    -fx-background-radius: 8px;
+    -fx-cursor: hand;
+}
+
+.save-button:hover {
+    -fx-background-color: #74c7ec;
+}
+
+/* ---- 滚动条 ---- */
+
+.scroll-bar:vertical {
+    -fx-background-color: transparent;
+    -fx-pref-width: 6px;
+}
+
+.scroll-bar:vertical .thumb {
+    -fx-background-color: #45475a;
+    -fx-background-radius: 3px;
+}
+
+.scroll-bar:vertical .thumb:hover {
+    -fx-background-color: #6c7086;
+}
+
+.scroll-bar .increment-button,
+.scroll-bar .decrement-button {
+    -fx-padding: 0;
+    -fx-opacity: 0;
+}

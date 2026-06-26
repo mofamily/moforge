@@ -17,6 +17,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * 安全管理器
@@ -28,6 +30,8 @@ import java.util.regex.Pattern;
  * - whitelist (严格): 仅允许白名单中的命令和路径
  */
 public class SecurityManager {
+
+    private static final Logger log = LoggerFactory.getLogger(SecurityManager.class);
 
     private static final String ALGORITHM = "AES/GCM/NoPadding";
     private static final int KEY_LENGTH = 256;
@@ -68,7 +72,8 @@ public class SecurityManager {
             HexFormat hex = HexFormat.of();
             return hex.formatHex(iv) + ":" + hex.formatHex(encrypted);
         } catch (Exception e) {
-            return plaintext; // 加密失败存明文
+            log.warn("API Key 加密失败，将使用明文存储: {}", e.getMessage());
+            return plaintext;
         }
     }
 

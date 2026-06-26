@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.SecureRandom;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
@@ -381,13 +382,14 @@ public class SessionManager {
     }
 
     /**
-     * 生成新会话 ID
+     * 生成全局唯一的会话 ID。
      *
-     * 格式: YYYYMMDD-HHMMSS-随机6位
+     * 格式: YYYYMMDD-HHMMSS-随机8位
+     * 使用 nanoTime + 随机数确保同秒内不碰撞。
      */
     public String generateId() {
         return Instant.now().toString().replace(":", "").replace("-", "").substring(0, 12)
-                + "-" + Long.toHexString(System.nanoTime()).substring(0, 6);
+                + "-" + Long.toHexString(System.nanoTime() ^ new SecureRandom().nextLong()).substring(0, 8);
     }
 
     // ---- 私有辅助方法 ----
