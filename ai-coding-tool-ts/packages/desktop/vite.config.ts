@@ -2,8 +2,6 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { resolve } from "path";
 
-const host = process.env.TAURI_DEV_HOST;
-
 export default defineConfig(async () => ({
   plugins: [vue()],
 
@@ -16,10 +14,9 @@ export default defineConfig(async () => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || "0.0.0.0",
-    hmr: host
-      ? { protocol: "ws", host, port: 1421 }
-      : undefined,
+    host: "0.0.0.0",
+    allowedHosts: true,
+
     watch: {
       ignored: ["**/src-tauri/**"],
     },
@@ -29,7 +26,6 @@ export default defineConfig(async () => ({
         changeOrigin: true,
       },
     },
-    allowedHosts: [".monkeycode-ai.online", "all"],
   },
 
   build: {
