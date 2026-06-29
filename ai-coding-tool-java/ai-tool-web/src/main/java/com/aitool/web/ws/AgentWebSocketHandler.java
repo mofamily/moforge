@@ -74,6 +74,10 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     }
 
     public void sendEvent(String sessionId, String type, String content) {
+        sendEvent(sessionId, type, content, null);
+    }
+
+    public void sendEvent(String sessionId, String type, String content, String toolName) {
         Set<WebSocketSession> clients = sessionClients.get(sessionId);
         if (clients == null) return;
 
@@ -81,6 +85,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             Map<String, Object> event = new java.util.LinkedHashMap<>();
             event.put("type", type);
             if (content != null) event.put("content", content);
+            if (toolName != null) event.put("toolName", toolName);
             String json = mapper.writeValueAsString(event);
             TextMessage msg = new TextMessage(json);
 

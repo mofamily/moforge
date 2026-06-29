@@ -1,15 +1,16 @@
 /**
- * useAgent - Agent 通信桥接
+ * useAgent - 桌面版 Agent 通信桥接
  *
- * 浏览器模式: 模拟 Agent UI 交互（不依赖 @ai-tool/core）
- * Tauri 模式: 通过 IPC 调用 Rust 侧运行的 Agent Core
- *
- * @ai-tool/core 包含 Node.js 原生模块（better-sqlite3/fs/child_process），
- * 无法在浏览器中运行。Web 预览仅展示 UI 效果。
+ * 通过 HTTP POST /api/chat/send 发起 Agent 请求，
+ * 通过 WebSocket /ws/chat 接收实时事件流。
+ * 后端由 packages/server 的 Express 服务提供（端口 3001）。
+ * Vite 开发模式下通过 proxy 转发，Tauri 生产模式下通过 localhost 直连。
  */
 import { ref, readonly } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
+import { createChatWS } from "../api/chat";
+import type { WSMessage } from "../types";
 
 export function useAgent() {
   const isReady = ref(true);
@@ -18,18 +19,19 @@ export function useAgent() {
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
 
-  function initialize() {
-    isReady.value = true;
-  }
+  let currentWS: ReturnType<typeof createChatWS> | null = null;
+  let activeToolCallId: string | null = null;
 
   async function sendMessage(content: string) {
     if (isRunning.value) return;
 
     const provider = settingsStore.activeProvider;
     if (!provider) {
-      error.value = "未选择模型，请在设置中配置";
+      error.value = "请先在设置中配置模型";
       return;
     }
+
+    const sessionId = crypto.randomUUID();
 
     chatStore.addMessage({ role: "user", content });
     chatStore.setStreaming(true);
@@ -42,41 +44,81 @@ export function useAgent() {
       streaming: true,
     });
 
-    const demoResponse = [
-      "你好！我看到了你的消息。",
-      "",
-      "> AI 编程助手正在通过 Tauri 桌面应用运行。Web 预览版仅用于展示 UI 交互效果。",
-      "",
-      "### 可用功能",
-      "- 多模型切换（DeepSeek / 通义千问 / Ollama）",
-      "- 会话管理（创建/切换/删除）",
-      "- 文件树浏览",
-      "- 设置面板（API Key / 模型配置）",
-      "",
-      "要体验完整的 Agent 能力，请通过以下方式运行：",
-      "",
-      "```bash",
-      "# CLI 终端模式",
-      "cd ai-coding-tool-ts && ./start.sh -p deepseek",
-      "",
-      "# 或桌面模式（需安装 Rust）",
-      "cd packages/desktop && cargo tauri dev",
-      "```",
-    ];
+    currentWS = createChatWS(sessionId);
 
-    for (const line of demoResponse) {
-      await new Promise((r) => setTimeout(r, 80 + Math.random() * 40));
-      chatStore.updateMessage(assistantId, {
-        content: (chatStore.messages.find((m) => m.id === assistantId)?.content || "") + line + "\n",
+    currentWS.onEvent((msg: WSMessage) => {
+      switch (msg.type) {
+        case "text":
+          chatStore.appendToLastAssistant(msg.content || "");
+          break;
+        case "tool_start":
+          activeToolCallId = chatStore.addToolCall(msg.toolName || "");
+          break;
+        case "tool_end":
+          if (activeToolCallId) {
+            chatStore.updateToolCall(activeToolCallId, "success");
+            activeToolCallId = null;
+          }
+          break;
+        case "error":
+          error.value = msg.message || "未知错误";
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          currentWS?.close();
+          currentWS = null;
+          break;
+        case "done":
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          currentWS?.close();
+          currentWS = null;
+          break;
+      }
+    });
+
+    try {
+      const res = await fetch("/api/chat/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          message: content,
+          config: {
+            providerId: provider.id,
+            apiKey: provider.apiKey,
+            model: provider.model,
+            baseURL: provider.baseURL,
+            maxTurns: settingsStore.settings.maxTurns,
+            toolTimeout: settingsStore.settings.toolTimeout,
+          },
+        }),
       });
-    }
 
-    chatStore.updateMessage(assistantId, { streaming: false });
-    chatStore.setStreaming(false);
-    isRunning.value = false;
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error((body as any).error || "请求失败");
+      }
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err);
+      chatStore.updateMessage(assistantId, {
+        content: `请求失败: ${error.value}`,
+        streaming: false,
+      });
+      chatStore.setStreaming(false);
+      isRunning.value = false;
+      currentWS?.close();
+      currentWS = null;
+    }
   }
 
   function cancelRequest() {
+    if (currentWS) {
+      currentWS.sendCancel();
+      currentWS.close();
+      currentWS = null;
+    }
+    error.value = null;
     isRunning.value = false;
     chatStore.setStreaming(false);
   }
@@ -89,7 +131,6 @@ export function useAgent() {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
     error: readonly(error),
-    initialize,
     sendMessage,
     cancelRequest,
     clearError,
