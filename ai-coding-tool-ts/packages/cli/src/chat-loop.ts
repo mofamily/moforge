@@ -32,6 +32,9 @@ import {
   getSessionManager,
   ProjectContextManager,
   McpManager,
+  RagService,
+  OpenAIEmbeddingProvider,
+  LLM_PROVIDERS,
 } from '@ai-tool/core';
 import type { LLMProviderName, AitoolrcConfig } from '@ai-tool/core';
 
@@ -122,12 +125,40 @@ export async function startChatLoop(options: {
   model: string;
   customBaseURL?: string;
   workspacePath?: string;
+  enableRag?: boolean;
 }): Promise<void> {
   let currentProviderName = options.providerName;
   let currentModel = options.model;
   let currentApiKey = options.apiKey;
   let currentBaseURL = options.customBaseURL;
   const workspacePath = options.workspacePath || process.cwd();
+
+  // RAG 初始化
+  let ragService: RagService | null = null;
+  if (options.enableRag && currentApiKey) {
+    try {
+      const providerInfo = LLM_PROVIDERS[currentProviderName as keyof typeof LLM_PROVIDERS];
+      const baseURL = currentBaseURL || (providerInfo ? providerInfo.baseURL : 'https://api.openai.com/v1');
+      const embeddingProvider = new OpenAIEmbeddingProvider(
+        baseURL, currentApiKey, 'text-embedding-3-small',
+      );
+      ragService = new RagService({
+        workspacePath,
+        embeddingProvider,
+      });
+      await ragService.initialize();
+      // 后台异步索引项目
+      ragService.indexDirectory(workspacePath, {
+        onProgress: (current, total, file) => {
+          if (current === 1) console.log(chalk.gray(`RAG: 正在索引项目文件 (${total} 个)...`));
+        },
+      }).then((stats) => {
+        console.log(chalk.gray(`RAG: 索引完成 (${stats.files} 文件, ${stats.chunks} chunks, ${stats.durationMs}ms)`));
+      }).catch(() => {});
+    } catch (e) {
+      console.log(chalk.yellow('RAG 初始化失败，将跳过语义搜索功能'));
+    }
+  }
 
   // 会话状态
   const session: SessionState = {
@@ -167,6 +198,8 @@ export async function startChatLoop(options: {
           process.stdin.on('data', onData);
         });
       },
+      ragService: ragService || undefined,
+      sessionId: session.id,
     });
   }
 
@@ -209,6 +242,10 @@ export async function startChatLoop(options: {
   console.log(chalk.gray(`Provider: ${currentProviderName} | Model: ${currentModel}`));
   console.log(chalk.gray(`Session: ${session.name} (${session.id})`));
   console.log(chalk.gray('输入消息开始对话，') + chalk.cyan('/help') + chalk.gray(' 查看命令'));
+  if (!currentApiKey && currentProviderName !== 'ollama') {
+    console.log(chalk.yellow('提示: 未配置 API Key，使用 /model 命令配置后即可对话'));
+    console.log(chalk.gray('  示例: /model deepseek deepseek-chat sk-xxx'));
+  }
 
   // MCP 状态
   const mcpServers = agent.getMcpManager()?.getConnectedServers();
@@ -233,7 +270,7 @@ export async function startChatLoop(options: {
       ['/exit', '退出并保存会话'],
       ['/clear', '清空当前会话历史'],
       ['/models', '列出所有可用模型'],
-      ['/model <id> [model]', '切换模型'],
+      ['/model <id> [model] [key]', '切换模型，可选传入 API Key'],
       ['/session', '列出所有会话'],
       ['/session new', '创建新会话'],
       ['/session <id>', '切换到指定会话'],
@@ -281,6 +318,15 @@ export async function startChatLoop(options: {
 
   // ---- 事件处理 ----
   async function handleAgentRun(input: string) {
+    if (!currentApiKey && currentProviderName !== 'ollama') {
+      console.log(chalk.yellow('\n未配置 API Key，无法发送消息。'));
+      console.log(chalk.gray('请使用 /model 命令配置:'));
+      console.log(chalk.gray('  /model <服务商> <模型> <API Key>'));
+      console.log(chalk.gray('  示例: /model deepseek deepseek-chat sk-xxx'));
+      console.log(chalk.gray('  或设置环境变量: export DEEPSEEK_API_KEY=sk-xxx'));
+      return;
+    }
+
     agentAborted = false;
     let fullResponse = '';
 
@@ -364,14 +410,23 @@ export async function startChatLoop(options: {
     if (trimmed.startsWith('/model')) {
       const parts = trimmed.split(/\s+/);
       if (parts.length < 2) {
-        console.log(chalk.yellow('用法: /model <标识> [模型名]'));
-        console.log(chalk.gray('示例: /model ollama qwen2.5:7b'));
+        console.log(chalk.yellow('用法: /model <服务商> [模型名] [API Key]'));
+        console.log(chalk.gray('示例: /model deepseek'));
+        console.log(chalk.gray('      /model deepseek deepseek-chat'));
+        console.log(chalk.gray('      /model deepseek deepseek-chat sk-xxx'));
+        console.log(chalk.gray('      /model ollama qwen2.5:7b'));
         rl.prompt(); return;
       }
       try {
         autoSave();
         currentProviderName = parts[1] as LLMProviderName;
-        if (parts[2]) currentModel = parts[2];
+        if (parts[2] && !parts[2].startsWith('sk-') && !parts[2].startsWith('fp_') && !parts[2].startsWith('glm-') && parts[2].length < 50) {
+          currentModel = parts[2];
+        }
+        if (parts[2] && (parts[2].startsWith('sk-') || parts[2].startsWith('fp_') || parts[2].length > 50)) {
+          currentApiKey = parts[2];
+        }
+        if (parts[3]) currentApiKey = parts[3];
         if (parts[1] === 'ollama') currentApiKey = 'ollama';
         agent = createAgent();
 

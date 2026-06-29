@@ -24,6 +24,26 @@ interface CollectionDoc {
   fields?: Record<string, string | number>;
 }
 
+interface FieldDef {
+  name: string;
+  dataType: number;
+}
+
+const CODE_FIELDS: FieldDef[] = [
+  { name: "filePath", dataType: ZVecDataType.STRING },
+  { name: "startLine", dataType: ZVecDataType.INT32 },
+  { name: "endLine", dataType: ZVecDataType.INT32 },
+];
+
+const SESSION_FIELDS: FieldDef[] = [
+  { name: "sessionId", dataType: ZVecDataType.STRING },
+  { name: "turnId", dataType: ZVecDataType.INT32 },
+  { name: "role", dataType: ZVecDataType.STRING },
+  { name: "timestamp", dataType: ZVecDataType.INT64 },
+];
+
+export { CODE_FIELDS, SESSION_FIELDS };
+
 export class CollectionManager {
   private basePath: string;
   private collections: Map<string, any> = new Map();
@@ -40,6 +60,7 @@ export class CollectionManager {
     name: string,
     dimension: number,
     metricType: number = ZVecMetricType.COSINE,
+    fields: FieldDef[] = CODE_FIELDS,
   ): Promise<any> {
     if (this.collections.has(name)) {
       return this.collections.get(name);
@@ -47,6 +68,11 @@ export class CollectionManager {
 
     const dirPath = this.getPath(name);
     await fs.mkdir(path.dirname(dirPath), { recursive: true });
+
+    const fieldSchemas = fields.map((f) => ({
+      name: f.name,
+      dataType: f.dataType,
+    }));
 
     const schema = new ZVecCollectionSchema({
       name,
@@ -59,11 +85,7 @@ export class CollectionManager {
           indexType: ZVecIndexType.HNSW as any,
         } as any,
       } as any,
-      fields: [
-        { name: "filePath", dataType: ZVecDataType.STRING } as any,
-        { name: "startLine", dataType: ZVecDataType.INT32 } as any,
-        { name: "endLine", dataType: ZVecDataType.INT32 } as any,
-      ] as any,
+      fields: fieldSchemas as any,
     });
 
     const collection = ZVecCreateAndOpen(dirPath, schema);

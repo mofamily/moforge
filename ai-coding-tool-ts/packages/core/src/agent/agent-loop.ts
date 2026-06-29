@@ -52,6 +52,7 @@ export interface AgentLoopConfig {
   workspacePath?: string;
   requestApproval?: (message: string) => Promise<boolean>;
   ragService?: RagService;
+  sessionId?: string;
 }
 
 export class AgentLoop {
@@ -70,6 +71,8 @@ export class AgentLoop {
   private projectContext: ProjectContextManager;
   private mcpManager: McpManager | null = null;
   private ragService: RagService | null = null;
+  private sessionId: string = 'default';
+  private lastUserMessage: string = '';
 
   constructor(config: AgentLoopConfig) {
     this.provider = config.provider;
@@ -83,6 +86,7 @@ export class AgentLoop {
     this.state.maxTurns = this.maxTurns;
     this.projectContext = new ProjectContextManager(this.workspacePath);
     this.ragService = config.ragService || null;
+    this.sessionId = config.sessionId || 'default';
   }
 
   /**
@@ -236,6 +240,28 @@ export class AgentLoop {
       this.messages.push({ role: 'system', content: buildSystemPrompt(rules) });
     }
 
+    this.lastUserMessage = userMessage;
+
+    // 会话记忆检索：在首次对话时注入相关历史轮次
+    if (this.ragService && this.messages.length === 1) {
+      try {
+        const memResults = await this.ragService.searchConversation(
+          this.sessionId,
+          userMessage,
+          3,
+        );
+        if (memResults.length > 0) {
+          const memContext = memResults
+            .map((m) => `[Memory turn=${m.turnId}] ${m.summary}`)
+            .join('\n');
+          this.messages.push({
+            role: 'user',
+            content: `[Previous conversation context]\n${memContext}`,
+          });
+        }
+      } catch { /* memory retrieval failure is non-fatal */ }
+    }
+
     this.messages.push({ role: 'user', content: userMessage });
 
     // ---- 主循环 ----
@@ -274,6 +300,7 @@ export class AgentLoop {
       // ---- 情况 1: 纯文本回复（无工具调用）----
       if (finalToolCalls.length === 0 && fullContent) {
         this.messages.push({ role: 'assistant', content: fullContent });
+        await this.indexTurnMemory(fullContent);
         yield { type: 'done' };
         this.state = { ...this.state, status: 'done' };
         return;
@@ -378,6 +405,28 @@ export class AgentLoop {
     yield { type: 'text', content: '\n(已达到最大对话轮次，请重新描述您的问题)' };
     yield { type: 'done' };
     this.state = { ...this.state, status: 'done' };
+  }
+
+  private async indexTurnMemory(assistantContent: string): Promise<void> {
+    if (!this.ragService || !this.lastUserMessage) return;
+    try {
+      const now = Date.now();
+      const turns: import('../rag/rag-service').ConversationTurn[] = [
+        {
+          turnId: this.state.turns,
+          role: 'user',
+          content: this.lastUserMessage,
+          timestamp: now - 1,
+        },
+        {
+          turnId: this.state.turns,
+          role: 'assistant',
+          content: assistantContent.slice(0, 2000),
+          timestamp: now,
+        },
+      ];
+      await this.ragService.indexConversation(this.sessionId, turns);
+    } catch { /* memory indexing failure is non-fatal */ }
   }
 
   getState(): AgentState {

@@ -8,7 +8,15 @@
  */
 
 export { RagService } from "./rag-service";
-export type { RagConfig, IndexOptions, SearchOptions, SearchResult, IndexStats } from "./rag-service";
+export type {
+  RagConfig,
+  IndexOptions,
+  SearchOptions,
+  SearchResult,
+  IndexStats,
+  ConversationTurn,
+  MemorySearchResult,
+} from "./rag-service";
 export { createRagTool } from "../tools/rag-tool";
 export {
   type EmbeddingProvider,

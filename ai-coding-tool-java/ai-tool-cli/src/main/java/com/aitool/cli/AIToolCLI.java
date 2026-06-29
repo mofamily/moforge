@@ -85,18 +85,16 @@ public class AIToolCLI implements Callable<Integer> {
         boolean isOllama = "ollama".equalsIgnoreCase(providerName);
 
         if ((key == null || key.isEmpty()) && !isOllama) {
-            System.err.println("错误：未找到 API Key。");
-            System.err.println("请通过以下方式之一提供 API Key：");
-            System.err.println("  1. 命令行参数: aitool chat -k sk-xxx");
-            System.err.println("  2. 环境变量:   export QWEN_API_KEY=sk-xxx");
-            System.err.println("  3. 配置文件:   " + configPersistence.getConfigPath());
-            System.err.println();
-            System.err.println("支持的国内服务商：");
-            System.err.println("  通义千问: https://dashscope.aliyun.com/");
-            System.err.println("  DeepSeek: https://platform.deepseek.com/");
-            System.err.println("  智谱GLM:  https://open.bigmodel.cn/");
-            System.err.println("  或使用本地 Ollama: aitool chat -p ollama -m qwen2.5:7b");
-            return 1;
+            System.out.println("提示：未找到 API Key。");
+            System.out.println("你可以先进入应用，然后使用 /model 命令配置 API Key。");
+            System.out.println("配置方式：");
+            System.out.println("  1. 命令行参数: aitool chat -k sk-xxx");
+            System.out.println("  2. 环境变量:   export QWEN_API_KEY=sk-xxx");
+            System.out.println("  3. 配置文件:   " + configPersistence.getConfigPath());
+            System.out.println("  4. 应用内命令: /model <服务商> <模型> <API Key>");
+            System.out.println();
+            System.out.println("支持的服务商: qwen, deepseek, zhipu, moonshot, openai, anthropic, ollama");
+            System.out.println();
         }
 
         LLMProvider provider = null;

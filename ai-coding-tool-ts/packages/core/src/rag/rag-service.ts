@@ -9,7 +9,7 @@
 
 import * as path from "path";
 import { promises as fs } from "fs";
-import { CollectionManager } from "./collection-manager";
+import { CollectionManager, SESSION_FIELDS } from "./collection-manager";
 import { chunkFile, isIndexableFile, estimateTokens } from "./chunker";
 import { type EmbeddingProvider } from "./embedding-provider";
 
@@ -36,6 +36,21 @@ export interface SearchResult {
   endLine: number;
   content: string;
   score: number;
+}
+
+export interface ConversationTurn {
+  turnId: number;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+}
+
+export interface MemorySearchResult {
+  summary: string;
+  score: number;
+  turnId: number;
+  role: string;
+  timestamp: number;
 }
 
 export interface IndexStats {
@@ -67,6 +82,12 @@ export class RagService {
     await this.cm.getOrCreate(
       "code",
       this.embeddingProvider.dimension,
+    );
+    await this.cm.getOrCreate(
+      "sessions",
+      this.embeddingProvider.dimension,
+      undefined,
+      SESSION_FIELDS,
     );
   }
 
@@ -183,6 +204,78 @@ export class RagService {
         endLine: r.fields.endLine || 0,
         content: "", // content needs to be read from disk on demand
         score: r.score,
+      }));
+  }
+
+  async indexConversation(sessionId: string, turns: ConversationTurn[]): Promise<void> {
+    if (turns.length === 0) return;
+
+    await this.cm.getOrCreate(
+      `sessions_${sessionId}`,
+      this.embeddingProvider.dimension,
+      undefined,
+      SESSION_FIELDS,
+    );
+
+    const texts: string[] = [];
+    const docMetas: Array<{ id: string; turnId: number; role: string; timestamp: number }> = [];
+
+    for (const turn of turns) {
+      texts.push(turn.content);
+      docMetas.push({
+        id: `turn_${turn.turnId}_${turn.role}`,
+        turnId: turn.turnId,
+        role: turn.role,
+        timestamp: turn.timestamp,
+      });
+    }
+
+    const embeddings = await this.embeddingProvider.embed(texts);
+    const batchDocs = docMetas.map((doc, i) => ({
+      id: doc.id,
+      vectors: { embedding: embeddings[i] },
+      fields: {
+        sessionId,
+        turnId: doc.turnId,
+        role: doc.role,
+        timestamp: doc.timestamp,
+      } as Record<string, string | number>,
+    }));
+
+    await this.cm.insert(`sessions_${sessionId}`, batchDocs);
+  }
+
+  async searchConversation(
+    sessionId: string,
+    query: string,
+    topK: number = 5,
+  ): Promise<MemorySearchResult[]> {
+    const collectionName = `sessions_${sessionId}`;
+    if (!this.cm.listNames().includes(collectionName)) return [];
+
+    try {
+      await this.cm.getOrCreate(
+        collectionName,
+        this.embeddingProvider.dimension,
+        undefined,
+        SESSION_FIELDS,
+      );
+    } catch {
+      return [];
+    }
+
+    const [queryVec] = await this.embeddingProvider.embed([query]);
+    const results = await this.cm.query(collectionName, queryVec, topK * 2);
+
+    return results
+      .sort((a, b) => (b.score || 0) - (a.score || 0))
+      .slice(0, topK)
+      .map((r) => ({
+        summary: r.id || "",
+        score: r.score || 0,
+        turnId: (r.fields.turnId as number) || 0,
+        role: (r.fields.role as string) || "unknown",
+        timestamp: (r.fields.timestamp as number) || 0,
       }));
   }
 

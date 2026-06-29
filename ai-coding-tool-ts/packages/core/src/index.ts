@@ -227,6 +227,6 @@ export { McpManager } from './mcp/mcp-manager';
 export { McpClient } from './mcp/mcp-client';
 export type { McpServerConfig } from './mcp/mcp-types';
 export { RagService } from './rag/rag-service';
-export type { RagConfig, IndexOptions, SearchOptions, SearchResult, IndexStats } from './rag/rag-service';
+export type { RagConfig, IndexOptions, SearchOptions, SearchResult, IndexStats, ConversationTurn, MemorySearchResult } from './rag/rag-service';
 export { createRagTool, createRagIndexTool } from './tools/rag-tool';
 export { type EmbeddingProvider, OpenAIEmbeddingProvider } from './rag/embedding-provider';

@@ -31,6 +31,7 @@ program
   .option('-m, --model <model>', '模型名称（不传则使用服务商默认模型）')
   .option('-k, --key <key>', 'API Key（也可通过环境变量设置）')
   .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
+  .option('--rag', '启用 RAG 语义代码搜索和会话记忆')
   .action(async (options) => {
     // 优先级：命令行参数 > 环境变量 > 配置文件 (~/.ai-coding-tool/config.json)
     let providerName = (options.provider || null) as LLMProviderName | null;
@@ -66,17 +67,16 @@ program
     if (!apiKey && isOllama) apiKey = 'ollama';
 
     if (!apiKey && !isOllama) {
-      console.error('错误：未找到 API Key。');
-      console.error('请通过以下方式之一提供 API Key：');
-      console.error('  1. 命令行参数: aitool chat --key sk-xxx');
-      console.error('  2. 环境变量:   export QWEN_API_KEY=sk-xxx');
-      console.error('  3. 配置文件:   ' + configStore.getConfigPath());
-      console.error('');
-      console.error('支持的国内服务商:');
-      console.error('  通义千问 (qwen):     https://dashscope.aliyun.com/');
-      console.error('  DeepSeek (deepseek): https://platform.deepseek.com/');
-      console.error('  智谱GLM (zhipu):     https://open.bigmodel.cn/');
-      process.exit(1);
+      console.log('提示：未找到 API Key。');
+      console.log('你可以先进入应用，然后使用 /model 命令配置 API Key。');
+      console.log('配置方式：');
+      console.log('  1. 命令行参数: aitool chat --key sk-xxx');
+      console.log('  2. 环境变量:   export QWEN_API_KEY=sk-xxx');
+      console.log('  3. 配置文件:   ' + configStore.getConfigPath());
+      console.log('  4. 应用内命令: /model <服务商> <API Key>');
+      console.log('');
+      console.log('支持的服务商: qwen, deepseek, zhipu, moonshot, openai, anthropic, ollama');
+      console.log('');
     }
 
     await startChatLoop({
@@ -84,6 +84,7 @@ program
       apiKey,
       model: model || getDefaultModel(providerName),
       customBaseURL: baseURL,
+      enableRag: !!options.rag,
     });
   });
 

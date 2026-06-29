@@ -190,6 +190,10 @@ public class ChatLoop {
         writer.println(ANSI_BOLD + ANSI_BLUE + "AI Coding Tool (Java) - Phase 3 CLI" + ANSI_RESET);
         writer.println(ANSI_GRAY + "Session: " + currentSessionName + " (" + currentSessionId + ")" + ANSI_RESET);
         writer.println(ANSI_GRAY + "输入消息开始对话，" + ANSI_CYAN + "/help" + ANSI_GRAY + " 查看命令" + ANSI_RESET);
+        if ((currentApiKey == null || currentApiKey.isEmpty()) && !"ollama".equalsIgnoreCase(currentProviderName)) {
+            writer.println(ANSI_YELLOW + "提示: 未配置 API Key，使用 /model 命令配置后即可对话" + ANSI_RESET);
+            writer.println(ANSI_GRAY + "  示例: /model deepseek deepseek-chat sk-xxx" + ANSI_RESET);
+        }
         writer.println();
         writer.flush();
 
@@ -221,6 +225,16 @@ public class ChatLoop {
             if ("/rules".equals(trimmed)) { showRules(); continue; }
 
             // ---- Agent 对话 ----
+            if ((currentApiKey == null || currentApiKey.isEmpty()) && !"ollama".equalsIgnoreCase(currentProviderName)) {
+                writer.println(ANSI_YELLOW + "\n未配置 API Key，无法发送消息。" + ANSI_RESET);
+                writer.println("请使用 /model 命令配置:");
+                writer.println("  /model <服务商> <模型> <API Key>");
+                writer.println("  示例: /model deepseek deepseek-chat sk-xxx");
+                writer.println("  或设置环境变量后重新启动");
+                writer.flush();
+                continue;
+            }
+
             agentAborted = false;
 
             writer.print(ANSI_BOLD + "\nAI  > " + ANSI_RESET);
@@ -284,7 +298,7 @@ public class ChatLoop {
             {"/exit", "退出并保存会话"},
             {"/clear", "清空当前会话历史"},
             {"/models", "列出所有可用模型"},
-            {"/model <id> [model]", "切换模型"},
+            {"/model <id> [model] [key]", "切换模型，可选传入 API Key"},
             {"/session", "列出所有会话"},
             {"/session new", "创建新会话"},
             {"/session <id>", "切换到指定会话"},
@@ -329,15 +343,28 @@ public class ChatLoop {
         var writer = reader.getTerminal().writer();
         String[] parts = input.split("\\s+");
         if (parts.length < 2) {
-            writer.println(ANSI_YELLOW + "用法: /model <标识> [模型名]" + ANSI_RESET);
-            writer.println(ANSI_GRAY + "示例: /model ollama qwen2.5:7b" + ANSI_RESET);
+            writer.println(ANSI_YELLOW + "用法: /model <服务商> [模型名] [API Key]" + ANSI_RESET);
+            writer.println(ANSI_GRAY + "示例: /model deepseek" + ANSI_RESET);
+            writer.println(ANSI_GRAY + "      /model deepseek deepseek-chat" + ANSI_RESET);
+            writer.println(ANSI_GRAY + "      /model deepseek deepseek-chat sk-xxx" + ANSI_RESET);
+            writer.println(ANSI_GRAY + "      /model ollama qwen2.5:7b" + ANSI_RESET);
             writer.flush();
             return;
         }
         try {
             autoSave();
             currentProviderName = parts[1];
-            if (parts.length > 2) currentModel = parts[2];
+            // Determine which parts are model name and which is API key
+            boolean hasApiKey = false;
+            for (int i = 2; i < parts.length; i++) {
+                if (parts[i].length() > 50 || parts[i].startsWith("sk-") || parts[i].startsWith("fp_")
+                        || parts[i].startsWith("glm-") || parts[i].startsWith("anthropic-")) {
+                    currentApiKey = parts[i];
+                    hasApiKey = true;
+                } else {
+                    currentModel = parts[i];
+                }
+            }
             if ("ollama".equalsIgnoreCase(parts[1])) currentApiKey = "ollama";
 
             LLMProvider provider = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
