@@ -5,13 +5,18 @@
         <span class="sb-dot" :class="agentReady ? 'dot-on' : 'dot-off'"></span>
         {{ agentReady ? 'Agent 就绪' : 'Agent 未初始化' }}
       </span>
-      <span class="sb-item" v-if="settingsStore.activeProvider">
-        模型: {{ settingsStore.activeProvider.name }}
+      <span class="sb-item">
+        模型:
+        <select v-model="activeId" class="model-select" @change="handleModelChange">
+          <option v-for="p in settingsStore.settings.providers" :key="p.id" :value="p.id">
+            {{ p.name }} ({{ p.model }})
+          </option>
+        </select>
       </span>
     </div>
     <div class="sb-right">
       <button class="sb-btn" @click="settingsStore.toggleSettings" title="设置">
-        ⚙
+        #
       </button>
       <span class="sb-item">v0.1.0</span>
     </div>
@@ -19,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useSettingsStore } from "../stores/settings";
 import { useAgent } from "../composables/useAgent";
 
@@ -27,6 +32,17 @@ const settingsStore = useSettingsStore();
 const agent = useAgent();
 
 const agentReady = computed(() => agent.isReady.value);
+
+const activeId = ref(settingsStore.settings.activeProvider);
+
+watch(() => settingsStore.settings.activeProvider, (id) => {
+  activeId.value = id;
+});
+
+function handleModelChange() {
+  settingsStore.setActiveProvider(activeId.value);
+  settingsStore.saveToServer();
+}
 </script>
 
 <style scoped>
@@ -84,6 +100,32 @@ const agentReady = computed(() => agent.isReady.value);
 
 .sb-btn:hover {
   background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.model-select {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  max-width: 200px;
+}
+
+.model-select:hover {
+  border-color: var(--accent);
+}
+
+.model-select:focus {
+  border-color: var(--accent);
+}
+
+.model-select option {
+  background: var(--bg-secondary);
   color: var(--text-primary);
 }
 </style>

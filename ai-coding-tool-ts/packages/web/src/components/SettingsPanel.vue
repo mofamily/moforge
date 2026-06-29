@@ -76,7 +76,11 @@
         </section>
       </div>
       <div class="sp-footer">
-        <button class="sp-save-btn" @click="handleSave">保存设置</button>
+        <span v-if="saveStatus === 'success'" class="sp-save-status success">设置已保存</span>
+        <span v-if="saveStatus === 'error'" class="sp-save-status error">保存失败，请重试</span>
+        <button class="sp-save-btn" @click="handleSave" :disabled="saving">
+          {{ saving ? '保存中...' : '保存设置' }}
+        </button>
       </div>
     </div>
   </div>
@@ -91,6 +95,8 @@ defineEmits<{ close: [] }>();
 const settingsStore = useSettingsStore();
 
 const activeProviderId = ref(settingsStore.settings.activeProvider);
+const saving = ref(false);
+const saveStatus = ref<"" | "success" | "error">("");
 
 const currentProvider = computed(() =>
   settingsStore.settings.providers.find((p) => p.id === activeProviderId.value)
@@ -131,8 +137,20 @@ function handleFontSizeChange(e: Event) {
   settingsStore.updateSettings({ fontSize: parseInt(target.value) || 14 });
 }
 
-function handleSave() {
-  localStorage.setItem("aitool-config", JSON.stringify(settingsStore.settings));
+async function handleSave() {
+  saving.value = true;
+  saveStatus.value = "";
+  try {
+    localStorage.setItem("aitool-config", JSON.stringify(settingsStore.settings));
+    await settingsStore.saveToServer();
+    saveStatus.value = "success";
+    setTimeout(() => { saveStatus.value = ""; }, 2000);
+  } catch {
+    saveStatus.value = "error";
+    setTimeout(() => { saveStatus.value = ""; }, 3000);
+  } finally {
+    saving.value = false;
+  }
 }
 </script>
 
@@ -244,6 +262,21 @@ function handleSave() {
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+}
+
+.sp-save-status {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sp-save-status.success {
+  color: var(--success);
+}
+
+.sp-save-status.error {
+  color: var(--danger);
 }
 
 .sp-save-btn {
@@ -258,7 +291,12 @@ function handleSave() {
   transition: background var(--transition);
 }
 
-.sp-save-btn:hover {
+.sp-save-btn:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+.sp-save-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>

@@ -1,9 +1,11 @@
 import { ref, onMounted } from "vue";
 import { useSessionStore } from "../stores/session";
+import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 
 export function useSession() {
   const sessionStore = useSessionStore();
+  const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
   const initialized = ref(false);
 
@@ -12,6 +14,8 @@ export function useSession() {
     await sessionStore.loadSessions();
     if (!sessionStore.activeSessionId) {
       await sessionStore.createSession("默认会话");
+    } else {
+      await chatStore.loadMessages(sessionStore.activeSessionId);
     }
     initialized.value = true;
   }
@@ -25,6 +29,10 @@ export function useSession() {
     );
   }
 
+  async function switchAndLoad(id: string) {
+    await sessionStore.switchSession(id);
+  }
+
   onMounted(() => {
     initialize();
   });
@@ -35,7 +43,7 @@ export function useSession() {
     loading: sessionStore.loading,
     newSession,
     createSession: newSession,
-    switchSession: (id: string) => sessionStore.switchSession(id),
+    switchSession: switchAndLoad,
     deleteSession: (id: string) => sessionStore.deleteSession(id),
     updateSessionName: (id: string, name: string) => sessionStore.updateSessionName(id, name),
   };

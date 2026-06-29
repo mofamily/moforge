@@ -1,10 +1,19 @@
 import type { WSMessage } from "../types";
+import type { ChatMessage } from "../stores/chat";
 
 export interface ChatSendResponse {
   sessionId: string;
   status: "accepted";
   message: string;
 }
+
+export const chatApi = {
+  getMessages: async (sessionId: string): Promise<ChatMessage[]> => {
+    const res = await fetch(`/api/chat/messages?sessionId=${encodeURIComponent(sessionId)}`);
+    if (!res.ok) throw new Error("Failed to load messages");
+    return res.json();
+  },
+};
 
 export function createChatWS(sessionId: string): {
   ws: WebSocket;

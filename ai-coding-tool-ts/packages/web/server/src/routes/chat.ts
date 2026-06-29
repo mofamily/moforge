@@ -3,6 +3,13 @@ import { agentService } from "../services/agent-service.js";
 
 export const chatRouter = Router();
 
+chatRouter.get("/messages", (req, res) => {
+  const sessionId = req.query.sessionId as string;
+  if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
+  const messages = agentService.getMessages(sessionId);
+  res.json(messages);
+});
+
 chatRouter.post("/send", async (req, res) => {
   const { sessionId, message, config } = req.body;
 

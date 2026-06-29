@@ -25,8 +25,14 @@ export const useSessionStore = defineStore("session", () => {
     return session;
   }
 
-  function switchSession(id: string) {
+  async function switchSession(id: string) {
     activeSessionId.value = id;
+    try {
+      const { useChatStore } = await import("../stores/chat");
+      useChatStore().loadMessages(id);
+    } catch {
+      // ignore
+    }
   }
 
   async function deleteSession(id: string) {
@@ -34,6 +40,14 @@ export const useSessionStore = defineStore("session", () => {
     sessions.value = sessions.value.filter((s) => s.id !== id);
     if (activeSessionId.value === id) {
       activeSessionId.value = sessions.value[0]?.id ?? null;
+      if (activeSessionId.value) {
+        try {
+          const { useChatStore } = await import("../stores/chat");
+          useChatStore().loadMessages(activeSessionId.value);
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 

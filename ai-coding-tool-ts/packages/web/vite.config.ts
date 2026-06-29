@@ -15,6 +15,7 @@ export default defineConfig({
     port: 1421,
     strictPort: true,
     host: "0.0.0.0",
+    allowedHosts: [".monkeycode-ai.online"],
 
     proxy: {
       "/api": {

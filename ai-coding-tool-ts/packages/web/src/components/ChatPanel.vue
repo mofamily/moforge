@@ -45,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, onMounted, computed } from "vue";
+import { ref, nextTick, onMounted, onUnmounted, computed, watch } from "vue";
 import MessageBubble from "./MessageBubble.vue";
 import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
@@ -68,6 +68,21 @@ const inputPlaceholder = computed(() => {
 onMounted(() => {
   agent.initialize();
 });
+
+watch(
+  () => chatStore.messages.length,
+  () => { nextTick(() => scrollToBottom()); }
+);
+
+watch(
+  () => {
+    const msgs = chatStore.messages;
+    if (msgs.length === 0) return "";
+    const last = msgs[msgs.length - 1];
+    return last.content;
+  },
+  () => { nextTick(() => scrollToBottom()); }
+);
 
 function autoResize() {
   nextTick(() => {

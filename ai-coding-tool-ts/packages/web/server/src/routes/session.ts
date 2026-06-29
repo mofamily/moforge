@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { agentService } from "../services/agent-service.js";
 
 export const sessionRouter = Router();
 
@@ -39,5 +40,6 @@ sessionRouter.put("/:id", (req, res) => {
 
 sessionRouter.delete("/:id", (req, res) => {
   sessions.delete(req.params.id);
+  agentService.clearSession(req.params.id);
   res.json({ status: "deleted" });
 });

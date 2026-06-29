@@ -56,6 +56,20 @@ export const useChatStore = defineStore("chat", () => {
     messages.value = [];
   }
 
+  function setMessages(msgs: ChatMessage[]) {
+    messages.value = msgs;
+  }
+
+  async function loadMessages(sessionId: string) {
+    const { chatApi } = await import("../api/chat");
+    try {
+      const msgs = await chatApi.getMessages(sessionId);
+      messages.value = msgs;
+    } catch {
+      messages.value = [];
+    }
+  }
+
   function setStreaming(val: boolean) {
     isStreaming.value = val;
   }
@@ -69,6 +83,8 @@ export const useChatStore = defineStore("chat", () => {
     appendContent,
     addToolResult,
     clearMessages,
+    setMessages,
+    loadMessages,
     setStreaming,
   };
 });

@@ -1,6 +1,6 @@
 import { createApp } from "./app.js";
 
-const PORT = process.env.PORT || 1421;
+const PORT = process.env.PORT || 3001;
 
 const { httpServer } = createApp();
 
