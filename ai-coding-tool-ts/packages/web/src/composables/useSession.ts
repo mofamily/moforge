@@ -19,7 +19,7 @@ export function useSession() {
   function newSession() {
     const provider = settingsStore.activeProvider;
     sessionStore.createSession(
-      `会话 ${sessionStore.sessions.length + 1}`,
+      `会话 ${(sessionStore.sessions.length || 0) + 1}`,
       undefined,
       provider?.model
     );
@@ -34,6 +34,7 @@ export function useSession() {
     activeSessionId: sessionStore.activeSessionId,
     loading: sessionStore.loading,
     newSession,
+    createSession: newSession,
     switchSession: (id: string) => sessionStore.switchSession(id),
     deleteSession: (id: string) => sessionStore.deleteSession(id),
     updateSessionName: (id: string, name: string) => sessionStore.updateSessionName(id, name),

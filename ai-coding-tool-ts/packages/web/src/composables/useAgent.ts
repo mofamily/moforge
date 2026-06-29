@@ -21,13 +21,17 @@ export function useAgent() {
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
 
+  function initialize() {
+    isReady.value = true;
+  }
+
   function ensureSessionId(): string {
     let sessionId = sessionStore.activeSessionId;
     if (!sessionId) {
       const provider = settingsStore.activeProvider;
       const session = {
         id: crypto.randomUUID(),
-        name: `会话 ${sessionStore.sessions.length + 1}`,
+        name: `会话 ${(sessionStore.sessions.length || 0) + 1}`,
         model: provider?.model || "unknown",
         projectPath: "",
         messageCount: 0,
@@ -152,6 +156,7 @@ export function useAgent() {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
     error: readonly(error),
+    initialize,
     sendMessage,
     cancelRequest,
     clearError,

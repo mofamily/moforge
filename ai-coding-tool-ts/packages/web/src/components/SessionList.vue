@@ -6,10 +6,10 @@
     </div>
     <div class="sl-items">
       <div
-        v-for="session in sessionMgr.sessions.value"
+         v-for="session in sessionMgr.sessions"
         :key="session.id"
         class="sl-item"
-        :class="{ active: sessionMgr.activeSessionId.value === session.id }"
+        :class="{ active: sessionMgr.activeSessionId === session.id }"
         @click="sessionMgr.switchSession(session.id)"
         @dblclick="startRename(session)"
       >
@@ -39,7 +39,7 @@
           X
         </button>
       </div>
-      <div v-if="sessionMgr.sessions.value.length === 0" class="sl-empty">
+      <div v-if="sessionMgr.sessions.length === 0" class="sl-empty">
         暂无会话
       </div>
     </div>
@@ -61,7 +61,7 @@ const renameInput = ref<HTMLInputElement>();
 function handleNewSession() {
   const provider = settingsStore.activeProvider;
   sessionMgr.createSession(
-    `会话 ${sessionMgr.sessions.value.length + 1}`,
+    `会话 ${sessionMgr.sessions.length + 1}`,
     "",
     provider?.model || "unknown"
   );
