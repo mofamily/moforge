@@ -41,6 +41,7 @@ public class SecurityManager {
     private static final int ITERATIONS = 100000;
     private static final Path LOG_DIR = Path.of(System.getProperty("user.home"), ".ai-coding-tool");
     private static final Path LOG_FILE = LOG_DIR.resolve("operations.log");
+    private static Boolean encryptionAvailable = null;
 
     /**
      * 派生加密密钥（基于 hostname + username + 固定 salt）。
@@ -59,6 +60,9 @@ public class SecurityManager {
      * 返回格式: iv:authTag:ciphertext (hex)
      */
     public static String encryptApiKey(String plaintext) {
+        if (encryptionAvailable != null && !encryptionAvailable) {
+            return plaintext;
+        }
         try {
             byte[] key = deriveKey();
             byte[] iv = new byte[IV_LENGTH];
@@ -69,10 +73,14 @@ public class SecurityManager {
                     new GCMParameterSpec(TAG_LENGTH, iv));
             byte[] encrypted = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
 
+            encryptionAvailable = true;
             HexFormat hex = HexFormat.of();
             return hex.formatHex(iv) + ":" + hex.formatHex(encrypted);
         } catch (Exception e) {
-            log.warn("API Key 加密失败，将使用明文存储: {}", e.getMessage());
+            if (encryptionAvailable == null) {
+                log.warn("API Key 加密不可用，将使用明文存储: {}", e.getMessage());
+                encryptionAvailable = false;
+            }
             return plaintext;
         }
     }
@@ -81,9 +89,10 @@ public class SecurityManager {
      * 解密 API Key。
      */
     public static String decryptApiKey(String encoded) {
+        if (encryptionAvailable != null && !encryptionAvailable) return encoded;
         try {
             String[] parts = encoded.split(":");
-            if (parts.length != 2) return encoded; // 旧版明文格式
+            if (parts.length != 2) return encoded;
             byte[] key = deriveKey();
             byte[] iv = HexFormat.of().parseHex(parts[0]);
             byte[] encrypted = HexFormat.of().parseHex(parts[1]);
