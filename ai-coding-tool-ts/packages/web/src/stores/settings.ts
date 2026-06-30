@@ -17,6 +17,15 @@ export interface AppSettings {
   fontSize: number;
   maxTurns: number;
   toolTimeout: number;
+  execution: {
+    mode: "direct" | "plan";
+    autoConfirmSafe: boolean;
+    autoConfirmDestructive: boolean;
+    complexityThreshold: number;
+    interruptEnabled: boolean;
+    autoSuggest: boolean;
+    maxIterations: number;
+  };
 }
 
 export const useSettingsStore = defineStore("settings", () => {
@@ -55,6 +64,15 @@ export const useSettingsStore = defineStore("settings", () => {
     fontSize: 14,
     maxTurns: 30,
     toolTimeout: 120,
+    execution: {
+      mode: "direct",
+      autoConfirmSafe: true,
+      autoConfirmDestructive: false,
+      complexityThreshold: 3,
+      interruptEnabled: true,
+      autoSuggest: true,
+      maxIterations: 3,
+    },
   });
 
   const activeProvider = computed(() =>

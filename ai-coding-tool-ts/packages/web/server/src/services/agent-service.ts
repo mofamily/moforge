@@ -4,6 +4,13 @@ import type { WSMessage } from "../types/index.js";
 let AgentLoop: any = null;
 let createProviderFn: any = null;
 let ToolRegistry: any = null;
+let ContextComposer: any = null;
+let MemoryRetriever: any = null;
+let ThreadManager: any = null;
+let TopicDetector: any = null;
+let PostProcessor: any = null;
+let RagService: any = null;
+let OpenAIEmbeddingProvider: any = null;
 
 async function loadCore() {
   if (AgentLoop) return;
@@ -11,6 +18,13 @@ async function loadCore() {
   AgentLoop = core.AgentLoop;
   createProviderFn = core.createProvider;
   ToolRegistry = core.ToolRegistry;
+  RagService = core.RagService;
+  OpenAIEmbeddingProvider = core.OpenAIEmbeddingProvider;
+  ContextComposer = (core as any).ContextComposer;
+  MemoryRetriever = (core as any).MemoryRetriever;
+  ThreadManager = (core as any).ThreadManager;
+  TopicDetector = (core as any).TopicDetector;
+  PostProcessor = (core as any).PostProcessor;
 }
 
 export interface StoredMessage {
@@ -37,6 +51,11 @@ export class AgentService extends EventEmitter {
   private messageStore = new Map<string, StoredMessage[]>();
   private sessionAgents = new Map<string, any>();
   private sessionConfigKeys = new Map<string, string>();
+  private threadManagers = new Map<string, any>();
+  private contextComposers = new Map<string, any>();
+  private ragService: any = null;
+  private embeddingProvider: any = null;
+  private initialized_ = false;
 
   getMessages(sessionId: string): StoredMessage[] {
     return this.messageStore.get(sessionId) || [];
@@ -49,13 +68,66 @@ export class AgentService extends EventEmitter {
   }
 
   async initialize() {
+    if (this.initialized_) return;
     await loadCore();
+    if (RagService && OpenAIEmbeddingProvider) {
+      try {
+        this.embeddingProvider = new OpenAIEmbeddingProvider(
+          "https://api.deepseek.com/v1",
+          "",
+          "text-embedding-3-small"
+        );
+        this.ragService = new RagService({
+          workspacePath: "/workspace",
+          embeddingProvider: this.embeddingProvider,
+        });
+        await this.ragService.initialize();
+      } catch { /* RAG init failure is non-fatal */ }
+    }
+    this.initialized_ = true;
   }
 
   clearSession(sessionId: string) {
     this.sessionAgents.delete(sessionId);
     this.sessionConfigKeys.delete(sessionId);
     this.messageStore.delete(sessionId);
+    this.threadManagers.delete(sessionId);
+    this.contextComposers.delete(sessionId);
+  }
+
+  private async getOrCreateContextComposer(sessionId: string, provider: any): Promise<any> {
+    if (this.contextComposers.has(sessionId)) {
+      return this.contextComposers.get(sessionId);
+    }
+
+    if (!this.ragService || !ThreadManager || !MemoryRetriever || !ContextComposer) {
+      return null;
+    }
+
+    let threadMgr = this.threadManagers.get(sessionId);
+    if (!threadMgr) {
+      threadMgr = new ThreadManager();
+      this.threadManagers.set(sessionId, threadMgr);
+    }
+
+    const memoryRet = new MemoryRetriever(this.ragService);
+
+    const composer = new ContextComposer(memoryRet, threadMgr, provider);
+    this.contextComposers.set(sessionId, composer);
+
+    return composer;
+  }
+
+  private async getOrCreatePostProcessor(sessionId: string): Promise<any> {
+    if (!this.ragService || !ThreadManager || !PostProcessor) return null;
+
+    let threadMgr = this.threadManagers.get(sessionId);
+    if (!threadMgr) {
+      threadMgr = new ThreadManager();
+      this.threadManagers.set(sessionId, threadMgr);
+    }
+
+    return new PostProcessor(this.ragService, threadMgr);
   }
 
   async runAgent(
@@ -76,10 +148,10 @@ export class AgentService extends EventEmitter {
     const cachedKey = this.sessionConfigKeys.get(sessionId);
     let agent = this.sessionAgents.get(sessionId);
 
-    // 配置变更时需要重建 agent（保留历史消息）
     if (agent && cachedKey !== configKey) {
       agent = null;
       this.sessionAgents.delete(sessionId);
+      this.contextComposers.delete(sessionId);
     }
 
     if (!agent) {
@@ -97,12 +169,34 @@ export class AgentService extends EventEmitter {
 
       const registry = new ToolRegistry();
 
+      // 注册基础工具
+      const { createFileTools, createSearchTools, createGitTools, createWebTools } = await import("@ai-tool/core");
+      const { createProcessTools, createProjectTools } = await import("@ai-tool/core");
+      const { createGitExtendedTools } = await import("@ai-tool/core");
+      const { createTaskTools } = await import("@ai-tool/core");
+      const { createEnvCheckTool, previewTool } = await import("@ai-tool/core");
+      registry.registerAll(createFileTools());
+      registry.registerAll(createSearchTools());
+      registry.registerAll(createGitTools());
+      registry.registerAll(createWebTools());
+      registry.registerAll(createProcessTools());
+      registry.registerAll(createProjectTools());
+      registry.registerAll(createGitExtendedTools());
+      registry.registerAll(createTaskTools());
+      registry.registerAll(createEnvCheckTool());
+      registry.register(previewTool);
+      const composer = await this.getOrCreateContextComposer(sessionId, provider);
+      const postProcessor = await this.getOrCreatePostProcessor(sessionId);
+
       agent = new AgentLoop({
         provider,
         toolRegistry: registry,
         model: config.model,
         maxTurns: config.maxTurns || 30,
         toolTimeout: config.toolTimeout || 120,
+        contextComposer: composer,
+        postProcessor,
+        sessionId,
       });
 
       this.sessionAgents.set(sessionId, agent);
@@ -129,6 +223,19 @@ export class AgentService extends EventEmitter {
 
     try {
       for await (const event of agent.run(message)) {
+        if (event.type === "context_info") {
+          this.emit("agentEvent", sessionId, {
+            type: "context_hint",
+            hint: {
+              label: `已引用 ${(event as any).metadata?.turnsRetrieved?.length || 0} 轮历史`,
+              topics: (event as any).metadata?.topicsReferenced || [],
+              turnCount: (event as any).metadata?.turnsRetrieved?.length || 0,
+              keyFactCount: 0,
+            },
+          } as WSMessage);
+          continue;
+        }
+
         const wsMsg: WSMessage = {
           type: event.type as WSMessage["type"],
           content: (event as any).content,
@@ -158,7 +265,6 @@ export class AgentService extends EventEmitter {
       }
     } finally {
       this.activeAgents.delete(sessionId);
-      // 不再删除 sessionAgents 中的 agent，保留给后续消息复用
     }
   }
 

@@ -112,11 +112,94 @@ export type AgentEvent =
   | { type: 'tool_start'; toolName: string; params: Record<string, unknown> }
   | { type: 'tool_end'; toolName: string; result: ToolResult }
   | { type: 'error'; message: string }
-  | { type: 'done' };
+  | { type: 'done' }
+  | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } };
 
 export interface IAgentLoop {
   run(userMessage: string): AsyncIterable<AgentEvent>;
   getState(): AgentState;
+}
+
+// ============================================================
+// Context Management - 上下文管理层 (分层记忆)
+// ============================================================
+
+export interface KeyFact {
+  id: string;
+  category: 'decision' | 'requirement' | 'constraint' | 'finding';
+  content: string;
+  turnId: number;
+  timestamp: number;
+}
+
+export interface ConversationThread {
+  id: string;
+  name: string;
+  summary: string;
+  parentThreadId?: string;
+  turnIds: number[];
+  keyFacts: KeyFact[];
+  status: 'active' | 'archived';
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ============================================================
+// Task Execution - 任务规划与执行层
+// ============================================================
+
+export interface ExecutionConfig {
+  mode: 'direct' | 'plan';
+  autoConfirm: {
+    safeOperations: boolean;
+    destructiveOperations: boolean;
+    complexityThreshold: number;
+  };
+  interrupt: {
+    enabled: boolean;
+    atAnyStep: boolean;
+  };
+  evaluate: {
+    autoSuggest: boolean;
+    maxIterations: number;
+  };
+}
+
+export interface TaskIntent {
+  goal: string;
+  scope: {
+    files: string[];
+    operations: string[];
+    riskLevel: 'low' | 'medium' | 'high';
+  };
+  constraints: string[];
+  missingInfo: string[];
+}
+
+export interface TaskStep {
+  id: string;
+  index: number;
+  description: string;
+  safety: { level: 'safe' | 'caution' | 'danger'; reason?: string };
+  complexity: number;
+  dependencies: number[];
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'paused';
+  requiresConfirm: boolean;
+}
+
+export interface TaskPlan {
+  id: string;
+  steps: TaskStep[];
+  totalComplexity: number;
+  estimatedDuration: string;
+}
+
+export interface ExecutionResult {
+  planId: string;
+  steps: TaskStep[];
+  summary: { succeeded: number; failed: number; skipped: number; totalTime: number };
+  goalAchieved: boolean;
+  suggestion?: string;
 }
 
 // ============================================================
@@ -217,6 +300,10 @@ export { bashTool } from './tools/bash-tool';
 export { createSearchTools } from './tools/search-tools';
 export { createGitTools } from './tools/git-tools';
 export { createWebTools } from './tools/web-tools';
+export { createProcessTools, createProjectTools } from './tools/project-tools';
+export { createGitExtendedTools } from './tools/git-extended-tools';
+export { createTaskTools } from './tools/task-tools';
+export { createEnvCheckTool, previewTool } from './tools/utility-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';
 export { getSessionManager } from './session/session-manager';
@@ -230,3 +317,17 @@ export { RagService } from './rag/rag-service';
 export type { RagConfig, IndexOptions, SearchOptions, SearchResult, IndexStats, ConversationTurn, MemorySearchResult } from './rag/rag-service';
 export { createRagTool, createRagIndexTool } from './tools/rag-tool';
 export { type EmbeddingProvider, OpenAIEmbeddingProvider } from './rag/embedding-provider';
+
+// ---- 上下文管理层导出 ----
+export { TopicDetector } from './context/topic-detector';
+export { MemoryRetriever } from './context/memory-retriever';
+export { ThreadManager } from './context/thread-manager';
+export { ContextComposer } from './context/context-composer';
+export type { ContextComposerConfig } from './context/context-composer';
+export { PostProcessor } from './context/post-processor';
+
+// ---- 任务规划层导出 ----
+export { IntentAnalyzer } from './planning/intent-analyzer';
+export { TaskPlanner } from './planning/task-planner';
+export { AutoConfirmGate } from './planning/auto-confirm-gate';
+export { Evaluator } from './planning/evaluator';

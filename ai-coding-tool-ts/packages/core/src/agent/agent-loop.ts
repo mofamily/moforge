@@ -39,6 +39,8 @@ import { ProjectContextManager, type AitoolrcConfig } from '../context/project-c
 import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
 import { McpManager } from '../mcp/mcp-manager';
 import type { RagService } from '../rag/rag-service';
+import type { ContextComposer } from '../context/context-composer';
+import type { PostProcessor } from '../context/post-processor';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
@@ -53,6 +55,8 @@ export interface AgentLoopConfig {
   requestApproval?: (message: string) => Promise<boolean>;
   ragService?: RagService;
   sessionId?: string;
+  contextComposer?: ContextComposer;
+  postProcessor?: PostProcessor;
 }
 
 export class AgentLoop {
@@ -73,6 +77,9 @@ export class AgentLoop {
   private ragService: RagService | null = null;
   private sessionId: string = 'default';
   private lastUserMessage: string = '';
+  private contextComposer: ContextComposer | null = null;
+  private postProcessor: PostProcessor | null = null;
+  private turnCounter: number = 0;
 
   constructor(config: AgentLoopConfig) {
     this.provider = config.provider;
@@ -87,6 +94,8 @@ export class AgentLoop {
     this.projectContext = new ProjectContextManager(this.workspacePath);
     this.ragService = config.ragService || null;
     this.sessionId = config.sessionId || 'default';
+    this.contextComposer = config.contextComposer || null;
+    this.postProcessor = config.postProcessor || null;
   }
 
   /**
@@ -243,7 +252,27 @@ export class AgentLoop {
     this.lastUserMessage = userMessage;
 
     // 会话记忆检索：在首次对话时注入相关历史轮次
-    if (this.ragService && this.messages.length === 1) {
+    this.turnCounter++;
+
+    let activeMessages: Message[];
+
+    if (this.contextComposer) {
+      try {
+        const assembly = await this.contextComposer.compose(
+          this.sessionId,
+          userMessage,
+          this.messages,
+          this.turnCounter
+        );
+        activeMessages = assembly.messages;
+        yield {
+          type: 'context_info',
+          metadata: assembly.metadata,
+        } as AgentEvent;
+      } catch {
+        activeMessages = [...this.messages, { role: 'user' as const, content: userMessage }];
+      }
+    } else if (this.ragService && this.messages.length === 1) {
       try {
         const memResults = await this.ragService.searchConversation(
           this.sessionId,
@@ -260,18 +289,24 @@ export class AgentLoop {
           });
         }
       } catch { /* memory retrieval failure is non-fatal */ }
-    }
 
-    this.messages.push({ role: 'user', content: userMessage });
+      this.messages.push({ role: 'user', content: userMessage });
+      activeMessages = this.messages;
+    } else {
+      this.messages.push({ role: 'user', content: userMessage });
+      activeMessages = this.messages;
+    }
 
     // ---- 主循环 ----
     for (let turn = 0; turn < this.maxTurns; turn++) {
       this.state = { ...this.state, turns: turn + 1, status: 'thinking' };
 
       // Token 检查与裁剪：超出限制时保留最新消息
-      const estimated = await this.provider.countTokens(this.messages, this.model);
+      const estimated = await this.provider.countTokens(activeMessages, this.model);
       if (estimated > this.maxContextTokens * 0.85) {
+        this.messages = activeMessages;
         await this.trimMessages();
+        activeMessages = this.messages;
       }
 
       const tools = this.toolRegistry.getDefinitions();
@@ -279,7 +314,7 @@ export class AgentLoop {
       let finalToolCalls: ToolCall[] = [];
 
       try {
-        for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined)) {
+        for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined)) {
           if (chunk.content) {
             fullContent = chunk.content.length > fullContent.length ? chunk.content : fullContent;
             yield { type: 'text', content: chunk.content };
@@ -300,7 +335,24 @@ export class AgentLoop {
       // ---- 情况 1: 纯文本回复（无工具调用）----
       if (finalToolCalls.length === 0 && fullContent) {
         this.messages.push({ role: 'assistant', content: fullContent });
+        if (this.contextComposer) {
+          activeMessages.push({ role: 'assistant', content: fullContent });
+        }
         await this.indexTurnMemory(fullContent);
+        if (this.postProcessor) {
+          const thread = (this.postProcessor as any).threadManager
+            ?.getThreadForTurn?.(this.sessionId, this.turnCounter);
+          if (thread) {
+            this.postProcessor.process(
+              this.sessionId,
+              this.turnCounter,
+              thread.id,
+              this.lastUserMessage,
+              fullContent,
+              { provider: this.provider }
+            ).catch(() => {});
+          }
+        }
         yield { type: 'done' };
         this.state = { ...this.state, status: 'done' };
         return;
@@ -316,6 +368,13 @@ export class AgentLoop {
           content: fullContent || '',
           tool_calls: finalToolCalls,
         });
+        if (this.contextComposer) {
+          activeMessages.push({
+            role: 'assistant',
+            content: fullContent || '',
+            tool_calls: finalToolCalls,
+          });
+        }
 
         // 逐个执行工具
         for (const tc of finalToolCalls) {
@@ -364,6 +423,15 @@ export class AgentLoop {
                 ? result.output
                 : `错误: ${result.error}`,
             });
+            if (this.contextComposer) {
+              activeMessages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: result.success
+                  ? result.output
+                  : `错误: ${result.error}`,
+              });
+            }
           } catch (timeoutErr: unknown) {
             const timeoutMsg =
               timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
@@ -387,6 +455,13 @@ export class AgentLoop {
               tool_call_id: tc.id,
               content: `错误: ${timeoutMsg}`,
             });
+            if (this.contextComposer) {
+              activeMessages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: `错误: ${timeoutMsg}`,
+              });
+            }
           }
         }
 
