@@ -60,29 +60,54 @@
 │   └── learning-guide.md         # AI 编程工具原理科普
 ├── 开发汇总/                      # 开发进度追踪（协作共享）
 │   ├── 功能汇总.md                # 全部功能矩阵
+│   ├── 启动手册.md                # 完整启动指南
 │   ├── 开发进度_20260624.md       # 日进度归档
 │   ├── 开发进度_20260625.md
 │   ├── 开发进度_20260626.md
-│   └── 开发进度_20260626_今日实时.md # 当日实时进度
+│   ├── 开发进度_20260627.md
+│   ├── 开发进度_20260627_今日实时.md
+│   ├── 开发进度_20260629.md       # 全面审查报告
+│   ├── 开发进度_20260629_今日实时.md # 工具扩展实时
+│   └── 开发进度_20260630.md       # 今日代码审查与状态梳理
+├── skill/                        # 技能定义
+│   └── commit-review/            # 代码审查技能
+├── .monkeycode/                  # AI 平台元数据
+│   ├── MEMORY.md                 # 用户指令记忆
+│   └── specs/                    # 历史需求规格
 ├── ai-coding-tool-ts/            # TypeScript 实现
 │   ├── packages/
 │   │   ├── core/                 # Agent 核心引擎
-│   │   ├── cli/                  # CLI 终端界面
-│   │   └── desktop/              # Vue 3 + Tauri 桌面应用
-│   │       ├── src/components/   # Vue 组件 (ChatPanel/CodeBlock/FileTree 等)
-│   │       ├── src/stores/       # Pinia 状态管理
-│   │       ├── src/composables/  # 组合式 API (useAgent/useSession)
-│   │       └── src-tauri/        # Tauri 2.x Rust 配置
+│   │   │   ├── src/
+│   │   │   │   ├── agent/        # ReAct 循环 (AgentLoop)
+│   │   │   │   ├── tools/        # 33 个工具 (file/bash/search/git/web/project/task/utility/rag)
+│   │   │   │   ├── context/      # 上下文管理 (TopicDetect/MemoryRetrieve/Thread/Compose/PostProcess)
+│   │   │   │   ├── planning/     # 任务规划 (IntentAnalyze/TaskPlan/AutoConfirm/Evaluate)
+│   │   │   │   ├── llm/          # LLM Provider (8 家 + Ollama)
+│   │   │   │   ├── rag/          # RAG 语义搜索 (zvec 向量库 + Embedding)
+│   │   │   │   ├── mcp/          # MCP 协议客户端
+│   │   │   │   ├── session/      # SQLite 会话持久化
+│   │   │   │   ├── security/     # AES-256-GCM 加密 + 操作日志
+│   │   │   │   └── config/       # 配置管理
+│   │   ├── cli/                  # CLI 终端界面 (readline + chalk)
+│   │   ├── desktop/              # Vue 3 + Tauri 桌面应用
+│   │   │   ├── src/components/   # Vue 组件 (ChatPanel/CodeBlock/FileTree/SessionList 等 10 组件)
+│   │   │   ├── src/stores/       # Pinia 状态管理
+│   │   │   ├── src/composables/  # 组合式 API (useAgent/useSession)
+│   │   │   └── src-tauri/        # Tauri 2.x 配置
+│   │   └── web/                  # 浏览器版 (B/S)
+│   │       ├── server/           # Express + WebSocket 服务端
+│   │       └── src/              # Vue 3 前端 (10 组件, 复用 desktop)
 │   └── start.sh                  # 启动脚本
 └── ai-coding-tool-java/          # Java 实现
-    ├── ai-tool-core/             # Agent 核心引擎
-    ├── ai-tool-cli/              # CLI 终端界面
-    ├── ai-tool-desktop/          # JavaFX 桌面应用
+    ├── ai-tool-core/             # Agent 核心引擎 (AgentLoop/Tools/LLM/Security/Session/MCP)
+    ├── ai-tool-cli/              # CLI 终端界面 (JLine3 + Picocli)
+    ├── ai-tool-desktop/          # JavaFX 桌面应用 (AgentService→AgentLoopImpl 已接通)
     │   └── src/main/java/com/aitool/desktop/
     │       ├── AIToolDesktopApp.java
     │       ├── MainWindow.java
-    │       ├── component/        # UI 组件 (ChatPanel/CodeBlock 等)
+    │       ├── component/        # UI 组件 (ChatPanel/CodeBlock/SidebarPanel 等)
     │       └── service/          # AgentService 桥接层
+    ├── ai-tool-web/              # Spring Boot 浏览器版 (后端空壳, Agent 待接通)
     └── start.sh                  # 启动脚本
 ```
 
@@ -223,17 +248,22 @@ mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.a
 
 | 阶段 | 状态 | 内容 |
 |------|:----:|------|
-| Phase 1 | 已完成 | LLM 对接 + 流式对话 REPL |
-| Phase 2 | 已完成 | 工具系统 (14 个工具) + Agent 循环 (ReAct) + 模型管理 (6 Provider + Ollama) |
-| Phase 3 | 已完成 | CLI 产品化 (TUI/Markdown/历史/补全/会话/MCP/规则) |
-| Phase 4 | 进行中 | 桌面应用封装 — TS (Vue 3 + Tauri) + Java (JavaFX) 基础搭建完成，待编译打包 |
+| Phase 1 | 已完成 | LLM 对接 + 流式对话 REPL (8 家 Provider + Ollama) |
+| Phase 2 | 已完成 | 工具系统 (33 个工具 TS / 27 个工具 Java) + Agent 循环 (ReAct) + 模型管理 + 安全沙箱 + 会话持久化 |
+| Phase 3 | 已完成 | CLI 产品化 (TUI/Markdown/历史/补全/会话/MCP/规则) + RAG 启动集成 (--rag) |
+| Phase 4 | 进行中 | 桌面应用封装 — TS (Vue 3 + Tauri) 基础完成, Agent 桥接待接; Java (JavaFX) 基础完成 |
+| Phase 5 | 进行中 | 浏览器版 — TS (Express+WebSocket+Vue3) 完整可用; Java (SpringBoot) 后端空壳 |
+| Phase 6 | 进行中 | 上下文管理 + 任务规划 — TS 端全套完成 (TopicDetect/ContextCompose/IntentAnalyze/TaskPlan/Evaluate) |
 
 ## 文档
 
 - **需求文档**：[设计文档/ai-coding-tool/requirements.md](设计文档/ai-coding-tool/requirements.md)
 - **技术设计**：[设计文档/ai-coding-tool/design.md](设计文档/ai-coding-tool/design.md)
-- **学习指南**：[学习文档/learning-guide.md](学习文档/learning-guide.md)
 - **设计规范**：[设计文档/design-conventions.md](设计文档/design-conventions.md)
+- **学习指南**：[学习文档/learning-guide.md](学习文档/learning-guide.md)
+- **功能汇总**：[开发汇总/功能汇总.md](开发汇总/功能汇总.md)
+- **启动手册**：[开发汇总/启动手册.md](开发汇总/启动手册.md)
+- **最新进度**：[开发汇总/开发进度_20260630.md](开发汇总/开发进度_20260630.md)
 
 ## 参考项目
 
