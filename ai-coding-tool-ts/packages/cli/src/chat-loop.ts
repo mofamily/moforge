@@ -26,6 +26,12 @@ import {
   createSearchTools,
   createGitTools,
   createWebTools,
+  createProcessTools,
+  createProjectTools,
+  createGitExtendedTools,
+  createTaskTools,
+  createEnvCheckTool,
+  previewTool,
   AgentLoop,
   DEFAULT_CONFIG,
   configStore,
@@ -179,6 +185,12 @@ export async function startChatLoop(options: {
     toolRegistry.registerAll(createSearchTools());
     toolRegistry.registerAll(createGitTools());
     toolRegistry.registerAll(createWebTools());
+    toolRegistry.registerAll(createProcessTools());
+    toolRegistry.registerAll(createProjectTools());
+    toolRegistry.registerAll(createGitExtendedTools());
+    toolRegistry.registerAll(createTaskTools());
+    toolRegistry.registerAll(createEnvCheckTool());
+    toolRegistry.register(previewTool);
 
     return new AgentLoop({
       provider,
