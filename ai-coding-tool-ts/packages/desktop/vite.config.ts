@@ -15,7 +15,7 @@ export default defineConfig(async () => ({
     port: 1420,
     strictPort: true,
     host: "0.0.0.0",
-    allowedHosts: true,
+    allowedHosts: [".monkeycode-ai.online"],
 
     watch: {
       ignored: ["**/src-tauri/**"],
@@ -24,6 +24,10 @@ export default defineConfig(async () => ({
       "/api": {
         target: "http://localhost:3001",
         changeOrigin: true,
+      },
+      "/ws": {
+        target: "ws://localhost:3001",
+        ws: true,
       },
     },
   },
