@@ -1,8 +1,11 @@
 <template>
-  <div class="tool-call-card" :class="`status-${status}`">
+  <div class="tool-call-card" :class="[`status-${status}`, `risk-${riskLevel}`]">
     <div class="tc-header">
       <span class="tc-icon">{{ statusIcon }}</span>
       <span class="tc-name">{{ toolCall.function.name }}</span>
+      <span v-if="riskLevel && riskLevel !== 'safe'" class="tc-risk-badge" :class="`risk-${riskLevel}`">
+        {{ riskLabel }}
+      </span>
       <span class="tc-status">{{ statusLabel }}</span>
     </div>
     <div v-if="parsedArgs" class="tc-args">
@@ -27,6 +30,7 @@ const props = defineProps<{
   toolCall: ToolCall;
   status?: "running" | "success" | "error";
   result?: { success: boolean; output: string; error?: string } | null;
+  riskLevel?: string;
 }>();
 
 const status = computed(() => props.status || "success");
@@ -48,6 +52,14 @@ const statusLabel = computed(() => {
     error: "失败",
   };
   return labels[status.value] || "";
+});
+
+const riskLabel = computed(() => {
+  const labels: Record<string, string> = {
+    moderate: "中风险",
+    dangerous: "高风险",
+  };
+  return labels[props.riskLevel || ""] || props.riskLevel;
 });
 
 const parsedArgs = computed(() => {
@@ -116,6 +128,24 @@ const truncatedOutput = computed(() => {
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.tc-risk-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.tc-risk-badge.risk-moderate {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.tc-risk-badge.risk-dangerous {
+  color: var(--danger);
+  background: rgba(239, 68, 68, 0.12);
 }
 
 .tc-status {

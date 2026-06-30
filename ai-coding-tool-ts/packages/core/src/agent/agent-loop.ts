@@ -386,7 +386,11 @@ export class AgentLoop {
             params = {};
           }
 
-          yield { type: 'tool_start', toolName, params };
+          const tool = this.toolRegistry.get(toolName);
+          const riskLevel = tool?.riskLevel || 'safe';
+          const requiresApproval = tool?.requiresApproval || false;
+
+          yield { type: 'tool_start', toolCallId: tc.id, toolName, params, riskLevel, requiresApproval };
 
           // 工具执行超时保护
           const timeoutMs = this.toolTimeout;
@@ -394,7 +398,7 @@ export class AgentLoop {
             const result = await Promise.race([
               this.toolRegistry.execute(toolName, params, {
                 workspacePath: this.workspacePath,
-                sessionId: 'default',
+                sessionId: this.sessionId,
                 requestApproval: this.requestApproval || (async () => true),
               }),
               new Promise<never>((_, reject) =>
@@ -405,7 +409,7 @@ export class AgentLoop {
               ),
             ]);
 
-            yield { type: 'tool_end', toolName, result };
+            yield { type: 'tool_end', toolCallId: tc.id, toolName, result };
 
             // 记录操作日志
             logOperation({
@@ -440,7 +444,7 @@ export class AgentLoop {
               output: '',
               error: timeoutMsg,
             };
-            yield { type: 'tool_end', toolName, result: timeoutResult };
+            yield { type: 'tool_end', toolCallId: tc.id, toolName, result: timeoutResult };
 
             logOperation({
               timestamp: new Date().toISOString(),

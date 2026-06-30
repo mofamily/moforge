@@ -75,15 +75,38 @@ export function useAgent() {
           chatStore.appendContent(assistantId, msg.content || "");
           break;
         case "tool_start":
-          chatStore.addMessage({
-            role: "tool",
-            content: `工具调用: ${msg.toolName}`,
-          });
+          {
+            const tcId = msg.toolCallId || crypto.randomUUID();
+            chatStore.addActiveToolCall({
+              id: tcId,
+              name: msg.toolName || "未知工具",
+              params: msg.params,
+              riskLevel: msg.riskLevel || "safe",
+              requiresApproval: msg.requiresApproval || false,
+              status: "running",
+            });
+          }
           break;
         case "tool_end":
+          if (msg.toolCallId) {
+            const result = msg.result as any;
+            chatStore.updateActiveToolCall(msg.toolCallId, {
+              status: result?.success === false ? "error" : "success",
+              result: msg.result,
+            });
+            setTimeout(() => chatStore.removeActiveToolCall(msg.toolCallId!), 3000);
+          }
           chatStore.addToolResult(assistantId, msg.toolName || "", {
             success: true,
             output: JSON.stringify(msg.result),
+          });
+          break;
+        case "confirm_required":
+          chatStore.setPendingConfirmation({
+            confirmId: msg.confirmId || "",
+            message: msg.message || "",
+            toolName: msg.toolName,
+            riskLevel: msg.riskLevel,
           });
           break;
         case "error":
@@ -99,6 +122,8 @@ export function useAgent() {
           isRunning.value = false;
           currentWS?.close();
           currentWS = null;
+          break;
+        default:
           break;
       }
     });
@@ -148,6 +173,13 @@ export function useAgent() {
     chatStore.setStreaming(false);
   }
 
+  function confirmResponse(confirmId: string, approved: boolean) {
+    if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
+      currentWS.ws.send(JSON.stringify({ type: "confirm_result", confirmId, approved }));
+    }
+    chatStore.setPendingConfirmation(null);
+  }
+
   function clearError() {
     error.value = null;
   }
@@ -159,6 +191,7 @@ export function useAgent() {
     initialize,
     sendMessage,
     cancelRequest,
+    confirmResponse,
     clearError,
   };
 }

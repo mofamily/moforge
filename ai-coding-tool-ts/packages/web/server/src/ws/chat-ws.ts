@@ -40,6 +40,9 @@ export function setupWebSocket(httpServer: Server) {
         if (msg.type === "cancel") {
           agentService.cancelAgent(sessionId);
         }
+        if (msg.type === "confirm_result") {
+          agentService.confirmApproval(msg.confirmId, msg.approved);
+        }
       } catch {
         // ignore malformed messages
       }

@@ -56,6 +56,7 @@ export class AgentService extends EventEmitter {
   private ragService: any = null;
   private embeddingProvider: any = null;
   private initialized_ = false;
+  private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string }>();
 
   getMessages(sessionId: string): StoredMessage[] {
     return this.messageStore.get(sessionId) || [];
@@ -93,6 +94,20 @@ export class AgentService extends EventEmitter {
     this.messageStore.delete(sessionId);
     this.threadManagers.delete(sessionId);
     this.contextComposers.delete(sessionId);
+    for (const [confirmId, entry] of this.pendingConfirmations) {
+      if (entry.sessionId === sessionId) {
+        entry.resolve(false);
+        this.pendingConfirmations.delete(confirmId);
+      }
+    }
+  }
+
+  confirmApproval(confirmId: string, approved: boolean): void {
+    const entry = this.pendingConfirmations.get(confirmId);
+    if (entry) {
+      this.pendingConfirmations.delete(confirmId);
+      entry.resolve(approved);
+    }
   }
 
   private async getOrCreateContextComposer(sessionId: string, provider: any): Promise<any> {
@@ -175,6 +190,7 @@ export class AgentService extends EventEmitter {
       const { createGitExtendedTools } = await import("@ai-tool/core");
       const { createTaskTools } = await import("@ai-tool/core");
       const { createEnvCheckTool, previewTool } = await import("@ai-tool/core");
+      const { createCodeGenTools } = await import("@ai-tool/core");
       registry.registerAll(createFileTools());
       registry.registerAll(createSearchTools());
       registry.registerAll(createGitTools());
@@ -185,8 +201,21 @@ export class AgentService extends EventEmitter {
       registry.registerAll(createTaskTools());
       registry.registerAll(createEnvCheckTool());
       registry.register(previewTool);
+      registry.registerAll(createCodeGenTools());
       const composer = await this.getOrCreateContextComposer(sessionId, provider);
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
+
+      const approvalFn = (confirmMessage: string): Promise<boolean> => {
+        return new Promise((resolve) => {
+          const confirmId = crypto.randomUUID();
+          this.pendingConfirmations.set(confirmId, { resolve, sessionId });
+          this.emit("agentEvent", sessionId, {
+            type: "confirm_required",
+            confirmId,
+            message: confirmMessage,
+          } as any);
+        });
+      };
 
       agent = new AgentLoop({
         provider,
@@ -194,6 +223,7 @@ export class AgentService extends EventEmitter {
         model: config.model,
         maxTurns: config.maxTurns || 30,
         toolTimeout: config.toolTimeout || 120,
+        requestApproval: approvalFn,
         contextComposer: composer,
         postProcessor,
         sessionId,
@@ -240,6 +270,10 @@ export class AgentService extends EventEmitter {
           type: event.type as WSMessage["type"],
           content: (event as any).content,
           toolName: (event as any).toolName,
+          toolCallId: (event as any).toolCallId,
+          riskLevel: (event as any).riskLevel,
+          requiresApproval: (event as any).requiresApproval,
+          params: (event as any).params,
           result: (event as any).result,
           message: (event as any).message,
         };

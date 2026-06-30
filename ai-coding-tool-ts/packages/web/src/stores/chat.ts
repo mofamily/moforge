@@ -7,6 +7,7 @@
  */
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import type { ActiveToolCall, PendingConfirmation } from "../types";
 
 export interface ChatMessage {
   id: string;
@@ -21,6 +22,8 @@ export interface ChatMessage {
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
   const isStreaming = ref(false);
+  const activeToolCalls = ref<ActiveToolCall[]>([]);
+  const pendingConfirmation = ref<PendingConfirmation | null>(null);
 
   const lastMessage = computed(() => messages.value[messages.value.length - 1]);
 
@@ -74,9 +77,30 @@ export const useChatStore = defineStore("chat", () => {
     isStreaming.value = val;
   }
 
+  function addActiveToolCall(tc: ActiveToolCall) {
+    activeToolCalls.value.push(tc);
+  }
+
+  function updateActiveToolCall(id: string, updates: Partial<ActiveToolCall>) {
+    const idx = activeToolCalls.value.findIndex((t) => t.id === id);
+    if (idx !== -1) {
+      activeToolCalls.value[idx] = { ...activeToolCalls.value[idx], ...updates };
+    }
+  }
+
+  function removeActiveToolCall(id: string) {
+    activeToolCalls.value = activeToolCalls.value.filter((t) => t.id !== id);
+  }
+
+  function setPendingConfirmation(confirm: PendingConfirmation | null) {
+    pendingConfirmation.value = confirm;
+  }
+
   return {
     messages,
     isStreaming,
+    activeToolCalls,
+    pendingConfirmation,
     lastMessage,
     addMessage,
     updateMessage,
@@ -86,5 +110,9 @@ export const useChatStore = defineStore("chat", () => {
     setMessages,
     loadMessages,
     setStreaming,
+    addActiveToolCall,
+    updateActiveToolCall,
+    removeActiveToolCall,
+    setPendingConfirmation,
   };
 });

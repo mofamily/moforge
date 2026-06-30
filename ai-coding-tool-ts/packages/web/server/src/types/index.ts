@@ -44,9 +44,15 @@ export interface AppConfig {
 }
 
 export interface WSMessage {
-  type: "text" | "tool_start" | "tool_end" | "error" | "done";
+  type: "text" | "tool_start" | "tool_end" | "error" | "done" | "confirm_required" | "context_hint";
   content?: string;
   toolName?: string;
+  toolCallId?: string;
+  params?: unknown;
+  riskLevel?: string;
+  requiresApproval?: boolean;
   result?: unknown;
   message?: string;
+  confirmId?: string;
+  hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
 }

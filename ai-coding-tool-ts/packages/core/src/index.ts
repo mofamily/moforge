@@ -109,8 +109,8 @@ export interface AgentState {
 
 export type AgentEvent =
   | { type: 'text'; content: string }
-  | { type: 'tool_start'; toolName: string; params: Record<string, unknown> }
-  | { type: 'tool_end'; toolName: string; result: ToolResult }
+  | { type: 'tool_start'; toolCallId: string; toolName: string; params: Record<string, unknown>; riskLevel: RiskLevel; requiresApproval: boolean }
+  | { type: 'tool_end'; toolCallId: string; toolName: string; result: ToolResult }
   | { type: 'error'; message: string }
   | { type: 'done' }
   | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } };
@@ -304,6 +304,7 @@ export { createProcessTools, createProjectTools } from './tools/project-tools';
 export { createGitExtendedTools } from './tools/git-extended-tools';
 export { createTaskTools } from './tools/task-tools';
 export { createEnvCheckTool, previewTool } from './tools/utility-tools';
+export { createCodeGenTools } from './tools/code-gen-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';
 export { getSessionManager } from './session/session-manager';
@@ -331,3 +332,11 @@ export { IntentAnalyzer } from './planning/intent-analyzer';
 export { TaskPlanner } from './planning/task-planner';
 export { AutoConfirmGate } from './planning/auto-confirm-gate';
 export { Evaluator } from './planning/evaluator';
+
+// ---- 插件系统导出 ----
+export { PluginManager, pluginManager } from './plugin/plugin-manager';
+export type { Plugin, PluginManifest, PluginRegistration, AgentContext as PluginAgentContext } from './plugin/types';
+
+// ---- AST 解析器导出 ----
+export { AstParser, astParser } from './context/ast-parser';
+export type { SyntaxNode, ParseResult } from './context/ast-parser';

@@ -15,6 +15,19 @@
         正在生成...
       </div>
     </div>
+
+    <div v-if="chatStore.activeToolCalls.length > 0" class="active-tools-area">
+      <div
+        v-for="tc in chatStore.activeToolCalls"
+        :key="tc.id"
+        class="active-tool-item"
+        :class="`tool-${tc.status}`"
+      >
+        <span class="tool-status-icon">{{ toolStatusIcon(tc.status) }}</span>
+        <span class="tool-name">{{ tc.name }}</span>
+      </div>
+    </div>
+
     <div class="input-area">
       <textarea
         ref="inputEl"
@@ -33,20 +46,26 @@
         @click="handleSend"
         :title="agent.isRunning.value ? '正在运行中' : '发送消息'"
       >
-        <span v-if="agent.isRunning.value" class="stop-icon">■</span>
-        <span v-else>→</span>
+        <span v-if="agent.isRunning.value" class="stop-icon">&#9632;</span>
+        <span v-else>&#8594;</span>
       </button>
     </div>
     <div v-if="agent.error.value" class="error-bar">
       <span>{{ agent.error.value }}</span>
       <button class="error-dismiss" @click="agent.clearError()">X</button>
     </div>
+
+    <ConfirmDialog
+      @approve="handleConfirmApprove"
+      @cancel="handleConfirmCancel"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, nextTick, onMounted, onUnmounted, computed, watch } from "vue";
 import MessageBubble from "./MessageBubble.vue";
+import ConfirmDialog from "./ConfirmDialog.vue";
 import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
 import { useSettingsStore } from "../stores/settings";
@@ -84,6 +103,16 @@ watch(
   () => { nextTick(() => scrollToBottom()); }
 );
 
+function toolStatusIcon(status: string): string {
+  const icons: Record<string, string> = {
+    running: "\u25B6",
+    success: "\u2713",
+    error: "\u2717",
+    awaiting_approval: "\u26A0",
+  };
+  return icons[status] || "\u25CF";
+}
+
 function autoResize() {
   nextTick(() => {
     if (inputEl.value) {
@@ -107,6 +136,20 @@ async function handleSend() {
   }
   await agent.sendMessage(text);
   scrollToBottom();
+}
+
+function handleConfirmApprove() {
+  const confirm = chatStore.pendingConfirmation;
+  if (confirm) {
+    agent.confirmResponse(confirm.confirmId, true);
+  }
+}
+
+function handleConfirmCancel() {
+  const confirm = chatStore.pendingConfirmation;
+  if (confirm) {
+    agent.confirmResponse(confirm.confirmId, false);
+  }
 }
 
 function scrollToBottom() {
@@ -169,6 +212,62 @@ function scrollToBottom() {
   color: var(--text-muted);
   font-size: 12px;
   font-style: italic;
+}
+
+.active-tools-area {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 24px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+  min-height: 36px;
+  align-items: center;
+}
+
+.active-tool-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  border: 1px solid var(--border);
+}
+
+.active-tool-item.tool-running {
+  border-color: var(--accent);
+  background: rgba(99, 102, 241, 0.08);
+}
+
+.active-tool-item.tool-success {
+  border-color: var(--success);
+  background: rgba(74, 222, 128, 0.08);
+}
+
+.active-tool-item.tool-error {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.active-tool-item.tool-awaiting_approval {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.tool-status-icon {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.tool-running .tool-status-icon { color: var(--accent); }
+.tool-success .tool-status-icon { color: var(--success); }
+.tool-error .tool-status-icon { color: var(--danger); }
+.tool-awaiting_approval .tool-status-icon { color: #f59e0b; }
+
+.tool-name {
+  color: var(--text-secondary);
 }
 
 .input-area {

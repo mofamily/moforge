@@ -7,8 +7,13 @@ export interface WSMessage {
     | "execution_completed" | "execution_suggestion";
   content?: string;
   toolName?: string;
+  toolCallId?: string;
+  params?: unknown;
+  riskLevel?: string;
+  requiresApproval?: boolean;
   result?: unknown;
   message?: string;
+  confirmId?: string;
   sessionId?: string;
   clientId?: string;
   hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
@@ -18,4 +23,21 @@ export interface WSMessage {
   safety?: string;
   reason?: string;
   summary?: string;
+}
+
+export interface ActiveToolCall {
+  id: string;
+  name: string;
+  params?: unknown;
+  riskLevel: string;
+  requiresApproval: boolean;
+  status: "pending" | "running" | "success" | "error" | "awaiting_approval";
+  result?: unknown;
+}
+
+export interface PendingConfirmation {
+  confirmId: string;
+  message: string;
+  toolName?: string;
+  riskLevel?: string;
 }
