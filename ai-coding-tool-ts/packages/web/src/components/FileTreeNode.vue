@@ -26,11 +26,15 @@
 <script setup lang="ts">
 import { useProjectStore, type ProjectFile } from "../stores/project";
 
-defineProps<{ file: ProjectFile; depth: number }>();
+const props = defineProps<{ file: ProjectFile; depth: number }>();
 const projectStore = useProjectStore();
 
 function handleClick() {
-  // handled by the FileTreeNode wrapper
+  if (props.file.type === "directory") {
+    projectStore.toggleExpand(props.file.path);
+  } else {
+    projectStore.selectFile(props.file.path);
+  }
 }
 </script>
 

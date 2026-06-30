@@ -20,6 +20,7 @@
     "chalk": "^5.3.0",
     "https-proxy-agent": "^9.1.0",
     "openai": "^4.0.0",
+    "tree-sitter": "^0.22.0",
     "zod": "^3.23.0"
   },
   "devDependencies": {
