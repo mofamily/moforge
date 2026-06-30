@@ -195,7 +195,7 @@ Updated: 2026-06-23
 
 ### 需求 R7: 安全与权限控制
 
-**User Story:** AS 用户，I want Agent 在安全可控的范围内运行，so that AI 不会执行危险操作。
+**User Story:** AS 用户，I want Agent 在安全可控的范围内运行，so that AI 不会执行危险操作且不泄露凭据。
 
 #### 验收标准
 
@@ -205,6 +205,9 @@ Updated: 2026-06-23
 4. 系统 SHALL 隔离 Agent 执行环境与用户系统环境
 5. 系统 SHALL 对 API Key 进行加密存储
 6. 系统 SHALL 提供操作日志和回滚能力
+7. 系统 SHALL 过滤 LLM 响应中的凭据泄露（API Key、Token 等明文不得出现在对话输出中）
+8. 系统 SHALL 禁止网络隧道命令（ssh -L/-R、端口转发、SOCKS 代理等），防止 Agent 被用作跳板机
+9. 系统 SHALL 保护敏感目录（.ssh/、.gnupg/、.aws/ 等）不被 Agent 读取，读操作需额外确认
 
 #### 需要掌握的知识
 

@@ -322,9 +322,12 @@ class SecurityManager {
 
 **安全策略**：
 - 禁止的命令模式列表（rm -rf、shutdown、chmod 777 等）
+- 网络隧道命令黑名单（ssh -L/-R、端口转发、SOCKS 代理等），防止 Agent 被用作跳板/中继
 - 工作空间路径限制（只能操作项目目录内的文件）
+- 敏感目录读保护（.ssh/、.gnupg/、.aws/ 等目录读取需额外确认）
 - 网络请求域名白名单
 - API Key 使用 AES-256-GCM 加密存储
+- **LLM 响应过滤**：扫描 LLM 输出内容，若含 API Key/Token 明文模式则自动遮盖，防止凭据通过对话泄露
 
 ### 6. CLI 界面（基于 Ink）
 
