@@ -15,6 +15,10 @@ import com.aitool.core.tools.FileTools;
 import com.aitool.core.tools.SearchTools;
 import com.aitool.core.tools.GitTools;
 import com.aitool.core.tools.WebTools;
+import com.aitool.core.tools.ProjectTools;
+import com.aitool.core.tools.GitExtendedTools;
+import com.aitool.core.tools.TaskTools;
+import com.aitool.core.tools.UtilityTools;
 import com.aitool.core.config.ConfigPersistence;
 import com.aitool.web.dto.ChatRequest;
 import com.aitool.web.ws.AgentWebSocketHandler;
@@ -50,6 +54,10 @@ public class AgentWebService {
         this.toolRegistry.registerAll(SearchTools.createAll());
         this.toolRegistry.registerAll(GitTools.createAll());
         this.toolRegistry.registerAll(WebTools.createAll());
+        this.toolRegistry.registerAll(ProjectTools.createAll());
+        this.toolRegistry.registerAll(GitExtendedTools.createAll());
+        this.toolRegistry.registerAll(TaskTools.createAll());
+        this.toolRegistry.registerAll(UtilityTools.createAll());
     }
 
     @SuppressWarnings("unchecked")

@@ -23,6 +23,10 @@ import com.aitool.core.tools.FileTools;
 import com.aitool.core.tools.SearchTools;
 import com.aitool.core.tools.GitTools;
 import com.aitool.core.tools.WebTools;
+import com.aitool.core.tools.ProjectTools;
+import com.aitool.core.tools.GitExtendedTools;
+import com.aitool.core.tools.TaskTools;
+import com.aitool.core.tools.UtilityTools;
 import com.aitool.core.tools.ConfirmationCallback;
 import com.aitool.core.model.Message;
 import com.aitool.core.config.ConfigPersistence;
@@ -66,6 +70,10 @@ public class AgentService {
         toolRegistry.registerAll(SearchTools.createAll());
         toolRegistry.registerAll(GitTools.createAll());
         toolRegistry.registerAll(WebTools.createAll());
+        toolRegistry.registerAll(ProjectTools.createAll());
+        toolRegistry.registerAll(GitExtendedTools.createAll());
+        toolRegistry.registerAll(TaskTools.createAll());
+        toolRegistry.registerAll(UtilityTools.createAll());
     }
 
     @SuppressWarnings("unchecked")

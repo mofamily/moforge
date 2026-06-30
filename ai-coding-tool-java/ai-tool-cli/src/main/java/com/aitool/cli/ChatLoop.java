@@ -153,6 +153,10 @@ public class ChatLoop {
         toolRegistry.registerAll(SearchTools.createAll());
         toolRegistry.registerAll(GitTools.createAll());
         toolRegistry.registerAll(WebTools.createAll());
+        toolRegistry.registerAll(ProjectTools.createAll());
+        toolRegistry.registerAll(GitExtendedTools.createAll());
+        toolRegistry.registerAll(TaskTools.createAll());
+        toolRegistry.registerAll(UtilityTools.createAll());
         AgentLoopImpl a = new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
         a.setConfirmationCallback((toolName, message) -> {
             reader.getTerminal().writer().print(

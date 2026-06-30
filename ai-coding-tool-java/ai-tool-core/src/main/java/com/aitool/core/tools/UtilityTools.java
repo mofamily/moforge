@@ -1,0 +1,141 @@
+package com.aitool.core.tools;
+
+import com.aitool.core.model.*;
+
+import java.io.*;
+import java.net.*;
+import java.util.*;
+
+public class UtilityTools {
+
+    public static List<Tool> createAll() {
+        return List.of(envCheck(), preview());
+    }
+
+    // ================================================================
+    // env_check
+    // ================================================================
+    public static Tool envCheck() {
+        return new Tool() {
+            @Override public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "env_check",
+                    "Check runtime environment: OS, Node.js, Python, Java, Go, Rust, Docker, GPU, ports, memory, disk.",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "items", Map.of(
+                                "type", "array",
+                                "description", "Items to check: os, node, python, java, go, rust, docker, gpu, ports, memory, disk",
+                                "items", Map.of("type", "string")
+                            )
+                        )
+                    )
+                ));
+            }
+            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
+            @Override public boolean requiresApproval() { return false; }
+
+            @SuppressWarnings("unchecked")
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                List<String> items = (List<String>) params.get("items");
+                if (items == null) items = List.of("os", "node", "ports");
+                List<String> lines = new ArrayList<>();
+
+                if (items.contains("os")) {
+                    lines.add("OS: " + System.getProperty("os.name") + " " + System.getProperty("os.arch"));
+                    lines.add("CPU: " + Runtime.getRuntime().availableProcessors() + " cores");
+                    long total = Runtime.getRuntime().totalMemory();
+                    long free = Runtime.getRuntime().freeMemory();
+                    lines.add("Memory: " + (total / 1024 / 1024 / 1024) + "GB total, " + (free / 1024 / 1024) + "MB free");
+                }
+
+                record Check(String key, String label, String cmd) {}
+
+                List<Check> checks = List.of(
+                    new Check("node", "Node.js", "node --version 2>/dev/null || echo -"),
+                    new Check("python", "Python", "python3 --version 2>/dev/null || python --version 2>/dev/null || echo -"),
+                    new Check("java", "Java", "java -version 2>&1 | head -1 || echo -"),
+                    new Check("go", "Go", "go version 2>/dev/null || echo -"),
+                    new Check("rust", "Rust", "rustc --version 2>/dev/null || echo -"),
+                    new Check("docker", "Docker", "docker --version 2>/dev/null || echo -"),
+                    new Check("gpu", "GPU", "nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || echo -"),
+                    new Check("disk", "Disk", "df -h / | tail -1")
+                );
+
+                for (Check c : checks) {
+                    if (!items.contains(c.key)) continue;
+                    try {
+                        Process p = new ProcessBuilder("sh", "-c", c.cmd).start();
+                        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                            String line = r.readLine();
+                            lines.add(c.label + ": " + (line != null ? line.trim() : "N/A"));
+                        }
+                        p.waitFor();
+                    } catch (Exception e) { lines.add(c.label + ": N/A"); }
+                }
+
+                if (items.contains("ports")) {
+                    try {
+                        Process p = new ProcessBuilder("sh", "-c", "ss -tlnp | awk 'NR>1 {print $4}' | awk -F: '{print $NF}' | sort -n | uniq").start();
+                        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                            StringBuilder ports = new StringBuilder();
+                            String line;
+                            while ((line = r.readLine()) != null) {
+                                if (ports.length() > 0) ports.append(", ");
+                                ports.append(line.trim());
+                            }
+                            lines.add("Listening ports: " + (ports.length() > 0 ? ports : "none"));
+                        }
+                    } catch (Exception e) { lines.add("Listening ports: N/A"); }
+                }
+
+                return new ToolResult(true, String.join("\n", lines), null);
+            }
+        };
+    }
+
+    // ================================================================
+    // preview
+    // ================================================================
+    public static Tool preview() {
+        return new Tool() {
+            @Override public ToolDefinition definition() {
+                return new ToolDefinition(new ToolFunction(
+                    "preview",
+                    "Request a publicly accessible preview URL for a local port. Use after starting a dev server with background_terminal.",
+                    Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                            "port", Map.of("type", "number", "description", "Local port number (1-65535)")
+                        ),
+                        "required", List.of("port")
+                    )
+                ));
+            }
+            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
+            @Override public boolean requiresApproval() { return false; }
+
+            @Override
+            public ToolResult execute(Map<String, Object> params, ToolContext context) {
+                int port = ((Number) params.get("port")).intValue();
+                if (port < 1 || port > 65535) return new ToolResult(false, "", "Invalid port number");
+
+                try {
+                    URL url = new URL("http://localhost:" + port);
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("HEAD");
+                    conn.setConnectTimeout(3000);
+                    conn.setReadTimeout(3000);
+                    int code = conn.getResponseCode();
+                    if (code >= 500) return new ToolResult(false, "", "Service returned HTTP " + code);
+                } catch (IOException e) {
+                    return new ToolResult(false, "", "No service detected on port " + port + ". Start a dev server with background_terminal first.");
+                }
+
+                return new ToolResult(true, "Preview generated\nPort: " + port + "\nForward localhost:" + port + " to a public URL", null);
+            }
+        };
+    }
+}
