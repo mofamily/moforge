@@ -146,7 +146,9 @@ export async function startChatLoop(options: {
       const providerInfo = LLM_PROVIDERS[currentProviderName as keyof typeof LLM_PROVIDERS];
       const baseURL = currentBaseURL || (providerInfo ? providerInfo.baseURL : 'https://api.openai.com/v1');
       const embeddingProvider = new OpenAIEmbeddingProvider(
-        baseURL, currentApiKey, 'text-embedding-3-small',
+        baseURL, currentApiKey,
+        undefined,
+        currentProviderName,
       );
       ragService = new RagService({
         workspacePath,

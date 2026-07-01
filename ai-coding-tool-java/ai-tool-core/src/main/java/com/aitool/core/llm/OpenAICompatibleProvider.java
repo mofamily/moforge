@@ -405,6 +405,22 @@ public class OpenAICompatibleProvider implements LLMProvider {
     }
 
     /**
+     * 统一工厂方法，根据 providerName 路由到对应服务商。
+     * 如果传入了 customBaseURL，则直接使用构造函数（忽略 providerName）。
+     */
+    public static OpenAICompatibleProvider create(String providerName, String apiKey, String model, String customBaseURL) {
+        if (customBaseURL != null && !customBaseURL.isEmpty()) {
+            return new OpenAICompatibleProvider(apiKey, customBaseURL, model != null ? model : "gpt-3.5-turbo");
+        }
+        switch (providerName != null ? providerName : "deepseek") {
+            case "zhipu": return zhipu(apiKey, model);
+            case "qwen": return qwen(apiKey, model);
+            case "deepseek":
+            default: return deepseek(apiKey, model);
+        }
+    }
+
+    /**
      * 创建通义千问 Provider
      */
     public static OpenAICompatibleProvider qwen(String apiKey, String model) {

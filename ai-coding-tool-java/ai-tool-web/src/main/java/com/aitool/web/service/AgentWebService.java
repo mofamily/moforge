@@ -66,17 +66,16 @@ public class AgentWebService {
             String providerId = agentConfig.getProviderId() != null
                     ? agentConfig.getProviderId() : "deepseek";
             String baseURL = agentConfig.getBaseURL() != null
-                    ? agentConfig.getBaseURL() : "https://api.deepseek.com/v1";
+                    ? agentConfig.getBaseURL() : "";
             String apiKey = agentConfig.getApiKey() != null
                     ? agentConfig.getApiKey() : "";
             String model = agentConfig.getModel() != null
                     ? agentConfig.getModel() : "deepseek-chat";
 
-            return new OpenAICompatibleProvider(providerId, apiKey, model, baseURL);
+            return OpenAICompatibleProvider.create(providerId, apiKey, model, baseURL);
         } catch (Exception e) {
             log.warn("Failed to create provider from config, using default", e);
-            return new OpenAICompatibleProvider("deepseek", "", "deepseek-chat",
-                    "https://api.deepseek.com/v1");
+            return new OpenAICompatibleProvider("", "https://api.deepseek.com/v1", "deepseek-chat");
         }
     }
 

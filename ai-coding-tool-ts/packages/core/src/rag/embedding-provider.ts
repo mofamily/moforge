@@ -6,58 +6,84 @@
  */
 
 export interface EmbeddingProvider {
-  /** 将一批文本转换为向量 */
   embed(texts: string[]): Promise<number[][]>;
-
-  /** 向量维度 */
   readonly dimension: number;
-
-  /** 模型名称 */
   readonly model: string;
 }
 
-/**
- * OpenAI 兼容的 Embedding 实现
- *
- * 兼容 OpenAI / DeepSeek / 通义千问 等提供 /v1/embeddings 端点的 API。
- * 复用现有 LLM 的 baseURL 和 apiKey。
- */
+interface ProviderEndpoint {
+  path: string;
+  defaultModel: string;
+  dimension: number;
+  paramName: string;
+}
+
+const PROVIDER_ENDPOINTS: Record<string, ProviderEndpoint> = {
+  zhipu: {
+    path: '/embeddings',
+    defaultModel: 'embedding-3',
+    dimension: 2048,
+    paramName: 'dimensions',
+  },
+};
+
 export class OpenAIEmbeddingProvider implements EmbeddingProvider {
   readonly dimension: number;
   readonly model: string;
 
   private baseURL: string;
   private apiKey: string;
+  private providerName: string;
+  private endpoint: ProviderEndpoint | null;
 
   constructor(
     baseURL: string,
     apiKey: string,
-    model: string = "text-embedding-3-small",
-    dimension: number = 1536,
+    model?: string,
+    providerName?: string,
   ) {
-    this.baseURL = baseURL.replace(/\/+$/, "");
+    this.baseURL = baseURL.replace(/\/+$/, '');
     this.apiKey = apiKey;
-    this.model = model;
-    this.dimension = dimension;
+    this.providerName = providerName || '';
+
+    this.endpoint = PROVIDER_ENDPOINTS[this.providerName] || null;
+    if (this.endpoint) {
+      this.model = model || this.endpoint.defaultModel;
+      this.dimension = this.endpoint.dimension;
+    } else {
+      this.model = model || 'text-embedding-3-small';
+      this.dimension = 1536;
+    }
   }
 
   async embed(texts: string[]): Promise<number[][]> {
-    const url = `${this.baseURL}/v1/embeddings`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.apiKey}`,
-      },
-      body: JSON.stringify({
+    let url: string;
+    let body: Record<string, unknown>;
+
+    if (this.endpoint) {
+      url = `${this.baseURL}${this.endpoint.path}`;
+      body = {
         model: this.model,
         input: texts,
-      }),
+        [this.endpoint.paramName]: this.endpoint.dimension,
+      };
+    } else {
+      url = `${this.baseURL}/v1/embeddings`;
+      body = { model: this.model, input: texts };
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Embedding API error ${res.status}: ${body.slice(0, 200)}`);
+      const resBody = await res.text().catch(() => '');
+      throw new Error(`Embedding API error ${res.status}: ${resBody.slice(0, 200)}`);
     }
 
     const data = (await res.json()) as {
@@ -67,3 +93,4 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
     return data.data.map((item) => item.embedding);
   }
 }
+

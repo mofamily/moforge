@@ -11,6 +11,8 @@ let TopicDetector: any = null;
 let PostProcessor: any = null;
 let RagService: any = null;
 let OpenAIEmbeddingProvider: any = null;
+let configStore: any = null;
+let LLM_PROVIDERS: any = null;
 let getSessionManagerFn: any = null;
 let bashTool: any = null;
 
@@ -22,6 +24,8 @@ async function loadCore() {
   ToolRegistry = core.ToolRegistry;
   RagService = core.RagService;
   OpenAIEmbeddingProvider = core.OpenAIEmbeddingProvider;
+  configStore = core.configStore;
+  LLM_PROVIDERS = core.LLM_PROVIDERS;
   getSessionManagerFn = core.getSessionManager;
   bashTool = core.bashTool;
   ContextComposer = (core as any).ContextComposer;
@@ -97,10 +101,27 @@ export class AgentService extends EventEmitter {
     await loadCore();
     if (RagService && OpenAIEmbeddingProvider) {
       try {
+        let embBaseURL = "https://api.deepseek.com/v1";
+        let embApiKey = "";
+        let embProviderName = "";
+        if (configStore) {
+          try {
+            const cfg = await configStore.load();
+            if (cfg?.providers && cfg?.activeProvider) {
+              const activeProvider = cfg.providers.find((p: any) => p.id === cfg.activeProvider) || cfg.providers[0];
+              if (activeProvider) {
+                embBaseURL = activeProvider.baseURL || embBaseURL;
+                embApiKey = activeProvider.apiKey || "";
+                embProviderName = cfg.activeProvider;
+              }
+            }
+          } catch { /* use defaults */ }
+        }
         this.embeddingProvider = new OpenAIEmbeddingProvider(
-          "https://api.deepseek.com/v1",
-          "",
-          "text-embedding-3-small"
+          embBaseURL,
+          embApiKey,
+          undefined,
+          embProviderName,
         );
         this.ragService = new RagService({
           workspacePath: workspacePath || "/workspace",
