@@ -36,6 +36,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": [
+      "WebView2Loader.dll"
+    ],
     "windows": {
       "wix": {
         "language": "zh-CN"
