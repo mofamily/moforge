@@ -4,7 +4,8 @@ export interface WSMessage {
     | "context_hint"
     | "intent_analyzed" | "plan_created"
     | "confirm_required" | "step_started" | "step_completed" | "step_failed"
-    | "execution_completed" | "execution_suggestion";
+    | "execution_completed" | "execution_suggestion"
+    | "task_plan" | "task_step" | "task_done";
   content?: string;
   toolName?: string;
   toolCallId?: string;
@@ -23,6 +24,10 @@ export interface WSMessage {
   safety?: string;
   reason?: string;
   summary?: string;
+  steps?: { id: string; title: string; status: string }[];
+  stepId?: string;
+  status?: string;
+  detail?: string;
 }
 
 export interface ActiveToolCall {

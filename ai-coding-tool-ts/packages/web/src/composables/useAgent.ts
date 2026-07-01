@@ -9,6 +9,7 @@ import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useSessionStore } from "../stores/session";
 import { useProjectStore } from "../stores/project";
+import { useTaskStore } from "../stores/task";
 import { createChatWS } from "../api/chat";
 import type { WSMessage } from "../types";
 
@@ -20,6 +21,7 @@ export function useAgent() {
   const settingsStore = useSettingsStore();
   const sessionStore = useSessionStore();
   const projectStore = useProjectStore();
+  const taskStore = useTaskStore();
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
 
@@ -73,13 +75,14 @@ export function useAgent() {
         case "tool_start":
           {
             const tcId = msg.toolCallId || crypto.randomUUID();
+            const needsApproval = msg.requiresApproval || false;
             chatStore.addActiveToolCall({
               id: tcId,
               name: msg.toolName || "未知工具",
               params: msg.params,
               riskLevel: msg.riskLevel || "safe",
-              requiresApproval: msg.requiresApproval || false,
-              status: "running",
+              requiresApproval: needsApproval,
+              status: needsApproval ? "awaiting_approval" : "running",
             });
           }
           break;
@@ -98,12 +101,25 @@ export function useAgent() {
           });
           break;
         case "confirm_required":
-          chatStore.setPendingConfirmation({
-            confirmId: msg.confirmId || "",
-            message: msg.message || "",
-            toolName: msg.toolName,
-            riskLevel: msg.riskLevel,
-          });
+          {
+            chatStore.setPendingConfirmation({
+              confirmId: msg.confirmId || "",
+              message: msg.message || "",
+              toolName: msg.toolName,
+              riskLevel: msg.riskLevel,
+            });
+            // 兜底：确保对应工具状态同步为 awaiting_approval
+            if (msg.toolName) {
+              const matchingTool = chatStore.activeToolCalls.find(
+                (t) => t.name === msg.toolName
+              );
+              if (matchingTool) {
+                chatStore.updateActiveToolCall(matchingTool.id, {
+                  status: "awaiting_approval",
+                });
+              }
+            }
+          }
           break;
         case "error":
           error.value = msg.message || "未知错误";
@@ -111,6 +127,23 @@ export function useAgent() {
             role: "system",
             content: `错误: ${msg.message}`,
           });
+          break;
+        case "task_plan":
+          if (msg.steps) {
+            taskStore.setSteps(msg.steps.map((s) => ({
+              id: s.id,
+              title: s.title,
+              status: s.status as any,
+            })));
+          }
+          break;
+        case "task_step":
+          if (msg.stepId) {
+            taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
+          }
+          break;
+        case "task_done":
+          taskStore.markAllCompleted();
           break;
         case "done":
           chatStore.updateMessage(assistantId, { streaming: false });
@@ -173,6 +206,19 @@ export function useAgent() {
   function confirmResponse(confirmId: string, approved: boolean) {
     if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
       currentWS.ws.send(JSON.stringify({ type: "confirm_result", confirmId, approved }));
+    }
+    const info = chatStore.pendingConfirmation;
+    if (info?.toolName) {
+      const matchingTool = chatStore.activeToolCalls.find(
+        (t) => t.name === info.toolName && t.status === "awaiting_approval"
+      );
+      if (matchingTool) {
+        if (approved) {
+          chatStore.updateActiveToolCall(matchingTool.id, { status: "running" });
+        } else {
+          chatStore.updateActiveToolCall(matchingTool.id, { status: "error" });
+        }
+      }
     }
     chatStore.setPendingConfirmation(null);
   }

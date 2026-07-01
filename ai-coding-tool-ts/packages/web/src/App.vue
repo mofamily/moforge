@@ -20,6 +20,9 @@
         />
       </div>
     </main>
+    <aside class="right-panel">
+      <TaskPanel />
+    </aside>
     <SettingsPanel
       v-if="settingsStore.isOpen"
       @close="settingsStore.closeSettings"
@@ -35,6 +38,7 @@ import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import SessionList from "./components/SessionList.vue";
+import TaskPanel from "./components/TaskPanel.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
 
@@ -95,5 +99,15 @@ const chatPanelRef = ref();
 .main-content > .chat-panel {
   flex: 1;
   min-width: 300px;
+}
+
+.right-panel {
+  width: 320px;
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--bg-secondary);
+  overflow: hidden;
 }
 </style>

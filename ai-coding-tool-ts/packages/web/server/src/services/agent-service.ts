@@ -9,6 +9,8 @@ let MemoryRetriever: any = null;
 let ThreadManager: any = null;
 let TopicDetector: any = null;
 let PostProcessor: any = null;
+let IntentAnalyzer: any = null;
+let TaskPlanner: any = null;
 let RagService: any = null;
 let OpenAIEmbeddingProvider: any = null;
 let configStore: any = null;
@@ -33,6 +35,8 @@ async function loadCore() {
   ThreadManager = (core as any).ThreadManager;
   TopicDetector = (core as any).TopicDetector;
   PostProcessor = (core as any).PostProcessor;
+  IntentAnalyzer = (core as any).IntentAnalyzer;
+  TaskPlanner = (core as any).TaskPlanner;
 }
 
 export interface StoredMessage {
@@ -263,10 +267,20 @@ export class AgentService extends EventEmitter {
         return new Promise((resolve) => {
           const confirmId = crypto.randomUUID();
           this.pendingConfirmations.set(confirmId, { resolve, sessionId });
+
+          // 从确认消息中提取工具名，格式: "即将执行 <toolName>，参数: ..."
+          const toolMatch = confirmMessage.match(/即将执行\s+(\S+)[，,]/);
+          const toolName = toolMatch ? toolMatch[1] : '';
+          // 根据工具名推断风险等级
+          const toolObj = registry.get(toolName);
+          const riskLevel = toolObj?.riskLevel || 'moderate';
+
           this.emit("agentEvent", sessionId, {
             type: "confirm_required",
             confirmId,
             message: confirmMessage,
+            toolName,
+            riskLevel,
           } as any);
         });
       };
@@ -289,6 +303,28 @@ export class AgentService extends EventEmitter {
     }
 
     this.activeAgents.set(sessionId, agent);
+
+    const cacheKey = `${config.providerId}-${config.model}`;
+    const provider = this.providerCache.get(cacheKey);
+
+    let taskSteps: { id: string; title: string; status: string }[] = [];
+    if (IntentAnalyzer && TaskPlanner && provider) {
+      try {
+        const analyzer = new IntentAnalyzer(provider);
+        const intent = await analyzer.analyze(message);
+        const planner = new TaskPlanner(provider);
+        const plan = await planner.plan(intent);
+        taskSteps = plan.steps.map((s: any) => ({
+          id: s.id,
+          title: s.description,
+          status: "pending",
+        }));
+        this.emit("agentEvent", sessionId, {
+          type: "task_plan",
+          steps: taskSteps,
+        } as WSMessage);
+      } catch { /* task planning is optional */ }
+    }
 
     this.addMessage(sessionId, {
       id: crypto.randomUUID(),
@@ -351,6 +387,33 @@ export class AgentService extends EventEmitter {
         }
 
         this.emit("agentEvent", sessionId, wsMsg);
+
+        if (event.type === "tool_start" && taskSteps.length > 0) {
+          const step = taskSteps.find((s) => s.status === "pending");
+          if (step) {
+            step.status = "running";
+            this.emit("agentEvent", sessionId, {
+              type: "task_step",
+              stepId: step.id,
+              status: "running",
+            } as WSMessage);
+          }
+        } else if (event.type === "tool_end" && taskSteps.length > 0) {
+          const step = taskSteps.find((s) => s.status === "running");
+          if (step) {
+            step.status = "completed";
+            this.emit("agentEvent", sessionId, {
+              type: "task_step",
+              stepId: step.id,
+              status: "completed",
+              detail: String((event as any).toolName || ""),
+            } as WSMessage);
+          }
+        }
+      }
+
+      if (taskSteps.length > 0) {
+        this.emit("agentEvent", sessionId, { type: "task_done" } as WSMessage);
       }
     } finally {
       this.activeAgents.delete(sessionId);
