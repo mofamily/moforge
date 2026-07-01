@@ -292,7 +292,7 @@ export { OpenAICompatibleProvider, LLM_PROVIDERS } from './llm/openai-compatible
 export type { LLMProviderName } from './llm/openai-compatible-provider';
 export { AnthropicProvider } from './llm/anthropic-provider';
 export { createProvider, createProviderFromEnv, listProviders } from './llm/providers';
-export { buildSystemPrompt, DEFAULT_CONFIG } from './config/default-config';
+export { buildSystemPrompt, isChineseNativeModel, DEFAULT_CONFIG } from './config/default-config';
 export { ConfigPersistence, configStore } from './config/config-persistence';
 export { ProjectContextManager, type AitoolrcConfig } from './context/project-context';
 export { ToolRegistry } from './tools/tool-registry';

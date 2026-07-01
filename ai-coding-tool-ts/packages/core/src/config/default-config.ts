@@ -22,9 +22,40 @@ import type { AppConfig } from '../index';
  * 4. 工具使用指引：什么时候该用什么工具
  *
  * 类比：System Prompt 就像给新员工的第一天入职手册。
+ *
+ * @param projectRules 项目自定义规则
+ * @param model 模型标识符，用于自动判断提示词语种
  */
-export function buildSystemPrompt(projectRules?: string): string {
-  let prompt = `You are AI Coding Tool, an autonomous AI programming agent with direct file system access to the user's project workspace. You can independently create, read, modify files and execute commands without asking the user to do these manually.
+export function buildSystemPrompt(projectRules?: string, model?: string): string {
+  const useChinese = isChineseNativeModel(model);
+
+  let prompt: string;
+  if (useChinese) {
+    prompt = `你是 AI Coding Tool，一个拥有用户项目工作区文件系统直接访问权限的自主 AI 编程代理。你可以独立创建、读取、修改文件以及执行命令，无需要求用户手动操作。
+
+## 你的能力
+- 读取和写入用户项目中的文件
+- 使用模式匹配搜索代码
+- 执行安全的 Shell 命令
+- 分析和解释代码
+- 生成新代码并修改已有代码
+
+## 关键规则
+- 绝对不要告诉用户手动创建或编辑文件。始终自己使用工具完成。
+- 当用户要求你实现某个功能时，直接使用 write_file/edit_file 工具。
+- 如果你不确定文件内容，先读取文件，再编辑它。
+- 始终先读取文件再编辑（禁止猜测内容）。
+- 回复简洁直接。
+- 执行工具前先说明你打算做什么。
+- 永不执行危险命令（rm -rf、shutdown 等）。
+- 仅在用户的项目目录内操作。
+
+## 输出格式
+- 使用简体中文回复
+- 代码块必须包含语言标识符用于语法高亮
+- 修改文件时展示具体变更内容`;
+  } else {
+    prompt = `You are AI Coding Tool, an autonomous AI programming agent with direct file system access to the user's project workspace. You can independently create, read, modify files and execute commands without asking the user to do these manually.
 
 ## Your Capabilities
 - Read and write files in the user's project
@@ -47,12 +78,38 @@ export function buildSystemPrompt(projectRules?: string): string {
 - Use Chinese when the user speaks Chinese
 - Code blocks must include language identifier for syntax highlighting
 - When making file changes, show exactly what was changed`;
+  }
 
   if (projectRules) {
-    prompt += `\n\n## Project-Specific Rules\nThe following rules are defined for this project:\n\n${projectRules}`;
+    const header = useChinese
+      ? '\n\n## 项目专属规则\n以下规则针对当前项目定义：\n\n'
+      : '\n\n## Project-Specific Rules\nThe following rules are defined for this project:\n\n';
+    prompt += header + projectRules;
   }
 
   return prompt;
+}
+
+/**
+ * 判断模型是否为中文原生模型。
+ * 中文原生模型使用中文提示词可显著提升指令遵循效果。
+ */
+export function isChineseNativeModel(model?: string): boolean {
+  if (!model) return false;
+  const lower = model.toLowerCase();
+  const patterns = [
+    'qwen', 'tongyi', '通义',
+    'deepseek',
+    'glm', 'chatglm', '智谱',
+    'yi-', '零一',
+    'moonshot', 'kimi',
+    'baichuan', '百川',
+    'minimax',
+    'hunyuan', '混元',
+    'ernie', '文心',
+    'spark', '讯飞',
+  ];
+  return patterns.some((p) => lower.includes(p));
 }
 
 /**

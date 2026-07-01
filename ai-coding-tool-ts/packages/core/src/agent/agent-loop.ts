@@ -257,7 +257,7 @@ export class AgentLoop {
 
       await this.projectContext.detectProject();
       const rules = this.projectRules || undefined;
-      this.messages.push({ role: 'system', content: buildSystemPrompt(rules) });
+      this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model) });
     }
 
     this.lastUserMessage = userMessage;
