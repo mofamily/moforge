@@ -15,6 +15,24 @@
         :tool-call="tc"
       />
     </div>
+    <div v-if="message.toolResults && message.toolResults.length > 0" class="tool-results">
+      <div
+        v-for="(tr, idx) in message.toolResults"
+        :key="idx"
+        class="tool-result-item"
+      >
+        <div class="tr-header">
+          <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
+            {{ tr.result.success ? "OK" : "X" }}
+          </span>
+          <span class="tr-name">{{ tr.name }}</span>
+        </div>
+        <div v-if="tr.result.output" class="tr-output">
+          <pre>{{ formatResultOutput(tr.result.output) }}</pre>
+        </div>
+        <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -56,6 +74,17 @@ function renderText(text: string): string {
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*]+)\*/g, "<em>$1</em>")
     .replace(/\n/g, "<br>");
+}
+
+function formatResultOutput(output: string): string {
+  try {
+    const parsed = JSON.parse(output);
+    if (typeof parsed.output === "string") return parsed.output;
+    if (typeof parsed === "string") return parsed;
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return output;
+  }
 }
 </script>
 
@@ -128,5 +157,78 @@ function renderText(text: string): string {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.tool-results {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.tool-result-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.tr-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-tertiary);
+}
+
+.tr-status {
+  font-size: 11px;
+  font-weight: 700;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.tr-status.success {
+  color: var(--success);
+}
+
+.tr-status.error {
+  color: var(--danger);
+}
+
+.tr-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.tr-output {
+  padding: 8px 12px;
+}
+
+.tr-output pre {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+}
+
+.tr-error {
+  padding: 8px 12px;
+  color: var(--danger);
+  font-size: 12px;
 }
 </style>

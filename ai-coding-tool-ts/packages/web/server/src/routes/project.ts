@@ -37,6 +37,14 @@ interface WorkspaceEntry {
 
 const workspaceMap = new Map<string, WorkspaceEntry>();
 
+export function setWorkspaceForSession(sessionId: string, rootPath: string, name: string, type: string = "default") {
+  workspaceMap.set(sessionId, { rootPath, name, type });
+}
+
+export function deleteWorkspaceForSession(sessionId: string) {
+  workspaceMap.delete(sessionId);
+}
+
 function getWorkspace(sessionId: string): WorkspaceEntry {
   return workspaceMap.get(sessionId) || { rootPath: "", name: "", type: "unknown" };
 }

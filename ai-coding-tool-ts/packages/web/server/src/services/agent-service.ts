@@ -413,7 +413,7 @@ export class AgentService extends EventEmitter {
 
         if (event.type === "tool_end") {
           const toolName = (event as any).toolName || "";
-          const fileTools = ["write_file", "write_files", "apply_patch", "edit_file", "create_file"];
+          const fileTools = ["write_file", "write_files", "apply_patch", "edit_file"];
           if (fileTools.includes(toolName)) {
             this.emit("agentEvent", sessionId, {
               type: "file_changed",

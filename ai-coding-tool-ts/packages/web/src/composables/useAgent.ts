@@ -39,8 +39,31 @@ export function useAgent() {
         provider?.model || "unknown",
       );
       sessionId = session.id;
-      projectStore.setSessionId(sessionId);
     }
+
+    // 确保 workspace 已初始化（无论是新会话还是已有会话）
+    if (!projectStore.rootPath) {
+      projectStore.setSessionId(sessionId);
+      try {
+        const metaRes = await fetch(`/api/sessions/${sessionId}`);
+        if (metaRes.ok) {
+          const meta = await metaRes.json();
+          if (meta.projectPath) {
+            const initRes = await fetch("/api/project/init", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ path: meta.projectPath, workspaceId: sessionId }),
+            });
+            if (initRes.ok) {
+              const data = await initRes.json();
+              projectStore.setProject(data.rootPath, data.name, data.type);
+              projectStore.setFiles(data.files || []);
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
     return sessionId;
   }
 
@@ -70,6 +93,9 @@ export function useAgent() {
 
     currentWS.onEvent((msg: WSMessage) => {
       switch (msg.type) {
+        case "connected":
+          // WebSocket ready - no action needed, wsReady promise resolves
+          break;
         case "text":
           chatStore.appendContent(assistantId, msg.content || "");
           break;
@@ -123,11 +149,20 @@ export function useAgent() {
           }
           break;
         case "error":
-          error.value = msg.message || "未知错误";
-          chatStore.addMessage({
-            role: "system",
-            content: `错误: ${msg.message}`,
-          });
+          {
+            const friendlyMsg = friendlyErrorMessage(msg.message || "未知错误");
+            error.value = friendlyMsg;
+            chatStore.addMessage({
+              role: "system",
+              content: friendlyMsg,
+            });
+            // 错误后重置状态，恢复输入框
+            chatStore.updateMessage(assistantId, { streaming: false });
+            chatStore.setStreaming(false);
+            isRunning.value = false;
+            currentWS?.close();
+            currentWS = null;
+          }
           break;
         case "task_plan":
           if (msg.steps) {
@@ -165,6 +200,9 @@ export function useAgent() {
     });
 
     try {
+      // 等待 WebSocket 连接就绪后再发送 HTTP 请求，确保 task_plan 等事件不丢失
+      await currentWS.wsReady;
+
       const res = await fetch("/api/chat/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -244,4 +282,30 @@ export function useAgent() {
     confirmResponse,
     clearError,
   };
+}
+
+function friendlyErrorMessage(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes("401") || lower.includes("unauthorized") || lower.includes("invalid api key") || lower.includes("incorrect api key")) {
+    return "API Key 无效，请在右上角设置中配置正确的模型 API Key";
+  }
+  if (lower.includes("403") || lower.includes("forbidden")) {
+    return "API 访问被拒绝，请检查 API Key 权限或模型可用性";
+  }
+  if (lower.includes("404") || lower.includes("not found") || lower.includes("model not found")) {
+    return "模型不存在，请在设置中更换模型名称或检查 baseURL 是否正确";
+  }
+  if (lower.includes("429") || lower.includes("rate") || lower.includes("too many requests")) {
+    return "请求过于频繁，请稍后重试或切换模型";
+  }
+  if (lower.includes("econnrefused") || lower.includes("connection refused") || lower.includes("cannot connect")) {
+    return "无法连接模型服务，请检查 baseURL 地址是否正确，或网络是否可达";
+  }
+  if (lower.includes("timeout") || lower.includes("etimedout")) {
+    return "模型响应超时，请检查网络连接或切换模型重试";
+  }
+  if (lower.includes("fetch failed") || lower.includes("network")) {
+    return "网络连接失败，请检查 baseURL 是否正确，或模型服务是否可用";
+  }
+  return `模型调用失败: ${raw}`;
 }

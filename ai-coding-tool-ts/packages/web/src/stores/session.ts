@@ -33,6 +33,24 @@ export const useSessionStore = defineStore("session", () => {
       const { useProjectStore } = await import("../stores/project");
       const projectStore = useProjectStore();
       projectStore.setSessionId(id);
+      // 先获取 session meta（触发后端 workspaceMap 注册）
+      const sessionMeta = await sessionApi.get(id);
+      // 如果 session 有 projectPath，自动初始化 workspace
+      if (sessionMeta.projectPath && !projectStore.rootPath) {
+        try {
+          const initRes = await fetch("/api/project/init", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: sessionMeta.projectPath, workspaceId: id }),
+          });
+          if (initRes.ok) {
+            const data = await initRes.json();
+            projectStore.setProject(data.rootPath, data.name, data.type);
+            projectStore.setFiles(data.files || []);
+            return;
+          }
+        } catch { /* fall through to loadProjectInfo */ }
+      }
       await projectStore.loadProjectInfo(id);
       if (projectStore.rootPath) {
         await projectStore.loadFileTree();

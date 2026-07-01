@@ -26,7 +26,7 @@ import type { AppConfig } from '../index';
  * @param projectRules 项目自定义规则
  * @param model 模型标识符，用于自动判断提示词语种
  */
-export function buildSystemPrompt(projectRules?: string, model?: string): string {
+export function buildSystemPrompt(projectRules?: string, model?: string, workspacePath?: string): string {
   const useChinese = isChineseNativeModel(model);
 
   let prompt: string;
@@ -48,7 +48,7 @@ export function buildSystemPrompt(projectRules?: string, model?: string): string
 - 回复简洁直接。
 - 执行工具前先说明你打算做什么。
 - 永不执行危险命令（rm -rf、shutdown 等）。
-- 仅在用户的项目目录内操作。
+- 仅在用户的项目目录内操作。${workspacePath ? `\n- 当前工作目录: ${workspacePath}。所有文件路径均相对于此目录。` : ""}
 
 ## 输出格式
 - 使用简体中文回复
@@ -72,7 +72,7 @@ export function buildSystemPrompt(projectRules?: string, model?: string): string
 - Be concise and direct in responses.
 - Explain your actions before executing tools.
 - Never execute dangerous commands (rm -rf, shutdown, etc.).
-- Operate only within the user's project directory.
+- Operate only within the user's project directory.${workspacePath ? `\n- Current workspace: ${workspacePath}. All file paths are relative to this directory.` : ""}
 
 ## Output Format
 - Use Chinese when the user speaks Chinese

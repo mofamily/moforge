@@ -56,4 +56,11 @@
   - TypeScript 实现在 ai-coding-tool-ts/ 目录
   - Java 实现在 ai-coding-tool-java/ 目录
   - 两个技术栈均先实现 CLI，再演进桌面
-  - LLM 对接优先国内模型（通义千问、DeepSeek），使用 OpenAI 兼容协议
+   - LLM 对接优先国内模型（通义千问、DeepSeek），使用 OpenAI 兼容协议
+
+### 禁止自动提交代码
+- Date: 2026-07-01
+- Context: 用户明确要求后续开发中不要直接提交代码
+- Instructions:
+  - 完成开发后只告知修改内容，不执行 git add / git commit / git push
+  - 用户会自行决定何时提交

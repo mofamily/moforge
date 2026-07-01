@@ -17,6 +17,7 @@ export const chatApi = {
 
 export function createChatWS(sessionId: string): {
   ws: WebSocket;
+  wsReady: Promise<void>;
   onEvent: (handler: (msg: WSMessage) => void) => void;
   offEvent: (handler: (msg: WSMessage) => void) => void;
   sendCancel: () => void;
@@ -26,11 +27,33 @@ export function createChatWS(sessionId: string): {
   const wsUrl = `${protocol}//${location.host}/ws/chat?sessionId=${sessionId}`;
   const ws = new WebSocket(wsUrl);
 
+  let resolveReady: () => void;
+  let rejectReady: (err: Error) => void;
+  const wsReady = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+
   const handlers = new Set<(msg: WSMessage) => void>();
+
+  ws.addEventListener("open", () => {
+    // 等待服务器发送 connected 确认后 resolve
+  });
 
   ws.addEventListener("message", (event) => {
     const msg: WSMessage = JSON.parse(event.data);
+    if (msg.type === "connected") {
+      resolveReady();
+    }
     handlers.forEach((h) => h(msg));
+  });
+
+  ws.addEventListener("error", () => {
+    rejectReady(new Error("WebSocket connection failed"));
+  });
+
+  ws.addEventListener("close", () => {
+    rejectReady(new Error("WebSocket closed before ready"));
   });
 
   function onEvent(handler: (msg: WSMessage) => void) {
@@ -51,5 +74,5 @@ export function createChatWS(sessionId: string): {
     ws.close();
   }
 
-  return { ws, onEvent, offEvent, sendCancel, close };
+  return { ws, wsReady, onEvent, offEvent, sendCancel, close };
 }

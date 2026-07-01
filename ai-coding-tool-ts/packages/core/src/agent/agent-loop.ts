@@ -175,7 +175,7 @@ export class AgentLoop {
           if (chunk.finishReason === 'tool_calls') { finishReason = 'tool_calls'; break; }
           if (chunk.finishReason === 'stop') { finishReason = 'stop'; break; }
         }
-        yield { content: fullContent, toolCalls: finalToolCalls, finishReason };
+        yield { content: '', toolCalls: finalToolCalls, finishReason };
         return;
       } catch (error: unknown) {
         lastError = error;
@@ -257,7 +257,7 @@ export class AgentLoop {
 
       await this.projectContext.detectProject();
       const rules = this.projectRules || undefined;
-      this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model) });
+      this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
     }
 
     this.lastUserMessage = userMessage;
@@ -269,6 +269,7 @@ export class AgentLoop {
 
     if (this.contextComposer) {
       try {
+        this.messages.push({ role: 'user', content: userMessage });
         const assembly = await this.contextComposer.compose(
           this.sessionId,
           userMessage,
@@ -281,7 +282,8 @@ export class AgentLoop {
           metadata: assembly.metadata,
         } as AgentEvent;
       } catch {
-        activeMessages = [...this.messages, { role: 'user' as const, content: userMessage }];
+        this.messages.push({ role: 'user' as const, content: userMessage });
+        activeMessages = [...this.messages];
       }
     } else if (this.ragService && this.messages.length === 1) {
       try {
@@ -327,7 +329,7 @@ export class AgentLoop {
       try {
         for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined)) {
           if (chunk.content) {
-            fullContent = chunk.content.length > fullContent.length ? chunk.content : fullContent;
+            fullContent += chunk.content;
             yield { type: 'text', content: this.filterCredentials(chunk.content) };
           }
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {

@@ -24,7 +24,7 @@ export class ContextComposer {
     this.threadManager = threadManager;
     this.provider = provider;
     this.config = {
-      shortTermTurns: config?.shortTermTurns ?? 3,
+      shortTermTurns: config?.shortTermTurns ?? 10,
       maxContextTokens: config?.maxContextTokens ?? 8192,
       summaryMaxChars: config?.summaryMaxChars ?? 500,
     };
@@ -43,6 +43,7 @@ export class ContextComposer {
       tokenBreakdown: Record<string, number>;
     };
   }> {
+    const systemMsg = recentMessages.find((m) => m.role === 'system');
     const currentThread = this.threadManager.getThreadForTurn(sessionId, turnId);
     const recentTurnIds = recentMessages
       .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -56,6 +57,7 @@ export class ContextComposer {
     const currentSection: Message = { role: 'user', content: currentMessage };
 
     const assembled: Message[] = [
+      ...(systemMsg ? [systemMsg] : []),
       ...(topicSection ? [topicSection] : []),
       ...memorySection,
       ...recentSection,
