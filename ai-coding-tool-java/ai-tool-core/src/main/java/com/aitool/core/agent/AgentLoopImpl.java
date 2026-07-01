@@ -5,8 +5,10 @@ import com.aitool.core.model.*;
 import com.aitool.core.tools.*;
 import com.aitool.core.context.ProjectContextManager;
 import com.aitool.core.context.ProjectContextManager.AitoolrcConfig;
+import com.aitool.core.context.ContextComposer;
 import com.aitool.core.mcp.McpManager;
 import com.aitool.core.security.SecurityManager;
+import com.aitool.core.rag.RagService;
 
 import java.nio.file.Path;
 import java.util.*;
@@ -49,6 +51,8 @@ public class AgentLoopImpl {
     private AitoolrcConfig aitoolrc = null;
     private final ProjectContextManager projectContext;
     private McpManager mcpManager = null;
+    private RagService ragService = null;
+    private final ContextComposer contextComposer = new ContextComposer();
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
     private static final long DEFAULT_TOOL_TIMEOUT_MS = 120_000;
@@ -81,6 +85,13 @@ public class AgentLoopImpl {
      */
     public void setConfirmationCallback(ConfirmationCallback callback) {
         toolRegistry.setConfirmationCallback(callback);
+    }
+
+    /**
+     * 设置 RAG 服务 (可选，用于对话记忆检索)
+     */
+    public void setRagService(RagService ragService) {
+        this.ragService = ragService;
     }
 
     /**
@@ -177,7 +188,8 @@ public class AgentLoopImpl {
             messages.add(new Message("system", getSystemPrompt(projectRules), null, null));
         }
 
-        messages.add(new Message("user", userMessage, null, null));
+        String augmentedMessage = augmentWithRag(userMessage);
+        messages.add(new Message("user", augmentedMessage, null, null));
 
         // 准备工具列表
         List<ToolDefinition> tools = toolRegistry.getDefinitions();
@@ -218,7 +230,7 @@ public class AgentLoopImpl {
                     public void onNext(ChatChunk chunk) {
                         if (chunk.content() != null && !chunk.content().isEmpty()) {
                             fullContent.append(chunk.content());
-                            handler.onEvent(new TextEvent(chunk.content()));
+                            handler.onEvent(new TextEvent(filterCredentials(chunk.content())));
                         }
                         if (chunk.toolCalls() != null && !chunk.toolCalls().isEmpty()) {
                             finalToolCalls.clear();
@@ -249,6 +261,7 @@ public class AgentLoopImpl {
                 // ---- 纯文本回复 ----
                 if (finalToolCalls.isEmpty() && !fullContent.isEmpty()) {
                     messages.add(new Message("assistant", fullContent.toString(), null, null));
+                    indexTurn(userMessage, fullContent.toString());
                     handler.onEvent(new DoneEvent());
                     this.status = "done";
                     return;
@@ -304,6 +317,7 @@ public class AgentLoopImpl {
                 }
 
                 // 空回复
+                indexTurn(userMessage, "");
                 handler.onEvent(new DoneEvent());
                 this.status = "done";
                 return;
@@ -316,9 +330,38 @@ public class AgentLoopImpl {
         }
 
         // 达到最大轮次
-        handler.onEvent(new TextEvent("\n(已达到最大对话轮次)"));
+        indexTurn(userMessage, "");
+        handler.onEvent(new TextEvent(filterCredentials("\n(已达到最大对话轮次)")));
         handler.onEvent(new DoneEvent());
         this.status = "done";
+    }
+
+    /** 从 RAG 检索相关历史并增强用户消息 */
+    private String augmentWithRag(String message) {
+        if (ragService == null || ragService.indexSize() == 0) return message;
+        try {
+            List<String> relevant = ragService.search(message, 3);
+            if (relevant.isEmpty()) return message;
+            StringBuilder sb = new StringBuilder();
+            sb.append("以下是与当前问题相关的历史对话片段：\n---\n");
+            for (int i = 0; i < relevant.size(); i++) {
+                sb.append(relevant.get(i)).append("\n---\n");
+            }
+            sb.append("\n当前问题：").append(message);
+            return sb.toString();
+        } catch (Exception e) {
+            return message;
+        }
+    }
+
+    /** 将本轮对话索引到 RAG 服务 */
+    private void indexTurn(String userMsg, String assistantMsg) {
+        if (ragService == null) return;
+        try {
+            ragService.indexTurn(ragService.turnCount(), userMsg, assistantMsg);
+        } catch (Exception ignored) {
+            // RAG indexing failure is non-fatal
+        }
     }
 
     /**
@@ -330,6 +373,20 @@ public class AgentLoopImpl {
                 .findFirst().orElse(null);
         messages.clear();
         if (systemMsg != null) messages.add(systemMsg);
+    }
+
+    /** Filter API keys/tokens from LLM output text */
+    static String filterCredentials(String text) {
+        if (text == null) return null;
+        return text
+            .replaceAll("sk-[a-zA-Z0-9]{20,}", "[API_KEY_REDACTED]")
+            .replaceAll("sk-ant-[a-zA-Z0-9]{20,}", "[API_KEY_REDACTED]")
+            .replaceAll("(?i)Bearer\\s+[a-zA-Z0-9\\-_.]{20,}", "Bearer [TOKEN_REDACTED]")
+            .replaceAll("ghp_[a-zA-Z0-9]{20,}", "[GITHUB_TOKEN_REDACTED]")
+            .replaceAll("glpat-[a-zA-Z0-9\\-_]{20,}", "[GITLAB_TOKEN_REDACTED]")
+            .replaceAll("eyJ[a-zA-Z0-9\\-_]{30,}\\." +
+                "eyJ[a-zA-Z0-9\\-_]{20,}\\." +
+                "[a-zA-Z0-9\\-_]{10,}", "[JWT_REDACTED]");
     }
 
     /** 获取当前会话的全部消息 (不含 system prompt) */
