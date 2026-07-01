@@ -1,6 +1,12 @@
 import { Router } from "express";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { join } from "path";
+import { homedir } from "os";
 
 export const configRouter = Router();
+
+const CONFIG_DIR = join(homedir(), ".ai-coding-tool");
+const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 
 const defaultConfig = {
   providers: [
@@ -36,11 +42,29 @@ const defaultConfig = {
   theme: "dark" as const,
 };
 
+function loadConfig(): typeof defaultConfig {
+  try {
+    if (existsSync(CONFIG_PATH)) {
+      const raw = readFileSync(CONFIG_PATH, "utf-8");
+      return { ...defaultConfig, ...JSON.parse(raw) };
+    }
+  } catch { /* use default */ }
+  return { ...defaultConfig };
+}
+
+function saveConfig(config: typeof defaultConfig) {
+  if (!existsSync(CONFIG_DIR)) {
+    mkdirSync(CONFIG_DIR, { recursive: true });
+  }
+  writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf-8");
+}
+
 configRouter.get("/", (_req, res) => {
-  res.json(defaultConfig);
+  res.json(loadConfig());
 });
 
 configRouter.put("/", (req, res) => {
-  Object.assign(defaultConfig, req.body);
-  res.json(defaultConfig);
+  const merged = { ...loadConfig(), ...req.body };
+  saveConfig(merged);
+  res.json(merged);
 });

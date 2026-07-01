@@ -34,6 +34,7 @@ chatRouter.post("/send", async (req, res) => {
     baseURL: config.baseURL || "https://api.deepseek.com/v1",
     maxTurns: config.maxTurns || 30,
     toolTimeout: config.toolTimeout || 120,
+    projectPath: config.projectPath || "",
   }).catch((err) => {
     agentService.emit("agentEvent", sessionId, {
       type: "error",

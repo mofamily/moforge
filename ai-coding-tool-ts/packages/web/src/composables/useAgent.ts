@@ -8,6 +8,7 @@ import { ref, readonly } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useSessionStore } from "../stores/session";
+import { useProjectStore } from "../stores/project";
 import { createChatWS } from "../api/chat";
 import type { WSMessage } from "../types";
 
@@ -18,6 +19,7 @@ export function useAgent() {
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
   const sessionStore = useSessionStore();
+  const projectStore = useProjectStore();
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
 
@@ -25,21 +27,15 @@ export function useAgent() {
     isReady.value = true;
   }
 
-  function ensureSessionId(): string {
+  async function ensureSessionId(): Promise<string> {
     let sessionId = sessionStore.activeSessionId;
     if (!sessionId) {
       const provider = settingsStore.activeProvider;
-      const session = {
-        id: crypto.randomUUID(),
-        name: `会话 ${(sessionStore.sessions.length || 0) + 1}`,
-        model: provider?.model || "unknown",
-        projectPath: "",
-        messageCount: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      sessionStore.sessions.unshift(session);
-      sessionStore.activeSessionId = session.id;
+      const session = await sessionStore.createSession(
+        `会话 ${(sessionStore.sessions.length || 0) + 1}`,
+        projectStore.rootPath || "",
+        provider?.model || "unknown",
+      );
       sessionId = session.id;
     }
     return sessionId;
@@ -54,7 +50,7 @@ export function useAgent() {
       return;
     }
 
-    const sessionId = ensureSessionId();
+    const sessionId = await ensureSessionId();
 
     chatStore.addMessage({ role: "user", content });
     chatStore.setStreaming(true);
@@ -142,6 +138,7 @@ export function useAgent() {
             baseURL: provider.baseURL,
             maxTurns: settingsStore.settings.maxTurns,
             toolTimeout: settingsStore.settings.toolTimeout,
+            projectPath: projectStore.rootPath || "",
           },
         }),
       });

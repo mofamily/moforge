@@ -90,7 +90,7 @@
 import { ref, computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
 
-defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: [] }>();
 
 const settingsStore = useSettingsStore();
 
@@ -144,7 +144,10 @@ async function handleSave() {
     localStorage.setItem("aitool-config", JSON.stringify(settingsStore.settings));
     await settingsStore.saveToServer();
     saveStatus.value = "success";
-    setTimeout(() => { saveStatus.value = ""; }, 2000);
+    setTimeout(() => {
+      emit('close');
+      saveStatus.value = "";
+    }, 800);
   } catch {
     saveStatus.value = "error";
     setTimeout(() => { saveStatus.value = ""; }, 3000);

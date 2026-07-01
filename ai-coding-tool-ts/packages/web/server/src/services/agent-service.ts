@@ -11,6 +11,8 @@ let TopicDetector: any = null;
 let PostProcessor: any = null;
 let RagService: any = null;
 let OpenAIEmbeddingProvider: any = null;
+let getSessionManagerFn: any = null;
+let bashTool: any = null;
 
 async function loadCore() {
   if (AgentLoop) return;
@@ -20,6 +22,8 @@ async function loadCore() {
   ToolRegistry = core.ToolRegistry;
   RagService = core.RagService;
   OpenAIEmbeddingProvider = core.OpenAIEmbeddingProvider;
+  getSessionManagerFn = core.getSessionManager;
+  bashTool = core.bashTool;
   ContextComposer = (core as any).ContextComposer;
   MemoryRetriever = (core as any).MemoryRetriever;
   ThreadManager = (core as any).ThreadManager;
@@ -48,7 +52,6 @@ function makeConfigKey(config: {
 export class AgentService extends EventEmitter {
   private activeAgents = new Map<string, any>();
   private providerCache = new Map<string, any>();
-  private messageStore = new Map<string, StoredMessage[]>();
   private sessionAgents = new Map<string, any>();
   private sessionConfigKeys = new Map<string, string>();
   private threadManagers = new Map<string, any>();
@@ -57,18 +60,39 @@ export class AgentService extends EventEmitter {
   private embeddingProvider: any = null;
   private initialized_ = false;
   private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string }>();
+  private sessionManager: any = null;
+
+  private getSessionMgr(): any {
+    if (!this.sessionManager && getSessionManagerFn) {
+      this.sessionManager = getSessionManagerFn();
+    }
+    return this.sessionManager;
+  }
 
   getMessages(sessionId: string): StoredMessage[] {
-    return this.messageStore.get(sessionId) || [];
+    const mgr = this.getSessionMgr();
+    if (mgr) {
+      return mgr.loadSession(sessionId);
+    }
+    return [];
   }
 
   private addMessage(sessionId: string, msg: StoredMessage) {
-    const msgs = this.messageStore.get(sessionId) || [];
-    msgs.push(msg);
-    this.messageStore.set(sessionId, msgs);
+    const mgr = this.getSessionMgr();
+    if (mgr) {
+      const existing = mgr.getSessionMeta(sessionId);
+      const messages = [...mgr.loadSession(sessionId), msg];
+      mgr.saveSession(
+        sessionId,
+        existing?.name || msg.id,
+        messages,
+        existing?.projectPath || "",
+        existing?.model || "",
+      );
+    }
   }
 
-  async initialize() {
+  async initialize(workspacePath?: string) {
     if (this.initialized_) return;
     await loadCore();
     if (RagService && OpenAIEmbeddingProvider) {
@@ -79,7 +103,7 @@ export class AgentService extends EventEmitter {
           "text-embedding-3-small"
         );
         this.ragService = new RagService({
-          workspacePath: "/workspace",
+          workspacePath: workspacePath || "/workspace",
           embeddingProvider: this.embeddingProvider,
         });
         await this.ragService.initialize();
@@ -91,7 +115,6 @@ export class AgentService extends EventEmitter {
   clearSession(sessionId: string) {
     this.sessionAgents.delete(sessionId);
     this.sessionConfigKeys.delete(sessionId);
-    this.messageStore.delete(sessionId);
     this.threadManagers.delete(sessionId);
     this.contextComposers.delete(sessionId);
     for (const [confirmId, entry] of this.pendingConfirmations) {
@@ -99,6 +122,10 @@ export class AgentService extends EventEmitter {
         entry.resolve(false);
         this.pendingConfirmations.delete(confirmId);
       }
+    }
+    const mgr = this.getSessionMgr();
+    if (mgr) {
+      mgr.deleteSession(sessionId);
     }
   }
 
@@ -155,9 +182,12 @@ export class AgentService extends EventEmitter {
       baseURL: string;
       maxTurns: number;
       toolTimeout: number;
+      projectPath?: string;
     }
   ): Promise<void> {
     await loadCore();
+
+    const projectPath = config.projectPath || "/workspace";
 
     const configKey = makeConfigKey(config);
     const cachedKey = this.sessionConfigKeys.get(sessionId);
@@ -202,6 +232,9 @@ export class AgentService extends EventEmitter {
       registry.registerAll(createEnvCheckTool());
       registry.register(previewTool);
       registry.registerAll(createCodeGenTools());
+      if (bashTool) {
+        registry.register(bashTool);
+      }
       const composer = await this.getOrCreateContextComposer(sessionId, provider);
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
 
@@ -223,6 +256,7 @@ export class AgentService extends EventEmitter {
         model: config.model,
         maxTurns: config.maxTurns || 30,
         toolTimeout: config.toolTimeout || 120,
+        workspacePath: projectPath,
         requestApproval: approvalFn,
         contextComposer: composer,
         postProcessor,

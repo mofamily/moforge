@@ -1,45 +1,51 @@
 import { Router } from "express";
 import { agentService } from "../services/agent-service.js";
+import { getSessionManager } from "@ai-tool/core";
 
 export const sessionRouter = Router();
 
-const sessions = new Map<string, any>();
+const sessionManager = getSessionManager();
 
 sessionRouter.get("/", (_req, res) => {
-  res.json(Array.from(sessions.values()));
+  res.json(sessionManager.listSessions());
 });
 
 sessionRouter.post("/", (req, res) => {
   const { name, projectPath, model } = req.body;
-  const id = crypto.randomUUID();
-  const session = {
+  const id = sessionManager.generateId();
+  sessionManager.saveSession(
     id,
-    name: name || `会话 ${sessions.size + 1}`,
-    model: model || "unknown",
-    projectPath: projectPath || "",
-    messageCount: 0,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-  sessions.set(id, session);
-  res.json(session);
+    name || `会话 ${sessionManager.listSessions().length + 1}`,
+    [],
+    projectPath || "",
+    model || "unknown",
+  );
+  const meta = sessionManager.getSessionMeta(id);
+  res.json(meta);
 });
 
 sessionRouter.get("/:id", (req, res) => {
-  const session = sessions.get(req.params.id);
-  if (!session) return res.status(404).json({ error: "Session not found" });
-  res.json(session);
+  const meta = sessionManager.getSessionMeta(req.params.id);
+  if (!meta) return res.status(404).json({ error: "Session not found" });
+  res.json(meta);
 });
 
 sessionRouter.put("/:id", (req, res) => {
-  const session = sessions.get(req.params.id);
-  if (!session) return res.status(404).json({ error: "Session not found" });
-  Object.assign(session, req.body, { updatedAt: new Date().toISOString() });
-  res.json(session);
+  const meta = sessionManager.getSessionMeta(req.params.id);
+  if (!meta) return res.status(404).json({ error: "Session not found" });
+  const messages = sessionManager.loadSession(req.params.id);
+  sessionManager.saveSession(
+    req.params.id,
+    req.body.name ?? meta.name,
+    messages,
+    req.body.projectPath ?? meta.projectPath,
+    req.body.model ?? meta.model,
+  );
+  res.json(sessionManager.getSessionMeta(req.params.id));
 });
 
 sessionRouter.delete("/:id", (req, res) => {
-  sessions.delete(req.params.id);
+  sessionManager.deleteSession(req.params.id);
   agentService.clearSession(req.params.id);
   res.json({ status: "deleted" });
 });

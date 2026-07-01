@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { mkdirSync, readdirSync, statSync } from "fs";
+import { mkdirSync, readdirSync, statSync, existsSync, readFileSync } from "fs";
 import { join, basename } from "path";
 
 export const projectRouter = Router();
@@ -47,7 +47,9 @@ projectRouter.post("/init", (req, res) => {
   const { path } = req.body || {};
   if (!path) return res.status(400).json({ error: "path is required" });
   try {
-    mkdirSync(path, { recursive: true });
+    if (!existsSync(path)) {
+      mkdirSync(path, { recursive: true });
+    }
     currentProject = {
       rootPath: path,
       name: basename(path),
@@ -60,10 +62,11 @@ projectRouter.post("/init", (req, res) => {
   }
 });
 
-projectRouter.get("/files", (_req, res) => {
-  if (!currentProject.rootPath) return res.json([]);
+projectRouter.get("/files", (req, res) => {
+  const queryPath = (req.query.path as string) || currentProject.rootPath;
+  if (!queryPath || !existsSync(queryPath)) return res.json([]);
   try {
-    const files = buildFileTree(currentProject.rootPath, currentProject.rootPath);
+    const files = buildFileTree(queryPath, queryPath);
     res.json(files);
   } catch {
     res.json([]);
@@ -71,7 +74,14 @@ projectRouter.get("/files", (_req, res) => {
 });
 
 projectRouter.get("/file", (req, res) => {
-  const { path } = req.query;
-  if (!path) return res.status(400).json({ error: "path is required" });
-  res.json({ path, content: "" });
+  const { path: filePath, projectPath } = req.query;
+  if (!filePath) return res.status(400).json({ error: "path is required" });
+  const basePath = (projectPath as string) || currentProject.rootPath || "/";
+  const fullPath = join(basePath, filePath as string);
+  try {
+    const content = readFileSync(fullPath, "utf-8");
+    res.json({ path: filePath, content });
+  } catch {
+    res.json({ path: filePath, content: "" });
+  }
 });
