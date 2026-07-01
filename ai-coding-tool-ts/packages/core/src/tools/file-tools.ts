@@ -48,7 +48,33 @@ function resolveSafePath(
     throw new Error(`路径越界: "${filePath}" 不在工作目录 "${workspacePath}" 内`);
   }
 
+  checkProtectedPath(absolute);
   return absolute;
+}
+
+const PROTECTED_PATTERNS = [
+  /\/\.git\/config$/,
+  /\/\.git-credentials$/,
+  /\/\.netrc$/,
+  /\/\.npmrc$/,
+  /\/\.env$/,
+  /\/\.env\./,
+  /\/\.ssh\//,
+  /\/\.gnupg\//,
+  /\/\.aws\/credentials$/,
+  /\/\.aws\/config$/,
+  /\/\.kube\/config$/,
+  /\/\.docker\/config\.json$/,
+  /\/credentials\.json$/,
+  /\/secrets\//,
+];
+
+function checkProtectedPath(absolutePath: string): void {
+  for (const pattern of PROTECTED_PATTERNS) {
+    if (pattern.test(absolutePath)) {
+      throw new Error(`受保护路径: "${absolutePath}" — 含敏感凭据，禁止访问`);
+    }
+  }
 }
 
 // ---- 读取文件工具 ----

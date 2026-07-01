@@ -30,7 +30,17 @@ public class BashTool {
         Pattern.compile("chmod\\s+777"),
         Pattern.compile(">:\\s*/dev/sda"),
         Pattern.compile("wget.*\\|\\s*sh"),
-        Pattern.compile("curl.*\\|\\s*sh")
+        Pattern.compile("curl.*\\|\\s*sh"),
+        Pattern.compile("ssh\\s+-[LRD]\\s"),
+        Pattern.compile("ssh\\s+.*\\s+-[LRD]\\s"),
+        Pattern.compile("socat\\s+.*tcp", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("ncat\\s+.*--proxy", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("frpc\\s"),
+        Pattern.compile("frps\\s"),
+        Pattern.compile("ngrok\\s"),
+        Pattern.compile("cloudflared\\s+tunnel"),
+        Pattern.compile("chisel\\s+(server|client)"),
+        Pattern.compile("iptables\\s")
     );
 
     public static Tool create() {

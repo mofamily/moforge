@@ -25,17 +25,27 @@ import type { Tool, ToolContext, ToolResult } from '../index';
  * 注意：黑名单只是基础防护，更严格的安全控制需要沙箱机制（Phase 3+）。
  */
 const BLOCKED_PATTERNS = [
-  /rm\s+-rf\s+\//,      // 删除根目录
-  /rm\s+-rf\s+\~/ ,     // 删除用户目录
-  /shutdown/,            // 关机
-  /reboot/,              // 重启
-  /mkfs/,                // 格式化磁盘
-  /dd\s+if=/,            // 磁盘直接写入
-  /chmod\s+777/,         // 危险的权限设置
-  />\s*\/dev\/sda/,      // 写入磁盘设备
-  /:\(\)\s*\{/,          // fork bomb
-  /wget.*\|\s*sh/,       // 下载并执行脚本
-  /curl.*\|\s*sh/,       // 下载并执行脚本
+  /rm\s+-rf\s+\//,
+  /rm\s+-rf\s+\~/ ,
+  /shutdown/,
+  /reboot/,
+  /mkfs/,
+  /dd\s+if=/,
+  /chmod\s+777/,
+  />\s*\/dev\/sda/,
+  /:\(\)\s*\{/,
+  /wget.*\|\s*sh/,
+  /curl.*\|\s*sh/,
+  /ssh\s+-[LRD]\s/,
+  /ssh\s+.*\s+-[LRD]\s/,
+  /socat\s+.*tcp/i,
+  /ncat\s+.*--proxy/i,
+  /frpc\s/,
+  /frps\s/,
+  /ngrok\s/,
+  /cloudflared\s+tunnel/,
+  /chisel\s+(server|client)/,
+  /iptables\s/,
 ];
 
 /**

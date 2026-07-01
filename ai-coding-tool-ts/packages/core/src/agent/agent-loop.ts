@@ -81,6 +81,17 @@ export class AgentLoop {
   private postProcessor: PostProcessor | null = null;
   private turnCounter: number = 0;
 
+  /** Filter API keys/tokens from LLM output text */
+  private filterCredentials(text: string): string {
+    return text
+      .replace(/sk-[a-zA-Z0-9]{20,}/g, '[API_KEY_REDACTED]')
+      .replace(/sk-ant-[a-zA-Z0-9]{20,}/g, '[API_KEY_REDACTED]')
+      .replace(/Bearer\s+[a-zA-Z0-9\-_\.]{20,}/gi, 'Bearer [TOKEN_REDACTED]')
+      .replace(/ghp_[a-zA-Z0-9]{20,}/g, '[GITHUB_TOKEN_REDACTED]')
+      .replace(/glpat-[a-zA-Z0-9\-_]{20,}/g, '[GITLAB_TOKEN_REDACTED]')
+      .replace(/eyJ[a-zA-Z0-9\-_]{30,}\.eyJ[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{10,}/g, '[JWT_REDACTED]');
+  }
+
   constructor(config: AgentLoopConfig) {
     this.provider = config.provider;
     this.toolRegistry = config.toolRegistry;
@@ -317,7 +328,7 @@ export class AgentLoop {
         for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined)) {
           if (chunk.content) {
             fullContent = chunk.content.length > fullContent.length ? chunk.content : fullContent;
-            yield { type: 'text', content: chunk.content };
+            yield { type: 'text', content: this.filterCredentials(chunk.content) };
           }
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
@@ -481,7 +492,7 @@ export class AgentLoop {
     }
 
     // 达到最大轮次
-    yield { type: 'text', content: '\n(已达到最大对话轮次，请重新描述您的问题)' };
+    yield { type: 'text', content: this.filterCredentials('\n(已达到最大对话轮次，请重新描述您的问题)') };
     yield { type: 'done' };
     this.state = { ...this.state, status: 'done' };
   }

@@ -283,6 +283,24 @@ public class FileTools {
     // ================================================================
     // 路径安全校验
     // ================================================================
+
+    private static final java.util.List<java.util.regex.Pattern> PROTECTED_PATTERNS = List.of(
+        java.util.regex.Pattern.compile("/\\.git/config$"),
+        java.util.regex.Pattern.compile("/\\.git-credentials$"),
+        java.util.regex.Pattern.compile("/\\.netrc$"),
+        java.util.regex.Pattern.compile("/\\.npmrc$"),
+        java.util.regex.Pattern.compile("/\\.env$"),
+        java.util.regex.Pattern.compile("/\\.env\\."),
+        java.util.regex.Pattern.compile("/\\.ssh/"),
+        java.util.regex.Pattern.compile("/\\.gnupg/"),
+        java.util.regex.Pattern.compile("/\\.aws/credentials$"),
+        java.util.regex.Pattern.compile("/\\.aws/config$"),
+        java.util.regex.Pattern.compile("/\\.kube/config$"),
+        java.util.regex.Pattern.compile("/\\.docker/config\\.json$"),
+        java.util.regex.Pattern.compile("/credentials\\.json$"),
+        java.util.regex.Pattern.compile("/secrets/")
+    );
+
     static Path resolveSafePath(String filePath, String workspacePath) {
         Path absolute = Path.of(filePath).isAbsolute()
                 ? Path.of(filePath).normalize()
@@ -294,6 +312,14 @@ public class FileTools {
         if (!resolved.startsWith(workspace)) {
             throw new SecurityException("路径越界: \"" + filePath + "\" 不在工作目录内");
         }
+
+        String pathStr = resolved.toString();
+        for (var pattern : PROTECTED_PATTERNS) {
+            if (pattern.matcher(pathStr).find()) {
+                throw new SecurityException("受保护路径: \"" + pathStr + "\" — 含敏感凭据，禁止访问");
+            }
+        }
+
         return resolved;
     }
 }
