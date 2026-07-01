@@ -345,6 +345,16 @@ export class AgentLoop {
 
       // ---- 情况 1: 纯文本回复（无工具调用）----
       if (finalToolCalls.length === 0 && fullContent) {
+        // 检测 Agent 是否在让用户手动操作文件
+        const shouldRetryWithTools = detectManualInstruction(fullContent, this.lastUserMessage);
+        if (shouldRetryWithTools) {
+          this.messages.push({ role: 'assistant', content: fullContent });
+          const followUp = '请直接使用 write_file/edit_file 工具来执行上述操作，不要告诉我手动去做。请立即使用工具完成。';
+          this.messages.push({ role: 'user', content: followUp });
+          activeMessages = this.messages;
+          continue;
+        }
+
         this.messages.push({ role: 'assistant', content: fullContent });
         if (this.contextComposer) {
           activeMessages.push({ role: 'assistant', content: fullContent });
@@ -537,4 +547,34 @@ export class AgentLoop {
   getMcpManager(): McpManager | null {
     return this.mcpManager;
   }
+}
+
+/**
+ * 检测 LLM 回复是否在让用户手动操作文件。
+ * 如果是，返回 true 触发 Agent 自动使用工具重试。
+ */
+function detectManualInstruction(content: string, userMessage: string | null): boolean {
+  const manualPatterns = [
+    /please\s+(create|write|edit|make|add|modify|update|delete|remove|change)\s+(a\s+|the\s+)?file/i,
+    /you\s+(need\s+to|should|must|can|have\s+to)\s+(create|write|edit|make|add)/i,
+    /create\s+(a\s+|the\s+)?file\s+(named|called)/i,
+    /请\s*(你|您)?\s*(创建|编写|添加|修改|新建|删除|写入)\s*(一个|这个)?\s*文件/,
+    /可以\s*(创建|编写|添加)\s*(一个|这个)?\s*文件/,
+    /需要\s*(创建|编写|添加)\s*(一个|这个)?\s*文件/,
+    /下面是\s*(代码|文件)\s*[，,]\s*(请\s*)?(你|您)?/,
+    /如下\s*(代码|文件|内容)[：:]/,
+    /copy\s+(and\s+)?paste\s+the\s+(following|code|content)/i,
+    /add\s+the\s+following\s+(code|content)\s+to/i,
+  ];
+
+  const matched = manualPatterns.some((p) => p.test(content));
+  if (!matched) return false;
+
+  const hasToolCall = /\b(write_file|edit_file|read_file)\b/i.test(content);
+  if (hasToolCall) return false;
+
+  const looksLikeRefusal = /(cannot|can't|unable\s+to|拒绝|无法|不能|我没有权限)/i.test(content);
+  if (looksLikeRefusal) return false;
+
+  return true;
 }
