@@ -21,6 +21,35 @@ export function useAgent() {
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
   let activeToolCallId: string | null = null;
+  const pendingApproval = ref<string | null>(null);
+
+  /** Tool approval dialog — resolves when user clicks approve/deny */
+  async function requestToolApproval(message: string): Promise<boolean> {
+    pendingApproval.value = message;
+    return new Promise((resolve) => {
+      const approve = () => {
+        pendingApproval.value = null;
+        if (currentWS) currentWS.send(JSON.stringify({ type: "tool_approval_response", approved: true }));
+        resolve(true);
+        cleanup();
+      };
+      const deny = () => {
+        pendingApproval.value = null;
+        if (currentWS) currentWS.send(JSON.stringify({ type: "tool_approval_response", approved: false }));
+        resolve(false);
+        cleanup();
+      };
+      const cleanup = () => {
+        window.removeEventListener("keydown", escHandler);
+      };
+      const escHandler = (e: KeyboardEvent) => {
+        if (e.key === "Escape") deny();
+      };
+      window.addEventListener("keydown", escHandler);
+      // @ts-expect-error custom events for UI dialog
+      window.__toolApprovalCallbacks = { approve, deny };
+    });
+  }
 
   async function sendMessage(content: string) {
     if (isRunning.value) return;
@@ -50,6 +79,9 @@ export function useAgent() {
       switch (msg.type) {
         case "text":
           chatStore.appendToLastAssistant(msg.content || "");
+          break;
+        case "tool_approval_request":
+          requestToolApproval(msg.message || "Allow this tool to run?");
           break;
         case "tool_start":
           activeToolCallId = chatStore.addToolCall(msg.toolName || "");
@@ -131,6 +163,7 @@ export function useAgent() {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
     error: readonly(error),
+    pendingApproval: readonly(pendingApproval),
     sendMessage,
     cancelRequest,
     clearError,

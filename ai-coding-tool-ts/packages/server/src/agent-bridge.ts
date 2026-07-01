@@ -31,10 +31,22 @@ export class AgentBridge {
   private toolRegistry: ToolRegistry;
   private cancelled = false;
   private workspacePath: string;
+  private pendingApproval: {
+    resolve: (approved: boolean) => void;
+    toolName: string;
+  } | null = null;
 
   constructor(workspacePath?: string) {
     this.workspacePath = workspacePath || process.cwd();
     this.toolRegistry = new ToolRegistry();
+  }
+
+  /** Called by WS handler when client responds to a tool approval request */
+  resolveApproval(approved: boolean): boolean {
+    if (!this.pendingApproval) return false;
+    this.pendingApproval.resolve(approved);
+    this.pendingApproval = null;
+    return true;
   }
 
   async run(
@@ -51,6 +63,8 @@ export class AgentBridge {
       config.baseURL
     );
 
+    const wsOnEvent = onEvent;
+
     const agentConfig: AgentLoopConfig = {
       provider,
       toolRegistry: this.toolRegistry,
@@ -58,8 +72,11 @@ export class AgentBridge {
       maxTurns: config.maxTurns || 30,
       toolTimeout: config.toolTimeout || 120000,
       workspacePath: this.workspacePath,
-      requestApproval: async (_message: string) => {
-        return true;
+      requestApproval: async (message: string) => {
+        wsOnEvent({ type: 'tool_approval_request', message });
+        return new Promise<boolean>((resolve) => {
+          this.pendingApproval = { resolve, toolName: message };
+        });
       },
     };
 

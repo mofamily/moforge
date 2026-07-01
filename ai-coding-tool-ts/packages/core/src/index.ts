@@ -111,6 +111,7 @@ export type AgentEvent =
   | { type: 'text'; content: string }
   | { type: 'tool_start'; toolCallId: string; toolName: string; params: Record<string, unknown>; riskLevel: RiskLevel; requiresApproval: boolean }
   | { type: 'tool_end'; toolCallId: string; toolName: string; result: ToolResult }
+  | { type: 'tool_approval_request'; message: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
   | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } };
