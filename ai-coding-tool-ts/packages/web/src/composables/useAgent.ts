@@ -39,6 +39,7 @@ export function useAgent() {
         provider?.model || "unknown",
       );
       sessionId = session.id;
+      projectStore.setSessionId(sessionId);
     }
     return sessionId;
   }
@@ -144,6 +145,12 @@ export function useAgent() {
           break;
         case "task_done":
           taskStore.markAllCompleted();
+          break;
+        case "file_changed":
+          projectStore.loadFileTree();
+          if (msg.filePath) {
+            projectStore.loadFileContent(msg.filePath);
+          }
           break;
         case "done":
           chatStore.updateMessage(assistantId, { streaming: false });

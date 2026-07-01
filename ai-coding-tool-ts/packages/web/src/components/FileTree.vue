@@ -35,9 +35,11 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
 import { useProjectStore } from "../stores/project";
+import { useSessionStore } from "../stores/session";
 import FileTreeNode from "./FileTreeNode.vue";
 
 const projectStore = useProjectStore();
+const sessionStore = useSessionStore();
 const workspaceInput = ref(projectStore.rootPath || "");
 
 function refreshFiles() {
@@ -47,11 +49,12 @@ function refreshFiles() {
 async function setWorkspace() {
   const path = workspaceInput.value.trim();
   if (!path) return;
+  const sessionId = sessionStore.activeSessionId;
   try {
     const res = await fetch("/api/project/init", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, workspaceId: sessionId }),
     });
     if (res.ok) {
       const data = await res.json();
@@ -66,11 +69,12 @@ async function setWorkspace() {
 async function createDefaultWorkspace() {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const defaultPath = `/tmp/workspace-${timestamp}`;
+  const sessionId = sessionStore.activeSessionId;
   try {
     const res = await fetch("/api/project/init", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: defaultPath }),
+      body: JSON.stringify({ path: defaultPath, workspaceId: sessionId }),
     });
     if (res.ok) {
       const data = await res.json();
@@ -84,7 +88,8 @@ async function createDefaultWorkspace() {
 }
 
 onMounted(() => {
-  projectStore.loadProjectInfo().then(() => {
+  const sid = sessionStore.activeSessionId;
+  projectStore.loadProjectInfo(sid || undefined).then(() => {
     if (projectStore.rootPath) {
       workspaceInput.value = projectStore.rootPath;
       projectStore.loadFileTree();

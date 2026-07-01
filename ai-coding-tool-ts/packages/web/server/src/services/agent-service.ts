@@ -410,6 +410,17 @@ export class AgentService extends EventEmitter {
             } as WSMessage);
           }
         }
+
+        if (event.type === "tool_end") {
+          const toolName = (event as any).toolName || "";
+          const fileTools = ["write_file", "write_files", "apply_patch", "edit_file", "create_file"];
+          if (fileTools.includes(toolName)) {
+            this.emit("agentEvent", sessionId, {
+              type: "file_changed",
+              filePath: ((event as any).params?.path || (event as any).params?.filePath || ""),
+            } as WSMessage);
+          }
+        }
       }
 
       if (taskSteps.length > 0) {

@@ -30,6 +30,13 @@ export const useSessionStore = defineStore("session", () => {
     try {
       const { useChatStore } = await import("../stores/chat");
       useChatStore().loadMessages(id);
+      const { useProjectStore } = await import("../stores/project");
+      const projectStore = useProjectStore();
+      projectStore.setSessionId(id);
+      await projectStore.loadProjectInfo(id);
+      if (projectStore.rootPath) {
+        await projectStore.loadFileTree();
+      }
     } catch {
       // ignore
     }

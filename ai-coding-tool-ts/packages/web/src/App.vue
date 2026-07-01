@@ -21,7 +21,20 @@
       </div>
     </main>
     <aside class="right-panel">
-      <TaskPanel />
+      <div class="right-tabs">
+        <button
+          class="right-tab"
+          :class="{ active: rightTab === 'task' }"
+          @click="rightTab = 'task'"
+        >任务</button>
+        <button
+          class="right-tab"
+          :class="{ active: rightTab === 'preview' }"
+          @click="rightTab = 'preview'"
+        >预览</button>
+      </div>
+      <TaskPanel v-show="rightTab === 'task'" />
+      <FilePreviewPanel v-show="rightTab === 'preview'" ref="previewPanelRef" />
     </aside>
     <SettingsPanel
       v-if="settingsStore.isOpen"
@@ -31,7 +44,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import FileTree from "./components/FileTree.vue";
 import CodeEditor from "./components/CodeEditor.vue";
@@ -39,12 +52,22 @@ import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import SessionList from "./components/SessionList.vue";
 import TaskPanel from "./components/TaskPanel.vue";
+import FilePreviewPanel from "./components/FilePreviewPanel.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
 
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
 const chatPanelRef = ref();
+const previewPanelRef = ref<InstanceType<typeof FilePreviewPanel>>();
+const rightTab = ref<"task" | "preview">("task");
+
+watch(() => projectStore.selectedFile, (fp) => {
+  if (fp && previewPanelRef.value) {
+    previewPanelRef.value.openFile(fp);
+    rightTab.value = "preview";
+  }
+});
 </script>
 
 <style scoped>
@@ -109,5 +132,31 @@ const chatPanelRef = ref();
   border-left: 1px solid var(--border);
   background: var(--bg-secondary);
   overflow: hidden;
+}
+
+.right-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.right-tab {
+  flex: 1;
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: center;
+  border-bottom: 2px solid transparent;
+}
+
+.right-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+
+.right-tab:hover {
+  color: var(--text-primary);
 }
 </style>

@@ -19,9 +19,21 @@ export const useProjectStore = defineStore("project", () => {
 
   const fileTree = computed(() => files.value);
 
-  async function loadProjectInfo() {
+  let currentSessionId: string | null = null;
+
+  function setSessionId(id: string | null) {
+    currentSessionId = id;
+  }
+
+  function _query() {
+    return currentSessionId ? `workspaceId=${encodeURIComponent(currentSessionId)}` : "";
+  }
+
+  async function loadProjectInfo(sessionId?: string) {
     try {
-      const res = await fetch("/api/project/info");
+      if (sessionId) currentSessionId = sessionId;
+      const q = _query();
+      const res = await fetch(`/api/project/info${q ? "?" + q : ""}`);
       if (res.ok) {
         const data = await res.json();
         rootPath.value = data.rootPath;
@@ -35,7 +47,8 @@ export const useProjectStore = defineStore("project", () => {
 
   async function loadFileTree() {
     try {
-      const res = await fetch("/api/project/files");
+      const q = _query();
+      const res = await fetch(`/api/project/files${q ? "?" + q : ""}`);
       if (res.ok) {
         files.value = await res.json();
       }
@@ -46,7 +59,8 @@ export const useProjectStore = defineStore("project", () => {
 
   async function loadFileContent(path: string) {
     try {
-      const res = await fetch(`/api/project/file?path=${encodeURIComponent(path)}`);
+      const q = _query();
+      const res = await fetch(`/api/project/file?path=${encodeURIComponent(path)}${q ? "&" + q : ""}`);
       if (res.ok) {
         const data = await res.json();
         fileContent.value[path] = data.content;
@@ -100,6 +114,7 @@ export const useProjectStore = defineStore("project", () => {
     selectedFile,
     fileContent,
     fileTree,
+    setSessionId,
     loadProjectInfo,
     loadFileTree,
     loadFileContent,

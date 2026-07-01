@@ -5,7 +5,7 @@ export interface WSMessage {
     | "intent_analyzed" | "plan_created"
     | "confirm_required" | "step_started" | "step_completed" | "step_failed"
     | "execution_completed" | "execution_suggestion"
-    | "task_plan" | "task_step" | "task_done";
+    | "task_plan" | "task_step" | "task_done" | "file_changed";
   content?: string;
   toolName?: string;
   toolCallId?: string;
@@ -28,6 +28,7 @@ export interface WSMessage {
   stepId?: string;
   status?: string;
   detail?: string;
+  filePath?: string;
 }
 
 export interface ActiveToolCall {
