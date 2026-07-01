@@ -4,6 +4,7 @@ export function createChatWS(sessionId: string): {
   ws: WebSocket;
   onEvent: (handler: (msg: WSMessage) => void) => void;
   offEvent: (handler: (msg: WSMessage) => void) => void;
+  send: (data: string) => void;
   sendCancel: () => void;
   close: () => void;
 } {
@@ -30,6 +31,12 @@ export function createChatWS(sessionId: string): {
     handlers.delete(handler);
   }
 
+  function send(data: string) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(data);
+    }
+  }
+
   function sendCancel() {
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "cancel" }));
@@ -40,5 +47,5 @@ export function createChatWS(sessionId: string): {
     ws.close();
   }
 
-  return { ws, onEvent, offEvent, sendCancel, close };
+  return { ws, onEvent, offEvent, send, sendCancel, close };
 }

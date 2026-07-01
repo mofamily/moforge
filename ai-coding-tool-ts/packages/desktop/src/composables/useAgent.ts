@@ -159,6 +159,10 @@ export function useAgent() {
     error.value = null;
   }
 
+  function initialize() {
+    isReady.value = true;
+  }
+
   return {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
@@ -167,5 +171,6 @@ export function useAgent() {
     sendMessage,
     cancelRequest,
     clearError,
+    initialize,
   };
 }
