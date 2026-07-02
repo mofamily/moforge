@@ -1,5 +1,6 @@
 export interface WSMessage {
-  type: "text" | "tool_start" | "tool_end" | "tool_approval_request" | "error" | "done" | "connected";
+  type: "text" | "tool_start" | "tool_end" | "tool_approval_request" | "error" | "done" | "connected"
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "file_changed" | "context_hint";
   content?: string;
   toolName?: string;
   result?: unknown;
@@ -10,4 +11,12 @@ export interface WSMessage {
   riskLevel?: "safe" | "risky" | "dangerous";
   requiresApproval?: boolean;
   toolCallId?: string;
+  planId?: string;
+  steps?: { id: string; index?: number; title: string; description?: string; status?: string; safety?: string; complexity?: string; dependencies?: string[] }[];
+  stepId?: string;
+  stepIndex?: number;
+  status?: string;
+  detail?: string;
+  reason?: string;
+  filePath?: string;
 }

@@ -9,6 +9,7 @@
 import { ref, readonly } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
+import { useTaskStore } from "../stores/task";
 import { createChatWS } from "../api/chat";
 import type { WSMessage } from "../types";
 
@@ -18,6 +19,7 @@ export function useAgent() {
   const error = ref<string | null>(null);
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
+  const taskStore = useTaskStore();
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
   let activeToolCallId: string | null = null;
@@ -105,6 +107,30 @@ export function useAgent() {
           isRunning.value = false;
           currentWS?.close();
           currentWS = null;
+          break;
+        case "task_plan":
+          if (msg.steps) {
+            taskStore.setPlan(msg.planId || "", msg.steps.map((s: any) => ({
+              id: s.id,
+              title: s.title,
+              description: s.description,
+              status: "pending",
+              safety: s.safety,
+              complexity: s.complexity,
+              dependencies: s.dependencies,
+            })));
+          }
+          break;
+        case "task_step":
+          if (msg.stepId) {
+            taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
+          }
+          break;
+        case "task_pause":
+          taskStore.setPause(msg.reason || "step_failed", msg.message || "");
+          break;
+        case "task_done":
+          taskStore.setDone();
           break;
       }
     });

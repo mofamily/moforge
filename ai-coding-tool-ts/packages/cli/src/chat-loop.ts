@@ -41,6 +41,8 @@ import {
   RagService,
   OpenAIEmbeddingProvider,
   LLM_PROVIDERS,
+  IntentAnalyzer,
+  TaskPlanner,
 } from '@ai-tool/core';
 import type { LLMProviderName, AitoolrcConfig } from '@ai-tool/core';
 
@@ -346,8 +348,41 @@ export async function startChatLoop(options: {
 
     process.stdout.write(chalk.bold('\nAI  > '));
 
+    // Try plan-based execution
+    let plan: any = null;
+    let useExecutePlan = false;
     try {
-      for await (const event of agent.run(input)) {
+      const p = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
+      const analyzer = new IntentAnalyzer(p);
+      const intent = await analyzer.analyze(input);
+      const planner = new TaskPlanner(p);
+      const rawPlan = await planner.plan(intent);
+      if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
+        plan = {
+          id: rawPlan.id,
+          totalComplexity: rawPlan.totalComplexity,
+          estimatedDuration: rawPlan.estimatedDuration,
+          steps: rawPlan.steps.map((s: any) => ({
+            id: s.id,
+            index: s.index,
+            description: s.description,
+            expectedOutcome: s.description,
+            safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky'),
+            complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3),
+            dependencies: (s.dependencies || []).map((d: number) => `auto-dep-${d}`),
+            status: 'pending',
+          })),
+        };
+        useExecutePlan = true;
+      }
+    } catch { /* planning optional */ }
+
+    try {
+      const events = useExecutePlan
+        ? agent.executePlan(input, plan)
+        : agent.run(input);
+
+      for await (const event of events) {
         if (agentAborted) break; // Ctrl+C 中断
 
         switch (event.type) {
@@ -376,6 +411,47 @@ export async function startChatLoop(options: {
             process.stdout.write(chalk.bold('\n\nAI  > '));
             break;
           }
+
+          case 'task_plan':
+            process.stdout.write(
+              chalk.cyan(`\n[任务计划] 共 ${event.steps.length} 个步骤:\n`),
+            );
+            for (const step of event.steps) {
+              const icon = chalk.gray('  ○ ');
+              const safety = step.safety
+                ? chalk.gray(` [${step.safety}]`)
+                : '';
+              process.stdout.write(`${icon}${step.title}${safety}\n`);
+            }
+            process.stdout.write('\n');
+            break;
+
+          case 'task_step': {
+            const icons: Record<string, string> = {
+              running: chalk.yellow('  ⟳ '),
+              completed: chalk.green('  ✓ '),
+              failed: chalk.red('  ✗ '),
+              skipped: chalk.gray('  → '),
+            };
+            const icon = icons[event.status] || chalk.gray('  ○ ');
+            const label = event.status === 'running'
+              ? '' : `${event.status}`;
+            process.stdout.write(
+              `${icon}步骤 ${event.stepIndex + 1}${label ? ` [${label}]` : ''}` +
+              (event.detail ? ` ${chalk.gray(event.detail)}` : '') + '\n',
+            );
+            break;
+          }
+
+          case 'task_pause':
+            process.stdout.write(
+              chalk.yellow(`\n[暂停] ${event.reason}: ${event.message}\n`),
+            );
+            break;
+
+          case 'task_done':
+            process.stdout.write(chalk.green('\n[全部完成]\n'));
+            break;
 
           case 'error':
             console.error(chalk.red(`\n[错误] ${event.message}`));
