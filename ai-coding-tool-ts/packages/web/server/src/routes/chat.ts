@@ -17,6 +17,14 @@ chatRouter.post("/send", async (req, res) => {
     return res.status(400).json({ error: "sessionId and message are required" });
   }
 
+  if (typeof message === "string" && message.trim() === "") {
+    return res.status(400).json({ error: "message cannot be empty" });
+  }
+
+  if (Array.isArray(message) && message.length === 0) {
+    return res.status(400).json({ error: "message cannot be empty" });
+  }
+
   if (!config?.providerId) {
     return res.status(400).json({ error: "provider configuration is required" });
   }

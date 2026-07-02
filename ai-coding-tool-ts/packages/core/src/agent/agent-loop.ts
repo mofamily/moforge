@@ -28,6 +28,7 @@
 
 import type {
   Message,
+  ContentBlock,
   LLMProvider,
   AgentState,
   AgentEvent,
@@ -209,7 +210,7 @@ export class AgentLoop {
    *
    * 返回 AsyncGenerator，逐事件通知外部（供 CLI/Desktop UI 订阅）。
    */
-  async *run(userMessage: string): AsyncGenerator<AgentEvent> {
+  async *run(userMessage: string | ContentBlock[]): AsyncGenerator<AgentEvent> {
     // 首次调用时初始化 system prompt + 项目规则 + 安全配置
     if (this.messages.length === 0) {
       if (this.projectRules === null) {
@@ -263,7 +264,8 @@ export class AgentLoop {
       this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
     }
 
-    this.lastUserMessage = userMessage;
+    const userText = typeof userMessage === 'string' ? userMessage : userMessage.find((b) => b.type === 'text')?.text || '';
+    this.lastUserMessage = userText;
 
     // 会话记忆检索：在首次对话时注入相关历史轮次
     this.turnCounter++;
@@ -275,7 +277,7 @@ export class AgentLoop {
         this.messages.push({ role: 'user', content: userMessage });
         const assembly = await this.contextComposer.compose(
           this.sessionId,
-          userMessage,
+          userText,
           this.messages,
           this.turnCounter
         );
@@ -292,7 +294,7 @@ export class AgentLoop {
       try {
         const memResults = await this.ragService.searchConversation(
           this.sessionId,
-          userMessage,
+          userText,
           3,
         );
         if (memResults.length > 0) {

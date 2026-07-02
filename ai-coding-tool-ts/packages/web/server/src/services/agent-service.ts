@@ -199,7 +199,7 @@ export class AgentService extends EventEmitter {
 
   async runAgent(
     sessionId: string,
-    message: string,
+    message: string | { type: string; text?: string; image_url?: { url: string } }[],
     config: {
       providerId: string;
       apiKey: string;
@@ -307,10 +307,11 @@ export class AgentService extends EventEmitter {
     const cacheKey = `${config.providerId}-${config.model}`;
     const provider = this.providerCache.get(cacheKey);
 
+    const messageText = typeof message === 'string' ? message : message.find((b: any) => b.type === 'text')?.text || '';
     this.addMessage(sessionId, {
       id: crypto.randomUUID(),
       role: "user",
-      content: message,
+      content: messageText,
       timestamp: Date.now(),
     });
 

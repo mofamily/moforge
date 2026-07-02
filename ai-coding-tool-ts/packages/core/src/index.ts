@@ -132,7 +132,7 @@ export interface TaskStepEvent {
 }
 
 export interface IAgentLoop {
-  run(userMessage: string): AsyncIterable<AgentEvent>;
+  run(userMessage: string | ContentBlock[]): AsyncIterable<AgentEvent>;
   executePlan?(userMessage: string, plan: ExecutionPlan): AsyncIterable<AgentEvent>;
   getState(): AgentState;
 }
