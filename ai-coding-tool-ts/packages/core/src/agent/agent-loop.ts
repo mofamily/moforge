@@ -33,6 +33,9 @@ import type {
   AgentEvent,
   ToolRegistry,
   ToolCall,
+  ExecutionPlan,
+  PlanStep,
+  ToolCallRecord,
 } from '../index';
 import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
 import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
@@ -533,6 +536,305 @@ export class AgentLoop {
 
   getState(): AgentState {
     return { ...this.state };
+  }
+
+  /**
+   * 按计划逐步执行任务。
+   * 每个步骤内运行独立的 ReAct 子循环，失败时重试+换方式。
+   */
+  async *executePlan(
+    userMessage: string,
+    plan: ExecutionPlan,
+  ): AsyncGenerator<AgentEvent> {
+    const maxStepTurns = 8;
+    const maxRetries = 3;
+    const maxAlternativeRetries = 1;
+
+    // 1. 确保初始化
+    if (this.messages.length === 0) {
+      if (this.projectRules === null) {
+        try {
+          this.aitoolrc = await this.projectContext.loadAitoolrc();
+          this.projectRules = this.aitoolrc?.behavior || null;
+        } catch { }
+      }
+      if (this.aitoolrc) {
+        if (this.aitoolrc.allowedCommands) {
+          for (const cmd of this.aitoolrc.allowedCommands) addAllowedCommand(cmd);
+        }
+        if (this.aitoolrc.allowedPaths) {
+          for (const p of this.aitoolrc.allowedPaths) addAllowedPath(p);
+        }
+      }
+      if (!this.mcpManager) {
+        this.mcpManager = new McpManager();
+        try {
+          const configs = this.mcpManager.loadServerConfigs(this.workspacePath);
+          if (configs.size > 0) {
+            const connected = await this.mcpManager.connectAll(configs);
+            if (connected.length > 0) {
+              const proxyTools = await this.mcpManager.getProxyToolDefs();
+              for (const tool of proxyTools) this.toolRegistry.register(tool);
+            }
+          }
+        } catch { }
+      }
+      if (this.ragService) {
+        const { createRagTool, createRagIndexTool } = await import('../tools/rag-tool');
+        try {
+          this.toolRegistry.register(createRagTool(this.ragService));
+          this.toolRegistry.register(createRagIndexTool(this.ragService));
+        } catch { }
+      }
+      await this.projectContext.detectProject();
+      const rules = this.projectRules || undefined;
+      this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+    }
+
+    this.lastUserMessage = userMessage;
+    this.state = { ...this.state, turns: 1, status: 'thinking' };
+
+    // Emit task_plan event with only UI-relevant fields
+    yield {
+      type: 'task_plan',
+      planId: plan.id,
+      steps: plan.steps.map(s => ({
+        id: s.id, index: s.index,
+        title: s.description, description: s.expectedOutcome,
+        safety: s.safety, complexity: s.complexity,
+        dependencies: s.dependencies,
+      })),
+    };
+
+    // 2. 逐步执行
+    for (let i = 0; i < plan.steps.length; i++) {
+      const step = plan.steps[i];
+
+      if (step.dependencies?.length) {
+        const unmet = step.dependencies.filter(depId =>
+          plan.steps.find(s => s.id === depId)?.status === 'completed'
+        );
+        if (unmet.length < step.dependencies.length) continue;
+      }
+
+      yield {
+        type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
+        status: 'running',
+      };
+
+      let success = false;
+      let lastError = '';
+
+      // Phase 1: 同方式重试
+      for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
+        try {
+          const result = await this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false);
+          success = true;
+          step.status = 'completed';
+          yield {
+            type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
+            status: 'completed',
+            detail: `第 ${attempt + 1} 次重试: ${lastError}`,
+            result: result.summary,
+          };
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          if (attempt < maxRetries - 1) {
+            yield {
+              type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
+              status: 'running',
+              detail: `第 ${attempt + 1} 次重试: ${lastError}`,
+            };
+          }
+        }
+      }
+
+      // Phase 2: 换方式重试
+      if (!success) {
+        for (let altAttempt = 0; altAttempt < maxAlternativeRetries; altAttempt++) {
+          try {
+            const result = await this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true);
+            success = true;
+            step.status = 'completed';
+            yield {
+              type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
+              status: 'completed',
+              detail: `(换方式后成功) ${result.summary}`,
+              result: result.output,
+            };
+            break;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+          }
+        }
+      }
+
+      // Phase 3: 彻底失败
+      if (!success) {
+        step.status = 'failed';
+        yield {
+          type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
+          status: 'failed',
+          detail: `步骤失败: ${lastError}\n\n已尝试 ${maxRetries} 次同方式重试 + ${maxAlternativeRetries} 次替代方式。`,
+        };
+        yield {
+          type: 'task_pause', planId: plan.id, stepId: step.id,
+          reason: 'step_failed_exhausted', message: lastError,
+        };
+        this.state = { ...this.state, status: 'error' };
+        return;
+      }
+    }
+
+    // 3. 全部完成
+    yield { type: 'task_done', planId: plan.id };
+    this.state = { ...this.state, status: 'done' };
+  }
+
+  /**
+   * 执行单个步骤的 ReAct 子循环。
+   * 共享 AgentLoop 的工具注册表、LLM provider、messages 历史。
+   */
+  private async runStepReAct(
+    userMessage: string,
+    step: PlanStep,
+    stepIndex: number,
+    totalSteps: number,
+    maxTurns: number,
+    useAlternative: boolean,
+  ): Promise<{ summary: string; output: string }> {
+    // 注入步骤上下文
+    const altHint = useAlternative
+      ? '之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。'
+      : '';
+    const stepCtx = {
+      role: 'system' as const,
+      content: [
+        `你正在执行任务步骤 ${stepIndex + 1}/${totalSteps}: "${step.description}"`,
+        `预期成果: ${step.expectedOutcome || '完成此步骤'}`,
+        `请专注完成此步骤，不要做与该步骤无关的操作。`,
+        altHint,
+      ].filter(Boolean).join('\n'),
+    };
+
+    this.messages.push(stepCtx);
+    // Add user message if this is the first step or first attempt
+    if (stepIndex === 0) {
+      this.messages.push({ role: 'user', content: userMessage });
+    } else {
+      this.messages.push({
+        role: 'user',
+        content: `继续执行步骤 ${stepIndex + 1}: "${step.description}"。\n${step.expectedOutcome ? `目标: ${step.expectedOutcome}` : ''}`,
+      });
+    }
+
+    const toolCallsDuring: ToolCallRecord[] = [];
+    let finalOutput = '';
+
+    for (let turn = 0; turn < maxTurns; turn++) {
+      const tools = this.toolRegistry.getDefinitions();
+      let fullContent = '';
+      let finalToolCalls: ToolCall[] = [];
+
+      try {
+        for await (const chunk of this.provider.chat(this.messages, {
+          model: this.model,
+          tools: tools.length > 0 ? tools : undefined,
+        })) {
+          if (chunk.content) {
+            fullContent += chunk.content;
+          }
+          if (chunk.toolCalls && chunk.toolCalls.length > 0) {
+            finalToolCalls = chunk.toolCalls;
+          }
+          if (chunk.finishReason === 'tool_calls') break;
+          if (chunk.finishReason === 'stop') break;
+        }
+      } catch (error) {
+        throw error;
+      }
+
+      // Text-only reply (step complete)
+      if (finalToolCalls.length === 0) {
+        this.messages.push({ role: 'assistant', content: fullContent });
+        finalOutput = fullContent;
+        return {
+          summary: fullContent.slice(0, 200),
+          output: fullContent,
+        };
+      }
+
+      // Tool calls
+      this.messages.push({
+        role: 'assistant',
+        content: fullContent || '',
+        tool_calls: finalToolCalls,
+      });
+
+      for (const tc of finalToolCalls) {
+        const toolName = tc.function.name;
+        let params: Record<string, unknown>;
+        try { params = JSON.parse(tc.function.arguments); } catch { params = {}; }
+
+        const tool = this.toolRegistry.get(toolName);
+        const safeLevel = tool?.riskLevel || 'safe';
+        const needsApprove = tool?.requiresApproval || false;
+
+        const startTime = Date.now();
+        try {
+          const result = await Promise.race([
+            this.toolRegistry.execute(toolName, params, {
+              workspacePath: this.workspacePath,
+              sessionId: this.sessionId,
+              requestApproval: this.requestApproval || (async () => true),
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`工具 ${toolName} 超时`)), this.toolTimeout),
+            ),
+          ]);
+
+          const durationMs = Date.now() - startTime;
+          toolCallsDuring.push({
+            id: tc.id,
+            toolName,
+            request: params,
+            response: result,
+            status: result.success ? 'success' : 'error',
+            durationMs,
+            timestamp: new Date().toISOString(),
+          });
+
+          this.messages.push({
+            role: 'tool' as const,
+            tool_call_id: tc.id,
+            content: result.success ? result.output : `错误: ${result.error}`,
+          });
+          finalOutput = result.output;
+        } catch (timeoutErr: unknown) {
+          const msg = timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
+          toolCallsDuring.push({
+            id: tc.id,
+            toolName,
+            request: params,
+            response: { success: false, output: '', error: msg },
+            status: 'timeout',
+            durationMs: this.toolTimeout,
+            timestamp: new Date().toISOString(),
+          });
+          this.messages.push({
+            role: 'tool' as const,
+            tool_call_id: tc.id,
+            content: `错误: ${msg}`,
+          });
+          throw new Error(`工具 ${toolName} 超时: ${msg}`);
+        }
+      }
+    }
+
+    return {
+      summary: finalOutput.slice(0, 200) || `步骤 ${stepIndex + 1} 完成`,
+      output: finalOutput,
+    };
   }
 
   clearHistory(): void {

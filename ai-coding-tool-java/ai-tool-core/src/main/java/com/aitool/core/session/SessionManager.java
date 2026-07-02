@@ -98,6 +98,83 @@ public class SessionManager {
                 CREATE INDEX IF NOT EXISTS idx_messages_conv
                 ON messages(conversation_id, created_at)
             """);
+
+            // Task execution tables
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS task_plans (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    user_message TEXT NOT NULL,
+                    goal TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT '',
+                    constraints_json TEXT NOT NULL DEFAULT '[]',
+                    steps_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending','running','completed','failed','cancelled','paused')),
+                    current_step_index INTEGER NOT NULL DEFAULT 0,
+                    total_complexity INTEGER,
+                    estimated_duration TEXT,
+                    started_at TEXT,
+                    completed_at TEXT,
+                    created_at TEXT NOT NULL
+                )
+            """);
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_task_plans_session
+                ON task_plans(session_id, created_at)
+            """);
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS task_steps (
+                    id TEXT PRIMARY KEY,
+                    plan_id TEXT NOT NULL REFERENCES task_plans(id) ON DELETE CASCADE,
+                    step_index INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending','running','completed','failed','skipped')),
+                    safety TEXT NOT NULL DEFAULT 'safe'
+                        CHECK (safety IN ('safe','risky','dangerous')),
+                    complexity TEXT NOT NULL DEFAULT 'simple'
+                        CHECK (complexity IN ('simple','moderate','complex')),
+                    dependencies_json TEXT NOT NULL DEFAULT '[]',
+                    tool_calls_json TEXT NOT NULL DEFAULT '[]',
+                    result_summary TEXT NOT NULL DEFAULT '',
+                    error_message TEXT,
+                    started_at TEXT,
+                    completed_at TEXT,
+                    created_at TEXT NOT NULL
+                )
+            """);
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_task_steps_plan
+                ON task_steps(plan_id, step_index)
+            """);
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS task_tool_calls (
+                    id TEXT PRIMARY KEY,
+                    step_id TEXT NOT NULL REFERENCES task_steps(id) ON DELETE CASCADE,
+                    plan_id TEXT NOT NULL REFERENCES task_plans(id) ON DELETE CASCADE,
+                    tool_name TEXT NOT NULL,
+                    request_json TEXT NOT NULL DEFAULT '{}',
+                    response_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'success'
+                        CHECK (status IN ('success','error','timeout')),
+                    duration_ms INTEGER,
+                    created_at TEXT NOT NULL
+                )
+            """);
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_task_tool_calls_step
+                ON task_tool_calls(step_id, created_at)
+            """);
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_task_tool_calls_plan
+                ON task_tool_calls(plan_id, created_at)
+            """);
+            stmt.execute("""
+                CREATE INDEX IF NOT EXISTS idx_task_tool_calls_name
+                ON task_tool_calls(tool_name, created_at)
+            """);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialize SQLite schema", e);
         }

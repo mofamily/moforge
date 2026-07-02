@@ -4,19 +4,42 @@ import { ref, computed } from "vue";
 export interface TaskStepItem {
   id: string;
   title: string;
-  status: "pending" | "running" | "completed" | "failed";
+  description?: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  safety?: "safe" | "risky" | "dangerous";
+  complexity?: "simple" | "moderate" | "complex";
+  dependencies?: string[];
   detail?: string;
   result?: string;
 }
 
+export interface TaskPlanItem {
+  planId: string;
+  status: string;
+}
+
 export const useTaskStore = defineStore("task", () => {
+  const plan = ref<TaskPlanItem | null>(null);
   const steps = ref<TaskStepItem[]>([]);
+  const paused = ref(false);
+  const pauseReason = ref("");
+  const pauseMessage = ref("");
 
   const pendingSteps = computed(() => steps.value.filter((s) => s.status === "pending" || s.status === "running"));
   const completedSteps = computed(() => steps.value.filter((s) => s.status === "completed" || s.status === "failed"));
+  const progress = computed(() => {
+    if (steps.value.length === 0) return 0;
+    const done = steps.value.filter((s) => s.status === "completed" || s.status === "failed" || s.status === "skipped").length;
+    return done / steps.value.length;
+  });
+  const runningStep = computed(() => steps.value.find((s) => s.status === "running"));
 
-  function setSteps(list: TaskStepItem[]) {
-    steps.value = list;
+  function setPlan(planId: string, stepsList: TaskStepItem[]) {
+    plan.value = { planId, status: "running" };
+    steps.value = stepsList;
+    paused.value = false;
+    pauseReason.value = "";
+    pauseMessage.value = "";
   }
 
   function updateStep(stepId: string, status: string, detail?: string, result?: string) {
@@ -28,17 +51,34 @@ export const useTaskStore = defineStore("task", () => {
     }
   }
 
-  function markAllCompleted() {
+  function setPause(reason: string, message: string) {
+    paused.value = true;
+    pauseReason.value = reason;
+    pauseMessage.value = message;
+  }
+
+  function setDone() {
+    if (plan.value) plan.value.status = "completed";
+    paused.value = false;
+  }
+
+  function resetRunning() {
     for (const s of steps.value) {
-      if (s.status === "pending" || s.status === "running") {
-        s.status = "completed";
-      }
+      if (s.status === "running") s.status = "pending";
     }
   }
 
   function clear() {
+    plan.value = null;
     steps.value = [];
+    paused.value = false;
+    pauseReason.value = "";
+    pauseMessage.value = "";
   }
 
-  return { steps, pendingSteps, completedSteps, setSteps, updateStep, markAllCompleted, clear };
+  return {
+    plan, steps, paused, pauseReason, pauseMessage,
+    pendingSteps, completedSteps, progress, runningStep,
+    setPlan, updateStep, setPause, setDone, resetRunning, clear,
+  };
 });

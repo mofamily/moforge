@@ -166,10 +166,14 @@ export function useAgent() {
           break;
         case "task_plan":
           if (msg.steps) {
-            taskStore.setSteps(msg.steps.map((s) => ({
+            taskStore.setPlan(msg.planId || "", msg.steps.map((s: any) => ({
               id: s.id,
               title: s.title,
-              status: s.status as any,
+              description: s.description,
+              status: "pending",
+              safety: s.safety,
+              complexity: s.complexity,
+              dependencies: s.dependencies,
             })));
           }
           break;
@@ -178,8 +182,11 @@ export function useAgent() {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
           }
           break;
+        case "task_pause":
+          taskStore.setPause(msg.reason || "step_failed", msg.message || "");
+          break;
         case "task_done":
-          taskStore.markAllCompleted();
+          taskStore.setDone();
           break;
         case "file_changed":
           projectStore.loadFileTree();

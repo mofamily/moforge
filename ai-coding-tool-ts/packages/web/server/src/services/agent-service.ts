@@ -307,25 +307,6 @@ export class AgentService extends EventEmitter {
     const cacheKey = `${config.providerId}-${config.model}`;
     const provider = this.providerCache.get(cacheKey);
 
-    let taskSteps: { id: string; title: string; status: string }[] = [];
-    if (IntentAnalyzer && TaskPlanner && provider) {
-      try {
-        const analyzer = new IntentAnalyzer(provider);
-        const intent = await analyzer.analyze(message);
-        const planner = new TaskPlanner(provider);
-        const plan = await planner.plan(intent);
-        taskSteps = plan.steps.map((s: any) => ({
-          id: s.id,
-          title: s.description,
-          status: "pending",
-        }));
-        this.emit("agentEvent", sessionId, {
-          type: "task_plan",
-          steps: taskSteps,
-        } as WSMessage);
-      } catch { /* task planning is optional */ }
-    }
-
     this.addMessage(sessionId, {
       id: crypto.randomUUID(),
       role: "user",
@@ -342,92 +323,159 @@ export class AgentService extends EventEmitter {
     };
     this.addMessage(sessionId, assistantMsg);
 
+    // Determine execution mode: plan-based or classic
+    let plan: any = null;
+    let useExecutePlan = false;
+    if (IntentAnalyzer && TaskPlanner && provider) {
+      try {
+        const analyzer = new IntentAnalyzer(provider);
+        const intent = await analyzer.analyze(message);
+        const planner = new TaskPlanner(provider);
+        const rawPlan = await planner.plan(intent);
+        if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
+          // Convert planner TaskStep[] to PlanStep[] for AgentLoop
+          plan = {
+            id: rawPlan.id,
+            totalComplexity: rawPlan.totalComplexity,
+            estimatedDuration: rawPlan.estimatedDuration,
+            steps: rawPlan.steps.map((s: any) => ({
+              id: s.id,
+              index: s.index,
+              description: s.description,
+              expectedOutcome: s.description,
+              safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky') as any,
+              complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3) as any,
+              dependencies: (s.dependencies || []).map((d: number) => `auto-dep-${d}`),
+              status: 'pending',
+            })),
+          };
+          useExecutePlan = true;
+        }
+      } catch { /* task planning is optional */ }
+    }
+
     try {
-      for await (const event of agent.run(message)) {
-        if (event.type === "context_info") {
-          this.emit("agentEvent", sessionId, {
-            type: "context_hint",
-            hint: {
-              label: `已引用 ${(event as any).metadata?.turnsRetrieved?.length || 0} 轮历史`,
-              topics: (event as any).metadata?.topicsReferenced || [],
-              turnCount: (event as any).metadata?.turnsRetrieved?.length || 0,
-              keyFactCount: 0,
-            },
-          } as WSMessage);
-          continue;
-        }
-
-        const wsMsg: WSMessage = {
-          type: event.type as WSMessage["type"],
-          content: (event as any).content,
-          toolName: (event as any).toolName,
-          toolCallId: (event as any).toolCallId,
-          riskLevel: (event as any).riskLevel,
-          requiresApproval: (event as any).requiresApproval,
-          params: (event as any).params,
-          result: (event as any).result,
-          message: (event as any).message,
-        };
-
-        if (event.type === "text") {
-          assistantMsg.content += (event as any).content || "";
-        } else if (event.type === "tool_start") {
-          this.addMessage(sessionId, {
-            id: crypto.randomUUID(),
-            role: "tool",
-            content: `Tool: ${(event as any).toolName || ""}`,
-            timestamp: Date.now(),
-          });
-        } else if (event.type === "tool_end") {
-          if (!assistantMsg.toolResults) assistantMsg.toolResults = [];
-          assistantMsg.toolResults.push({
-            name: (event as any).toolName || "",
-            result: { success: true, output: JSON.stringify((event as any).result) },
-          });
-        }
-
-        this.emit("agentEvent", sessionId, wsMsg);
-
-        if (event.type === "tool_start" && taskSteps.length > 0) {
-          const step = taskSteps.find((s) => s.status === "pending");
-          if (step) {
-            step.status = "running";
+      if (useExecutePlan && plan) {
+        for await (const event of agent.executePlan(message, plan)) {
+          if (event.type === "context_info") {
             this.emit("agentEvent", sessionId, {
-              type: "task_step",
-              stepId: step.id,
-              status: "running",
+              type: "context_hint",
+              hint: {
+                label: `已引用 ${(event as any).metadata?.turnsRetrieved?.length || 0} 轮历史`,
+                topics: (event as any).metadata?.topicsReferenced || [],
+                turnCount: (event as any).metadata?.turnsRetrieved?.length || 0,
+                keyFactCount: 0,
+              },
             } as WSMessage);
+            continue;
           }
-        } else if (event.type === "tool_end" && taskSteps.length > 0) {
-          const step = taskSteps.find((s) => s.status === "running");
-          if (step) {
-            step.status = "completed";
-            this.emit("agentEvent", sessionId, {
-              type: "task_step",
-              stepId: step.id,
-              status: "completed",
-              detail: String((event as any).toolName || ""),
-            } as WSMessage);
-          }
+          this.processAgentEvent(sessionId, event, assistantMsg);
         }
-
-        if (event.type === "tool_end") {
-          const toolName = (event as any).toolName || "";
-          const fileTools = ["write_file", "write_files", "apply_patch", "edit_file"];
-          if (fileTools.includes(toolName)) {
+      } else {
+        for await (const event of agent.run(message)) {
+          if (event.type === "context_info") {
             this.emit("agentEvent", sessionId, {
-              type: "file_changed",
-              filePath: ((event as any).params?.path || (event as any).params?.filePath || ""),
+              type: "context_hint",
+              hint: {
+                label: `已引用 ${(event as any).metadata?.turnsRetrieved?.length || 0} 轮历史`,
+                topics: (event as any).metadata?.topicsReferenced || [],
+                turnCount: (event as any).metadata?.turnsRetrieved?.length || 0,
+                keyFactCount: 0,
+              },
             } as WSMessage);
+            continue;
           }
+          this.processAgentEvent(sessionId, event, assistantMsg);
         }
-      }
-
-      if (taskSteps.length > 0) {
-        this.emit("agentEvent", sessionId, { type: "task_done" } as WSMessage);
       }
     } finally {
       this.activeAgents.delete(sessionId);
+    }
+  }
+
+  private processAgentEvent(sessionId: string, event: any, assistantMsg: StoredMessage): void {
+    const wsMsg: WSMessage = {
+      type: event.type as WSMessage["type"],
+      content: event.content,
+      toolName: event.toolName,
+      toolCallId: event.toolCallId,
+      riskLevel: event.riskLevel,
+      requiresApproval: event.requiresApproval,
+      params: event.params,
+      result: event.result,
+      message: event.message,
+    };
+
+    if (event.type === "text") {
+      assistantMsg.content += event.content || "";
+    } else if (event.type === "tool_start") {
+      this.addMessage(sessionId, {
+        id: crypto.randomUUID(),
+        role: "tool",
+        content: `Tool: ${event.toolName || ""}`,
+        timestamp: Date.now(),
+      });
+    } else if (event.type === "tool_end") {
+      if (!assistantMsg.toolResults) assistantMsg.toolResults = [];
+      assistantMsg.toolResults.push({
+        name: event.toolName || "",
+        result: { success: true, output: JSON.stringify(event.result) },
+      });
+    }
+
+    // Forward task events with full fidelity to the client
+    if (event.type === "task_plan") {
+      this.emit("agentEvent", sessionId, {
+        type: "task_plan",
+        planId: event.planId,
+        steps: event.steps,
+      } as any);
+      return;
+    }
+
+    if (event.type === "task_step") {
+      this.emit("agentEvent", sessionId, {
+        type: "task_step",
+        planId: event.planId,
+        stepId: event.stepId,
+        stepIndex: event.stepIndex,
+        status: event.status,
+        detail: event.detail,
+        result: event.result,
+      } as any);
+      return;
+    }
+
+    if (event.type === "task_pause") {
+      this.emit("agentEvent", sessionId, {
+        type: "task_pause",
+        planId: event.planId,
+        stepId: event.stepId,
+        reason: event.reason,
+        message: event.message,
+      } as any);
+      return;
+    }
+
+    if (event.type === "task_done") {
+      this.emit("agentEvent", sessionId, {
+        type: "task_done",
+        planId: event.planId,
+      } as any);
+      return;
+    }
+
+    this.emit("agentEvent", sessionId, wsMsg);
+
+    if (event.type === "tool_end") {
+      const toolName = event.toolName || "";
+      const fileTools = ["write_file", "write_files", "apply_patch", "edit_file"];
+      if (fileTools.includes(toolName)) {
+        this.emit("agentEvent", sessionId, {
+          type: "file_changed",
+          filePath: (event.params?.path || event.params?.filePath || ""),
+        } as WSMessage);
+      }
     }
   }
 

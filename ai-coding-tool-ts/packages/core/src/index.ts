@@ -114,11 +114,70 @@ export type AgentEvent =
   | { type: 'tool_approval_request'; message: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
-  | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } };
+  | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } }
+  // Task plan events
+  | { type: 'task_plan'; planId: string; steps: TaskStepEvent[] }
+  | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string }
+  | { type: 'task_pause'; planId: string; stepId: string; reason: string; message: string }
+  | { type: 'task_done'; planId: string };
+
+export interface TaskStepEvent {
+  id: string;
+  index: number;
+  title: string;
+  description: string;
+  safety: 'safe' | 'risky' | 'dangerous';
+  complexity: 'simple' | 'moderate' | 'complex';
+  dependencies: string[];
+}
 
 export interface IAgentLoop {
   run(userMessage: string): AsyncIterable<AgentEvent>;
+  executePlan?(userMessage: string, plan: ExecutionPlan): AsyncIterable<AgentEvent>;
   getState(): AgentState;
+}
+
+export interface ExecutionPlan {
+  id: string;
+  steps: PlanStep[];
+  totalComplexity?: number;
+  estimatedDuration?: string;
+}
+
+export interface PlanStep {
+  id: string;
+  index: number;
+  description: string;
+  expectedOutcome: string;
+  safety: 'safe' | 'risky' | 'dangerous';
+  complexity: 'simple' | 'moderate' | 'complex';
+  dependencies: string[];
+  status?: 'pending' | 'running' | 'completed' | 'failed';
+}
+
+export interface TaskStepRecord {
+  id: string;
+  title: string;
+  description: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  safety: 'safe' | 'risky' | 'dangerous';
+  complexity: 'simple' | 'moderate' | 'complex';
+  dependencies: string[];
+  toolCalls: ToolCallRecord[];
+  resultSummary: string;
+  errorMessage?: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface ToolCallRecord {
+  id: string;
+  toolName: string;
+  request: Record<string, unknown>;
+  response: ToolResult;
+  status: 'success' | 'error' | 'timeout';
+  durationMs: number;
+  timestamp: string;
 }
 
 // ============================================================

@@ -78,6 +78,76 @@ export class SessionManager {
 
       CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
     `);
+
+    // Task execution tables
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS task_plans (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        user_message TEXT NOT NULL,
+        goal TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT '',
+        constraints_json TEXT NOT NULL DEFAULT '[]',
+        steps_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (status IN ('pending','running','completed','failed','cancelled','paused')),
+        current_step_index INTEGER NOT NULL DEFAULT 0,
+        total_complexity INTEGER,
+        estimated_duration TEXT,
+        started_at TEXT,
+        completed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_task_plans_session
+        ON task_plans(session_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS task_steps (
+        id TEXT PRIMARY KEY,
+        plan_id TEXT NOT NULL REFERENCES task_plans(id) ON DELETE CASCADE,
+        step_index INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (status IN ('pending','running','completed','failed','skipped')),
+        safety TEXT NOT NULL DEFAULT 'safe'
+          CHECK (safety IN ('safe','risky','dangerous')),
+        complexity TEXT NOT NULL DEFAULT 'simple'
+          CHECK (complexity IN ('simple','moderate','complex')),
+        dependencies_json TEXT NOT NULL DEFAULT '[]',
+        tool_calls_json TEXT NOT NULL DEFAULT '[]',
+        result_summary TEXT NOT NULL DEFAULT '',
+        error_message TEXT,
+        started_at TEXT,
+        completed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_task_steps_plan
+        ON task_steps(plan_id, step_index);
+
+      CREATE TABLE IF NOT EXISTS task_tool_calls (
+        id TEXT PRIMARY KEY,
+        step_id TEXT NOT NULL REFERENCES task_steps(id) ON DELETE CASCADE,
+        plan_id TEXT NOT NULL REFERENCES task_plans(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL,
+        request_json TEXT NOT NULL DEFAULT '{}',
+        response_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'success'
+          CHECK (status IN ('success','error','timeout')),
+        duration_ms INTEGER,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_task_tool_calls_step
+        ON task_tool_calls(step_id, created_at);
+
+      CREATE INDEX IF NOT EXISTS idx_task_tool_calls_plan
+        ON task_tool_calls(plan_id, created_at);
+
+      CREATE INDEX IF NOT EXISTS idx_task_tool_calls_name
+        ON task_tool_calls(tool_name, created_at);
+    `);
   }
 
   /**
@@ -282,6 +352,151 @@ export class SessionManager {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       messageCount: row.message_count,
+    };
+  }
+
+  // ============================================================
+  // Task Plan CRUD
+  // ============================================================
+
+  saveTaskPlan(plan: {
+    id: string; sessionId: string; userMessage: string; goal: string; scope: string;
+    constraints: string[]; stepsCount: number; status: string;
+    totalComplexity?: number; estimatedDuration?: string;
+  }): void {
+    this.db.prepare(`
+      INSERT INTO task_plans (id, session_id, user_message, goal, scope, constraints_json,
+        steps_count, status, total_complexity, estimated_duration, started_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      plan.id, plan.sessionId, plan.userMessage, plan.goal, plan.scope,
+      JSON.stringify(plan.constraints), plan.stepsCount, plan.status,
+      plan.totalComplexity ?? null, plan.estimatedDuration ?? null,
+      plan.status === 'running' ? new Date().toISOString() : null,
+      new Date().toISOString(),
+    );
+  }
+
+  saveTaskSteps(planId: string, steps: Array<{
+    id: string; index: number; title: string; description: string;
+    safety: string; complexity: string; dependencies: string[];
+  }>): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO task_steps (id, plan_id, step_index, title, description,
+        safety, complexity, dependencies_json, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `);
+    const now = new Date().toISOString();
+    const insertAll = this.db.transaction(() => {
+      for (const step of steps) {
+        stmt.run(
+          step.id, planId, step.index, step.title, step.description,
+          step.safety, step.complexity, JSON.stringify(step.dependencies), now,
+        );
+      }
+    });
+    insertAll();
+  }
+
+  updateTaskPlan(id: string, updates: {
+    status?: string; currentStepIndex?: number; completedAt?: string; startedAt?: string;
+  }): void {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    if (updates.status !== undefined) { sets.push('status = ?'); vals.push(updates.status); }
+    if (updates.currentStepIndex !== undefined) { sets.push('current_step_index = ?'); vals.push(updates.currentStepIndex); }
+    if (updates.completedAt !== undefined) { sets.push('completed_at = ?'); vals.push(updates.completedAt); }
+    if (updates.startedAt !== undefined) { sets.push('started_at = ?'); vals.push(updates.startedAt); }
+    if (sets.length === 0) return;
+    vals.push(id);
+    this.db.prepare(`UPDATE task_plans SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  }
+
+  updateTaskStep(id: string, updates: {
+    status?: string; resultSummary?: string; errorMessage?: string;
+    toolCallsJson?: string; startedAt?: string; completedAt?: string;
+  }): void {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    if (updates.status !== undefined) { sets.push('status = ?'); vals.push(updates.status); }
+    if (updates.resultSummary !== undefined) { sets.push('result_summary = ?'); vals.push(updates.resultSummary); }
+    if (updates.errorMessage !== undefined) { sets.push('error_message = ?'); vals.push(updates.errorMessage); }
+    if (updates.toolCallsJson !== undefined) { sets.push('tool_calls_json = ?'); vals.push(updates.toolCallsJson); }
+    if (updates.startedAt !== undefined) { sets.push('started_at = ?'); vals.push(updates.startedAt); }
+    if (updates.completedAt !== undefined) { sets.push('completed_at = ?'); vals.push(updates.completedAt); }
+    if (sets.length === 0) return;
+    vals.push(id);
+    this.db.prepare(`UPDATE task_steps SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  }
+
+  batchInsertToolCalls(calls: Array<{
+    id: string; stepId: string; planId: string; toolName: string;
+    requestJson: string; responseJson: string; status: string; durationMs: number;
+  }>): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO task_tool_calls (id, step_id, plan_id, tool_name, request_json,
+        response_json, status, duration_ms, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const now = new Date().toISOString();
+    const insertAll = this.db.transaction(() => {
+      for (const c of calls) {
+        stmt.run(c.id, c.stepId, c.planId, c.toolName, c.requestJson,
+          c.responseJson, c.status, c.durationMs, now);
+      }
+    });
+    insertAll();
+  }
+
+  getTaskPlan(planId: string): {
+    id: string; sessionId: string; userMessage: string; goal: string; scope: string;
+    constraints: string[]; stepsCount: number; status: string; currentStepIndex: number;
+    totalComplexity?: number; estimatedDuration?: string;
+    startedAt?: string; completedAt?: string; createdAt: string;
+  } | null {
+    const row = this.db.prepare(`SELECT * FROM task_plans WHERE id = ?`).get(planId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      sessionId: row.session_id as string,
+      userMessage: row.user_message as string,
+      goal: row.goal as string,
+      scope: row.scope as string,
+      constraints: JSON.parse(row.constraints_json as string),
+      stepsCount: row.steps_count as number,
+      status: row.status as string,
+      currentStepIndex: row.current_step_index as number,
+      totalComplexity: row.total_complexity as number | undefined,
+      estimatedDuration: row.estimated_duration as string | undefined,
+      startedAt: row.started_at as string | undefined,
+      completedAt: row.completed_at as string | undefined,
+      createdAt: row.created_at as string,
+    };
+  }
+
+  getTaskSteps(planId: string): unknown[] {
+    return this.db.prepare(
+      `SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`
+    ).all(planId) as unknown[];
+  }
+
+  getLatestTaskPlan(sessionId: string): {
+    id: string; sessionId: string; status: string; currentStepIndex: number;
+    stepsCount: number; startedAt?: string; completedAt?: string;
+  } | null {
+    const row = this.db.prepare(
+      `SELECT id, session_id, status, current_step_index, steps_count, started_at, completed_at
+       FROM task_plans WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`
+    ).get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      sessionId: row.session_id as string,
+      status: row.status as string,
+      currentStepIndex: row.current_step_index as number,
+      stepsCount: row.steps_count as number,
+      startedAt: row.started_at as string | undefined,
+      completedAt: row.completed_at as string | undefined,
     };
   }
 

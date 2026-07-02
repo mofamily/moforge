@@ -5,7 +5,7 @@ export interface WSMessage {
     | "intent_analyzed" | "plan_created"
     | "confirm_required" | "step_started" | "step_completed" | "step_failed"
     | "execution_completed" | "execution_suggestion"
-    | "task_plan" | "task_step" | "task_done" | "file_changed";
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "file_changed";
   content?: string;
   toolName?: string;
   toolCallId?: string;
@@ -18,13 +18,14 @@ export interface WSMessage {
   sessionId?: string;
   clientId?: string;
   hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
+  planId?: string;
   stepIndex?: number;
   stepDescription?: string;
   error?: string;
   safety?: string;
   reason?: string;
   summary?: string;
-  steps?: { id: string; title: string; status: string }[];
+  steps?: { id: string; index?: number; title: string; description?: string; status?: string; safety?: string; complexity?: string; dependencies?: string[] }[];
   stepId?: string;
   status?: string;
   detail?: string;

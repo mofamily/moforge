@@ -45,7 +45,7 @@ export interface AppConfig {
 
 export interface WSMessage {
   type: "text" | "tool_start" | "tool_end" | "error" | "done" | "confirm_required" | "context_hint"
-    | "task_plan" | "task_step" | "task_done" | "file_changed";
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "file_changed";
   content?: string;
   toolName?: string;
   toolCallId?: string;
@@ -56,9 +56,12 @@ export interface WSMessage {
   message?: string;
   confirmId?: string;
   hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
-  steps?: { id: string; title: string; status: string }[];
+  planId?: string;
+  steps?: { id: string; index?: number; title: string; description?: string; status?: string; safety?: string; complexity?: string; dependencies?: string[] }[];
   stepId?: string;
+  stepIndex?: number;
   status?: string;
   detail?: string;
+  reason?: string;
   filePath?: string;
 }
