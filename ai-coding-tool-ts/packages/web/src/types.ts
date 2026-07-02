@@ -42,7 +42,15 @@ export interface ActiveToolCall {
   result?: unknown;
 }
 
-export interface PendingConfirmation {
+export interface ChatInputImage {
+  id: string;
+  file: File;
+  dataUrl: string;
+}
+
+export type VisionContent =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } };
   confirmId: string;
   message: string;
   toolName?: string;

@@ -90,6 +90,16 @@ export const useSettingsStore = defineStore("settings", () => {
   const apiKey = computed(() => activeProvider.value?.apiKey || "");
 
   async function loadFromServer() {
+    // 优先从 localStorage 恢复（更快）
+    try {
+      const cached = localStorage.getItem("aitool-config");
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        settings.value = { ...settings.value, ...parsed };
+      }
+    } catch { /* ignore */ }
+
+    // 然后从服务端同步（可能更新）
     try {
       const res = await fetch("/api/config");
       if (res.ok) {
@@ -118,6 +128,27 @@ export const useSettingsStore = defineStore("settings", () => {
   function closeSettings() { isOpen.value = false; }
   function toggleSettings() { isOpen.value = !isOpen.value; }
 
+  function applyTheme() {
+    document.documentElement.setAttribute("data-theme", settings.value.theme);
+    localStorage.setItem("ai-tool-theme", settings.value.theme);
+  }
+
+  function toggleTheme() {
+    settings.value.theme = settings.value.theme === "dark" ? "light" : "dark";
+    applyTheme();
+    saveToServer();
+  }
+
+  function initTheme() {
+    const stored = localStorage.getItem("ai-tool-theme") as "dark" | "light" | null;
+    if (stored) {
+      settings.value.theme = stored;
+    } else if (window.matchMedia?.("(prefers-color-scheme: light)").matches) {
+      settings.value.theme = "light";
+    }
+    applyTheme();
+  }
+
   function updateSettings(partial: Partial<AppSettings>) {
     Object.assign(settings.value, partial);
   }
@@ -144,6 +175,9 @@ export const useSettingsStore = defineStore("settings", () => {
     openSettings,
     closeSettings,
     toggleSettings,
+    applyTheme,
+    toggleTheme,
+    initTheme,
     updateSettings,
     setActiveProvider,
     updateProvider,

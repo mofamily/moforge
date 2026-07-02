@@ -1,6 +1,6 @@
 <template>
-  <div class="chat-panel">
-    <div class="messages-container" ref="messagesEl">
+  <div class="chat-panel" :class="{ 'chat-panel--centered': !hasWorkspace }">
+    <div v-if="hasWorkspace" class="messages-container" ref="messagesEl">
       <div v-if="chatStore.messages.length === 0" class="empty-state">
         <div class="empty-icon">+</div>
         <p class="empty-title">开始新的对话</p>
@@ -16,7 +16,7 @@
       </div>
     </div>
 
-    <div v-if="chatStore.activeToolCalls.length > 0" class="active-tools-area">
+    <div v-if="hasWorkspace && chatStore.activeToolCalls.length > 0" class="active-tools-area">
       <div
         v-for="tc in chatStore.activeToolCalls"
         :key="tc.id"
@@ -28,27 +28,68 @@
       </div>
     </div>
 
-    <div class="input-area">
-      <textarea
-        ref="inputEl"
-        v-model="inputText"
-        class="message-input"
-        :placeholder="inputPlaceholder"
-        :disabled="agent.isRunning.value"
-        rows="1"
-        @keydown.enter.exact.prevent="handleSend"
-        @keydown.enter.shift.exact="inputText += '\n'"
-        @input="autoResize"
-      ></textarea>
-      <button
-        class="send-button"
-        :disabled="!inputText.trim() || agent.isRunning.value"
-        @click="handleSend"
-        :title="agent.isRunning.value ? '正在运行中' : '发送消息'"
-      >
-        <span v-if="agent.isRunning.value" class="stop-icon">&#9632;</span>
-        <span v-else>&#8594;</span>
-      </button>
+    <AgentStatusBar
+      v-if="hasWorkspace"
+      :is-running="agent.isRunning.value"
+      :elapsed="agent.elapsed.value"
+      :active-tool-name="agent.activeToolName.value"
+      :active-tool-status="agent.activeToolStatus.value"
+      @cancel="handleCancel"
+    />
+
+    <div class="input-area" :class="{ 'input-area--centered': !hasWorkspace }">
+      <div v-if="!hasWorkspace" class="center-content">
+        <div class="center-brand">
+          <svg class="center-logo" viewBox="0 0 64 64" fill="none">
+            <rect x="4" y="4" width="56" height="56" rx="16" stroke="currentColor" stroke-width="2.5"/>
+            <path d="M20 44V20l12 8-12 8" fill="currentColor" opacity="0.8"/>
+            <path d="M34 44V28h5l7 12V28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <h2 class="center-title">需要我做什么？</h2>
+        <p class="center-desc">描述你的编程任务，我会自动分析项目并开始工作</p>
+      </div>
+      <div class="input-row" :class="{ 'input-row--card': !hasWorkspace }">
+        <textarea
+          ref="inputEl"
+          v-model="inputText"
+          class="message-input"
+          :class="{ 'message-input--large': !hasWorkspace }"
+          :placeholder="inputPlaceholder"
+          :disabled="agent.isRunning.value"
+          rows="1"
+          @keydown.enter.exact.prevent="handleSend"
+          @keydown.enter.shift.exact="inputText += '\n'"
+          @input="autoResize"
+          @paste="handlePaste"
+        ></textarea>
+        <button
+          class="send-button"
+          :class="{ 'send-button--large': !hasWorkspace }"
+          :disabled="!inputText.trim() || agent.isRunning.value"
+          @click="handleSend"
+          :title="agent.isRunning.value ? '正在运行中' : '发送消息'"
+        >
+          <span v-if="agent.isRunning.value" class="stop-icon">&#9632;</span>
+          <svg v-else class="send-icon" viewBox="0 0 24 24" fill="none">
+            <path d="M5 12h14m0 0l-6-6m6 6l-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="hasWorkspace && chatStore.selectedImages.length > 0" class="image-preview-area">
+      <div v-for="img in chatStore.selectedImages" :key="img.id" class="image-thumb">
+        <img :src="img.dataUrl" :alt="img.file.name" />
+        <button class="image-remove-btn" @click="chatStore.removeImage(img.id)">&times;</button>
+      </div>
+    </div>
+
+    <div class="input-toolbar" :class="{ 'input-toolbar--centered': !hasWorkspace }">
+      <label class="upload-btn" title="上传图片">
+        &#128444;
+        <input type="file" accept="image/*" multiple hidden @change="handleImageSelect" />
+      </label>
     </div>
     <div v-if="agent.error.value" class="error-bar">
       <span>{{ agent.error.value }}</span>
@@ -66,17 +107,22 @@
 import { ref, nextTick, onMounted, onUnmounted, computed, watch } from "vue";
 import MessageBubble from "./MessageBubble.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import AgentStatusBar from "./AgentStatusBar.vue";
 import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
 import { useSettingsStore } from "../stores/settings";
+import { useProjectStore } from "../stores/project";
 
 const chatStore = useChatStore();
 const agent = useAgent();
 const settingsStore = useSettingsStore();
+const projectStore = useProjectStore();
 
 const inputText = ref("");
 const inputEl = ref<HTMLTextAreaElement>();
 const messagesEl = ref<HTMLElement>();
+
+const hasWorkspace = computed(() => !!projectStore.rootPath);
 
 const inputPlaceholder = computed(() => {
   const provider = settingsStore.activeProvider;
@@ -130,12 +176,60 @@ async function handleSend() {
     }
     return;
   }
+  const images = [...chatStore.selectedImages];
   inputText.value = "";
+  chatStore.clearImages();
   if (inputEl.value) {
     inputEl.value.style.height = "auto";
   }
-  await agent.sendMessage(text);
+  await agent.sendMessage(text, images.length > 0 ? images : undefined);
   scrollToBottom();
+}
+
+function handleCancel() {
+  agent.cancelRequest();
+}
+
+function handleImageSelect(e: Event) {
+  const input = e.target as HTMLInputElement;
+  if (!input.files) return;
+  for (let i = 0; i < input.files.length && chatStore.selectedImages.length < 5; i++) {
+    const file = input.files[i];
+    if (!file.type.startsWith("image/")) continue;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const id = crypto.randomUUID();
+      chatStore.addImage({
+        id,
+        file,
+        dataUrl: reader.result as string,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+  input.value = "";
+}
+
+function handlePaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item.type.startsWith("image/")) continue;
+    e.preventDefault();
+    const file = item.getAsFile();
+    if (!file) continue;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const id = crypto.randomUUID();
+      chatStore.addImage({
+        id,
+        file,
+        dataUrl: reader.result as string,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
 }
 
 function handleConfirmApprove() {
@@ -167,6 +261,48 @@ function scrollToBottom() {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.chat-panel--centered {
+  justify-content: center;
+  align-items: center;
+  padding: 0 48px;
+}
+
+.center-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 28px;
+  animation: slideUp 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.center-brand {
+  margin-bottom: 20px;
+}
+
+.center-logo {
+  width: 56px;
+  height: 56px;
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+.center-title {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0 0 10px;
+  letter-spacing: -0.02em;
+}
+
+.center-desc {
+  font-size: 15px;
+  color: var(--text-muted);
+  margin: 0;
+  line-height: 1.5;
+  max-width: 360px;
 }
 
 .messages-container {
@@ -182,36 +318,52 @@ function scrollToBottom() {
   justify-content: center;
   height: 100%;
   color: var(--text-muted);
+  padding: 48px 24px;
+  text-align: center;
 }
 
 .empty-icon {
-  font-size: 48px;
-  width: 80px;
-  height: 80px;
-  border: 2px dashed var(--border);
-  border-radius: 50%;
+  font-size: 36px;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 16px;
-  color: var(--text-muted);
+  margin-bottom: 20px;
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.08);
 }
 
 .empty-title {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
-  margin-bottom: 8px;
+  color: var(--text-primary);
+  margin-bottom: 6px;
 }
 
 .empty-desc {
   font-size: 14px;
+  color: var(--text-muted);
+  margin: 0;
 }
 
 .streaming-indicator {
-  padding: 8px 16px;
+  padding: 10px 16px;
   color: var(--text-muted);
   font-size: 12px;
-  font-style: italic;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.streaming-indicator::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
 .active-tools-area {
@@ -230,10 +382,12 @@ function scrollToBottom() {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 12px;
   font-family: var(--font-mono);
   border: 1px solid var(--border);
+  background: var(--bg-primary);
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
 
 .active-tool-item.tool-running {
@@ -272,11 +426,39 @@ function scrollToBottom() {
 
 .input-area {
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
   padding: 12px 24px 16px;
   border-top: 1px solid var(--border);
   background: var(--bg-primary);
+}
+
+.input-area--centered {
+  border-top: none;
+  padding: 0;
+  width: 100%;
+  max-width: 680px;
+  align-items: center;
+}
+
+.input-row {
+  display: flex;
+  align-items: flex-end;
   gap: 8px;
+  width: 100%;
+}
+
+.input-row--card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 6px 8px 6px 20px;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+
+.input-row--card:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.15), 0 2px 16px rgba(0, 0, 0, 0.12);
 }
 
 .message-input {
@@ -292,10 +474,28 @@ function scrollToBottom() {
   outline: none;
   max-height: 200px;
   line-height: 1.5;
+  transition: border-color 0.2s ease;
+}
+
+.input-row--card .message-input {
+  border: none;
+  background: transparent;
+  padding: 8px 0;
+  font-size: 15px;
+  border-radius: 0;
+}
+
+.message-input--large {
+  font-size: 16px;
+  padding: 12px 0;
 }
 
 .message-input:focus {
   border-color: var(--accent);
+}
+
+.input-row--card .message-input:focus {
+  border-color: transparent;
 }
 
 .message-input::placeholder {
@@ -306,7 +506,7 @@ function scrollToBottom() {
   width: 40px;
   height: 40px;
   border-radius: var(--radius);
-  border: 1px solid var(--accent);
+  border: none;
   background: var(--accent);
   color: var(--bg-tertiary);
   font-size: 18px;
@@ -314,17 +514,36 @@ function scrollToBottom() {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background var(--transition);
+  transition: background 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
   flex-shrink: 0;
+}
+
+.send-button--large {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
 }
 
 .send-button:hover:not(:disabled) {
   background: var(--accent-hover);
+  transform: scale(1.05);
+  box-shadow: 0 2px 8px rgba(var(--accent-rgb), 0.3);
+}
+
+.send-button:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .send-button:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.send-icon {
+  width: 18px;
+  height: 18px;
 }
 
 .stop-icon {
@@ -349,5 +568,74 @@ function scrollToBottom() {
   font-size: 14px;
   font-weight: 700;
   padding: 2px 8px;
+}
+
+.image-preview-area {
+  display: flex;
+  gap: 8px;
+  padding: 0 24px 8px;
+  flex-wrap: wrap;
+}
+
+.image-thumb {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.image-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-remove-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+}
+
+.input-toolbar {
+  display: flex;
+  align-items: center;
+  padding: 0 24px 8px;
+}
+
+.input-toolbar--centered {
+  justify-content: center;
+  width: 100%;
+  max-width: 680px;
+}
+
+.upload-btn {
+  cursor: pointer;
+  font-size: 18px;
+  opacity: 0.6;
+  transition: opacity var(--transition);
+}
+
+.upload-btn:hover {
+  opacity: 1;
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 </style>

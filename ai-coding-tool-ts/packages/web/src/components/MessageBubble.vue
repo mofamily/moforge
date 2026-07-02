@@ -8,6 +8,15 @@
       <CodeBlock v-if="hasCodeBlocks" :content="message.content" />
       <div v-else class="message-text" v-html="renderText(message.content)"></div>
     </div>
+    <div v-if="message.images && message.images.length > 0" class="message-images">
+      <img
+        v-for="(img, idx) in message.images"
+        :key="idx"
+        :src="img.dataUrl"
+        class="message-image"
+        loading="lazy"
+      />
+    </div>
     <div v-if="message.toolCalls && message.toolCalls.length > 0" class="tool-calls">
       <ToolCallCard
         v-for="tc in message.toolCalls"
@@ -230,5 +239,20 @@ function formatResultOutput(output: string): string {
   padding: 8px 12px;
   color: var(--danger);
   font-size: 12px;
+}
+
+.message-images {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.message-image {
+  max-width: 240px;
+  max-height: 180px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  object-fit: contain;
 }
 </style>

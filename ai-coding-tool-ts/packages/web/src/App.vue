@@ -2,16 +2,16 @@
   <div class="app-container">
     <aside class="sidebar">
       <div class="sidebar-header">
-        <h2 class="app-title">AI 编程助手</h2>
+        <h2 class="app-title">任务处理</h2>
         <span class="version">v0.1.0</span>
       </div>
       <FileTree />
-      <SessionList />
+      <TaskPanel />
     </aside>
     <main class="main-area">
       <StatusBar />
       <div class="main-content">
-        <ChatPanel ref="chatPanelRef" />
+        <ChatPanel />
         <CodeEditor
           v-if="projectStore.selectedFile"
           :file-path="projectStore.selectedFile"
@@ -21,20 +21,8 @@
       </div>
     </main>
     <aside class="right-panel">
-      <div class="right-tabs">
-        <button
-          class="right-tab"
-          :class="{ active: rightTab === 'task' }"
-          @click="rightTab = 'task'"
-        >任务</button>
-        <button
-          class="right-tab"
-          :class="{ active: rightTab === 'preview' }"
-          @click="rightTab = 'preview'"
-        >预览</button>
-      </div>
-      <TaskPanel v-show="rightTab === 'task'" />
-      <FilePreviewPanel v-show="rightTab === 'preview'" ref="previewPanelRef" />
+      <div class="right-panel-header">预览</div>
+      <FilePreviewPanel ref="previewPanelRef" />
     </aside>
     <SettingsPanel
       v-if="settingsStore.isOpen"
@@ -44,13 +32,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { ref, watch, onMounted } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import FileTree from "./components/FileTree.vue";
 import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
-import SessionList from "./components/SessionList.vue";
 import TaskPanel from "./components/TaskPanel.vue";
 import FilePreviewPanel from "./components/FilePreviewPanel.vue";
 import { useSettingsStore } from "./stores/settings";
@@ -58,15 +45,17 @@ import { useProjectStore } from "./stores/project";
 
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
-const chatPanelRef = ref();
 const previewPanelRef = ref<InstanceType<typeof FilePreviewPanel>>();
-const rightTab = ref<"task" | "preview">("task");
 
 watch(() => projectStore.selectedFile, (fp) => {
   if (fp && previewPanelRef.value) {
     previewPanelRef.value.openFile(fp);
-    rightTab.value = "preview";
   }
+});
+
+onMounted(async () => {
+  settingsStore.initTheme();
+  await settingsStore.loadFromServer();
 });
 </script>
 
@@ -134,29 +123,11 @@ watch(() => projectStore.selectedFile, (fp) => {
   overflow: hidden;
 }
 
-.right-tabs {
-  display: flex;
-  border-bottom: 1px solid var(--border);
-}
-
-.right-tab {
-  flex: 1;
-  padding: 8px 0;
-  font-size: 12px;
+.right-panel-header {
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-muted);
-  background: none;
-  border: none;
-  cursor: pointer;
-  text-align: center;
-  border-bottom: 2px solid transparent;
-}
-
-.right-tab.active {
-  color: var(--text-primary);
-  border-bottom-color: var(--accent);
-}
-
-.right-tab:hover {
-  color: var(--text-primary);
+  border-bottom: 1px solid var(--border);
 }
 </style>

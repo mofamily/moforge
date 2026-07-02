@@ -67,8 +67,7 @@ async function setWorkspace() {
 }
 
 async function createDefaultWorkspace() {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const defaultPath = `/tmp/workspace-${timestamp}`;
+  const defaultPath = "/workspace";
   const sessionId = sessionStore.activeSessionId;
   try {
     const res = await fetch("/api/project/init", {
@@ -83,7 +82,7 @@ async function createDefaultWorkspace() {
       workspaceInput.value = data.rootPath;
     }
   } catch {
-    projectStore.setProject(defaultPath, `workspace-${timestamp}`, "default");
+    // ignore
   }
 }
 
@@ -93,6 +92,8 @@ onMounted(() => {
     if (projectStore.rootPath) {
       workspaceInput.value = projectStore.rootPath;
       projectStore.loadFileTree();
+    } else {
+      createDefaultWorkspace();
     }
   });
 });

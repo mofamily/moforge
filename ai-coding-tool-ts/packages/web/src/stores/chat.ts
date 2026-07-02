@@ -7,12 +7,13 @@
  */
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
-import type { ActiveToolCall, PendingConfirmation } from "../types";
+import type { ActiveToolCall, PendingConfirmation, ChatInputImage } from "../types";
 
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system" | "tool";
   content: string;
+  images?: { dataUrl: string }[];
   toolCalls?: { id: string; function: { name: string; arguments: string } }[];
   toolResults?: { name: string; result: { success: boolean; output?: string; error?: string } }[];
   timestamp: number;
@@ -24,6 +25,7 @@ export const useChatStore = defineStore("chat", () => {
   const isStreaming = ref(false);
   const activeToolCalls = ref<ActiveToolCall[]>([]);
   const pendingConfirmation = ref<PendingConfirmation | null>(null);
+  const selectedImages = ref<ChatInputImage[]>([]);
 
   const lastMessage = computed(() => messages.value[messages.value.length - 1]);
 
@@ -96,11 +98,24 @@ export const useChatStore = defineStore("chat", () => {
     pendingConfirmation.value = confirm;
   }
 
+  function addImage(img: ChatInputImage) {
+    selectedImages.value.push(img);
+  }
+
+  function removeImage(id: string) {
+    selectedImages.value = selectedImages.value.filter((img) => img.id !== id);
+  }
+
+  function clearImages() {
+    selectedImages.value = [];
+  }
+
   return {
     messages,
     isStreaming,
     activeToolCalls,
     pendingConfirmation,
+    selectedImages,
     lastMessage,
     addMessage,
     updateMessage,
@@ -114,5 +129,8 @@ export const useChatStore = defineStore("chat", () => {
     updateActiveToolCall,
     removeActiveToolCall,
     setPendingConfirmation,
+    addImage,
+    removeImage,
+    clearImages,
   };
 });

@@ -15,6 +15,9 @@
       </span>
     </div>
     <div class="sb-right">
+      <button class="sb-btn" @click="settingsStore.toggleTheme()" :title="themeBtnTitle">
+        {{ themeBtnIcon }}
+      </button>
       <button class="sb-btn" @click="settingsStore.toggleSettings" title="设置">
         #
       </button>
@@ -34,6 +37,9 @@ const agent = useAgent();
 const agentReady = computed(() => agent.isReady.value);
 
 const activeId = ref(settingsStore.settings.activeProvider);
+
+const themeBtnIcon = computed(() => settingsStore.settings.theme === "dark" ? "\u2600" : "\u263D");
+const themeBtnTitle = computed(() => settingsStore.settings.theme === "dark" ? "切换亮色主题" : "切换暗色主题");
 
 watch(() => settingsStore.settings.activeProvider, (id) => {
   activeId.value = id;

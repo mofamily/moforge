@@ -11,11 +11,14 @@ import { useSessionStore } from "../stores/session";
 import { useProjectStore } from "../stores/project";
 import { useTaskStore } from "../stores/task";
 import { createChatWS } from "../api/chat";
-import type { WSMessage } from "../types";
+import type { WSMessage, ChatInputImage, VisionContent } from "../types";
 
 export function useAgent() {
   const isReady = ref(true);
   const isRunning = ref(false);
+  const elapsed = ref(0);
+  const activeToolName = ref("");
+  const activeToolStatus = ref("");
   const error = ref<string | null>(null);
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
@@ -24,6 +27,19 @@ export function useAgent() {
   const taskStore = useTaskStore();
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
+  let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+
+  function startElapsedTimer() {
+    elapsed.value = 0;
+    elapsedTimer = setInterval(() => { elapsed.value += 0.1; }, 100);
+  }
+
+  function stopElapsedTimer() {
+    if (elapsedTimer) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  }
 
   function initialize() {
     isReady.value = true;
@@ -41,22 +57,23 @@ export function useAgent() {
       sessionId = session.id;
     }
 
-    // 确保 workspace 已初始化（无论是新会话还是已有会话）
+    projectStore.setSessionId(sessionId);
+
     if (!projectStore.rootPath) {
-      projectStore.setSessionId(sessionId);
       try {
         const metaRes = await fetch(`/api/sessions/${sessionId}`);
         if (metaRes.ok) {
           const meta = await metaRes.json();
-          if (meta.projectPath) {
+          const wsPath = meta.projectPath || "/workspace";
+          if (wsPath) {
             const initRes = await fetch("/api/project/init", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: meta.projectPath, workspaceId: sessionId }),
+              body: JSON.stringify({ path: wsPath, workspaceId: sessionId }),
             });
             if (initRes.ok) {
               const data = await initRes.json();
-              projectStore.setProject(data.rootPath, data.name, data.type);
+              projectStore.setProject(data.rootPath || wsPath, data.name || "workspace", data.type || "unknown");
               projectStore.setFiles(data.files || []);
             }
           }
@@ -67,7 +84,7 @@ export function useAgent() {
     return sessionId;
   }
 
-  async function sendMessage(content: string) {
+  async function sendMessage(content: string, images?: ChatInputImage[]) {
     if (isRunning.value) return;
 
     const provider = settingsStore.activeProvider;
@@ -76,11 +93,28 @@ export function useAgent() {
       return;
     }
 
+    const messageContent: string | VisionContent[] = images && images.length > 0
+      ? [
+          { type: "text" as const, text: content },
+          ...images.map((img): VisionContent => ({
+            type: "image_url",
+            image_url: { url: img.dataUrl, detail: "auto" },
+          })),
+        ]
+      : content;
+
     const sessionId = await ensureSessionId();
 
-    chatStore.addMessage({ role: "user", content });
+    chatStore.addMessage({
+      role: "user",
+      content,
+      images: images?.map((img) => ({ dataUrl: img.dataUrl })),
+    });
     chatStore.setStreaming(true);
     isRunning.value = true;
+    startElapsedTimer();
+    activeToolName.value = "";
+    activeToolStatus.value = "";
     error.value = null;
 
     const assistantId = chatStore.addMessage({
@@ -103,9 +137,12 @@ export function useAgent() {
           {
             const tcId = msg.toolCallId || crypto.randomUUID();
             const needsApproval = msg.requiresApproval || false;
+            const tName = msg.toolName || "未知工具";
+            activeToolName.value = tName;
+            activeToolStatus.value = needsApproval ? "awaiting_approval" : "running";
             chatStore.addActiveToolCall({
               id: tcId,
-              name: msg.toolName || "未知工具",
+              name: tName,
               params: msg.params,
               riskLevel: msg.riskLevel || "safe",
               requiresApproval: needsApproval,
@@ -198,6 +235,9 @@ export function useAgent() {
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           isRunning.value = false;
+          stopElapsedTimer();
+          activeToolName.value = "";
+          activeToolStatus.value = "";
           currentWS?.close();
           currentWS = null;
           break;
@@ -215,7 +255,7 @@ export function useAgent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sessionId,
-          message: content,
+          message: messageContent,
           config: {
             providerId: provider.id,
             apiKey: provider.apiKey,
@@ -239,6 +279,7 @@ export function useAgent() {
       });
       chatStore.setStreaming(false);
       isRunning.value = false;
+      stopElapsedTimer();
       currentWS?.close();
       currentWS = null;
     }
@@ -252,6 +293,9 @@ export function useAgent() {
     }
     error.value = null;
     isRunning.value = false;
+    stopElapsedTimer();
+    activeToolName.value = "";
+    activeToolStatus.value = "";
     chatStore.setStreaming(false);
   }
 
@@ -282,6 +326,9 @@ export function useAgent() {
   return {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
+    elapsed: readonly(elapsed),
+    activeToolName: readonly(activeToolName),
+    activeToolStatus: readonly(activeToolStatus),
     error: readonly(error),
     initialize,
     sendMessage,
