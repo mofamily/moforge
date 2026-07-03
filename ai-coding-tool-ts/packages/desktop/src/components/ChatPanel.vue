@@ -101,6 +101,16 @@ function scrollToBottom() {
     }
   });
 }
+
+function approveConfirmation() {
+  agent.confirmResponse(true);
+}
+
+function cancelConfirmation() {
+  agent.confirmResponse(false);
+}
+
+defineExpose({ approveConfirmation, cancelConfirmation });
 </script>
 
 <style scoped>

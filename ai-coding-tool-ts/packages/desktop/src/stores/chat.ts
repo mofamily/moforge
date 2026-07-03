@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { Message, ToolCall, ToolResult } from "@ai-tool/core";
+import type { PendingConfirmation } from "../types";
 
 export interface ChatMessage {
   id: string;
@@ -17,6 +18,7 @@ export const useChatStore = defineStore("chat", () => {
   const isStreaming = ref(false);
   const currentStreamContent = ref("");
   const activeToolCalls = ref<Map<string, { name: string; status: "running" | "success" | "error" }>>(new Map());
+  const pendingConfirmation = ref<PendingConfirmation | null>(null);
 
   const lastMessage = computed(() => messages.value[messages.value.length - 1]);
 
@@ -66,11 +68,16 @@ export const useChatStore = defineStore("chat", () => {
     currentStreamContent.value = content;
   }
 
+  function setPendingConfirmation(confirm: PendingConfirmation | null) {
+    pendingConfirmation.value = confirm;
+  }
+
   return {
     messages,
     isStreaming,
     currentStreamContent,
     activeToolCalls,
+    pendingConfirmation,
     lastMessage,
     addMessage,
     updateMessage,
@@ -80,5 +87,6 @@ export const useChatStore = defineStore("chat", () => {
     clearMessages,
     setStreaming,
     setCurrentStreamContent,
+    setPendingConfirmation,
   };
 });

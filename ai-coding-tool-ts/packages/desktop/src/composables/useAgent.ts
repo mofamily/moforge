@@ -10,6 +10,7 @@ import { ref, readonly } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useTaskStore } from "../stores/task";
+import { useProjectStore } from "../stores/project";
 import { createChatWS } from "../api/chat";
 import type { WSMessage } from "../types";
 
@@ -20,37 +21,17 @@ export function useAgent() {
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
   const taskStore = useTaskStore();
+  const projectStore = useProjectStore();
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
   let activeToolCallId: string | null = null;
-  const pendingApproval = ref<string | null>(null);
 
-  /** Tool approval dialog — resolves when user clicks approve/deny */
-  async function requestToolApproval(message: string): Promise<boolean> {
-    pendingApproval.value = message;
-    return new Promise((resolve) => {
-      const approve = () => {
-        pendingApproval.value = null;
-        if (currentWS) currentWS.send(JSON.stringify({ type: "tool_approval_response", approved: true }));
-        resolve(true);
-        cleanup();
-      };
-      const deny = () => {
-        pendingApproval.value = null;
-        if (currentWS) currentWS.send(JSON.stringify({ type: "tool_approval_response", approved: false }));
-        resolve(false);
-        cleanup();
-      };
-      const cleanup = () => {
-        window.removeEventListener("keydown", escHandler);
-      };
-      const escHandler = (e: KeyboardEvent) => {
-        if (e.key === "Escape") deny();
-      };
-      window.addEventListener("keydown", escHandler);
-      // @ts-expect-error custom events for UI dialog
-      window.__toolApprovalCallbacks = { approve, deny };
-    });
+  function confirmResponse(approved: boolean) {
+    const confirm = chatStore.pendingConfirmation;
+    if (currentWS && confirm) {
+      currentWS.send(JSON.stringify({ type: "tool_approval_response", approved, confirmId: confirm.confirmId }));
+    }
+    chatStore.setPendingConfirmation(null);
   }
 
   async function sendMessage(content: string) {
@@ -83,7 +64,12 @@ export function useAgent() {
           chatStore.appendToLastAssistant(msg.content || "");
           break;
         case "tool_approval_request":
-          requestToolApproval(msg.message || "Allow this tool to run?");
+          chatStore.setPendingConfirmation({
+            confirmId: msg.confirmId || crypto.randomUUID(),
+            message: msg.message || "Allow this tool to run?",
+            toolName: msg.toolName,
+            riskLevel: msg.riskLevel || "safe",
+          });
           break;
         case "tool_start":
           activeToolCallId = chatStore.addToolCall(msg.toolName || "");
@@ -132,10 +118,19 @@ export function useAgent() {
         case "task_done":
           taskStore.setDone();
           break;
+        case "file_changed":
+          projectStore.loadFileTree();
+          if (msg.filePath) {
+            projectStore.loadFileContent(msg.filePath);
+          }
+          break;
       }
     });
 
     try {
+      // 等待 WebSocket 连接就绪后再发 HTTP 请求，防止 task_plan 等早期事件丢失
+      await currentWS.wsReady;
+
       const res = await fetch("/api/chat/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -193,10 +188,10 @@ export function useAgent() {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
     error: readonly(error),
-    pendingApproval: readonly(pendingApproval),
     sendMessage,
     cancelRequest,
     clearError,
+    confirmResponse,
     initialize,
   };
 }
