@@ -20,7 +20,10 @@
         <p>点击文件树中的文件可在此预览</p>
       </div>
       <div v-else class="fpp-editor">
-        <pre class="fpp-code"><code>{{ activeContent || '加载中...' }}</code></pre>
+        <div v-if="isLoading" class="fpp-loading">
+          <p>加载中...</p>
+        </div>
+        <pre v-else class="fpp-code"><code>{{ activeContent || '(空文件)' }}</code></pre>
       </div>
     </div>
   </div>
@@ -42,7 +45,13 @@ const activeFilePath = ref<string | null>(null);
 
 const activeContent = computed(() => {
   if (!activeFilePath.value) return "";
-  return projectStore.fileContent[activeFilePath.value] || "";
+  const content = projectStore.fileContent[activeFilePath.value];
+  return content !== undefined ? content : "";
+});
+
+const isLoading = computed(() => {
+  if (!activeFilePath.value || openFiles.value.length === 0) return false;
+  return projectStore.fileContent[activeFilePath.value] === undefined;
 });
 
 function openFile(filePath: string) {
@@ -158,6 +167,16 @@ defineExpose({ openFile });
 .fpp-editor {
   height: 100%;
   overflow: auto;
+}
+
+.fpp-loading {
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.fpp-loading p {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .fpp-code {

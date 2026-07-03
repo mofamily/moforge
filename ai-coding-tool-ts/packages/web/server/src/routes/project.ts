@@ -4,22 +4,26 @@ import { join, basename } from "path";
 
 export const projectRouter = Router();
 
-function buildFileTree(dir: string, basePath: string): any[] {
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "target", ".git", ".next", ".turbo", "__pycache__", ".cache", "coverage", "tmp"]);
+const MAX_DEPTH = 3;
+
+function buildFileTree(dir: string, basePath: string, depth: number = 0): any[] {
+  if (depth >= MAX_DEPTH) return [];
   const entries = readdirSync(dir, { withFileTypes: true });
   return entries
-    .filter((e) => !e.name.startsWith(".") && e.name !== "node_modules")
+    .filter((e) => !e.name.startsWith(".") && !SKIP_DIRS.has(e.name))
     .map((e) => {
       const fullPath = join(dir, e.name);
       const relativePath = fullPath.replace(basePath + "/", "");
       if (e.isDirectory()) {
         try {
-          const children = buildFileTree(fullPath, basePath);
+          const children = buildFileTree(fullPath, basePath, depth + 1);
           return {
             path: relativePath,
             name: e.name,
             type: "directory",
             children,
-            expanded: children.length < 10,
+            expanded: depth < 1 && children.length < 20,
           };
         } catch {
           return { path: relativePath, name: e.name, type: "directory", children: [], expanded: false };
