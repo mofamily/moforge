@@ -20,7 +20,7 @@
           </div>
           <input
             v-else
-            ref="renameInput"
+            :ref="(el) => { renameInput = el as HTMLInputElement | null }"
             v-model="renameText"
             class="sl-item-input"
             @blur="finishRename(session.id)"
@@ -56,7 +56,7 @@ const settingsStore = useSettingsStore();
 
 const renamingId = ref<string | null>(null);
 const renameText = ref("");
-const renameInput = ref<HTMLInputElement>();
+const renameInput = ref<HTMLInputElement | null>(null);
 
 function handleNewSession() {
   const provider = settingsStore.activeProvider;
