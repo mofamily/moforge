@@ -66,3 +66,25 @@
   - 用户明确说"提交"/"push"等指令时才能执行 git 操作
   - 用户说"推送"/"提交"等词不等于指示立即 git push/commit，必须向用户确认意思
   - 完成开发后只告知修改了哪些文件及变更概要，让用户自行决定提交时机
+
+### AI 编程工具 - 构建与启动命令
+- Date: 2026-07-02
+- Context: Agent 在执行 Agent UX 增强功能开发时发现
+- Category: 构建编译
+- Instructions:
+  - 根目录 `ai-coding-tool-ts/`，使用 npm workspaces（core/cli/desktop/web）
+  - 构建 core：`npm run build -w packages/core`（编译到 dist/）
+  - 构建 web（前端 Vite + 后端 Express 合并在 web 包内）：`npm run build -w packages/web`
+  - 完整构建：`npm run build:all`
+  - Web 开发服务器：`npm run dev:web`（端口 5173），或 `node start.js`（Express 端口 3000）
+
+### AI 编程工具 - 服务端配置文件
+- Date: 2026-07-02
+- Context: Agent 在排查千问 API 连接失败时发现
+- Category: 环境配置
+- Instructions:
+  - 服务端配置文件路径：`~/.ai-coding-tool/config.json`
+  - 包含 `activeProvider`、各 provider 的 `apiKey`/`baseURL`/`model` 等字段
+  - `loadFromServer()` 方法定义在 `settings.ts` store，需要在 `App.vue` onMounted 显式调用才会加载服务端配置
+  - 加载优先级：localStorage 恢复 → 服务端 `/api/config` 接口覆盖
+  - API key 测试方法：`curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer <KEY>" <BASE_URL>/models`
