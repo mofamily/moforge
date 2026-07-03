@@ -11,11 +11,11 @@ export interface SessionInfo {
 }
 
 export const sessionApi = {
-  list: () => api.get<SessionInfo[]>("/sessions"),
+  list: () => api.get<SessionInfo[]>("/workspaces"),
   create: (data: { name: string; projectPath?: string; model?: string }) =>
-    api.post<SessionInfo>("/sessions", data),
-  get: (id: string) => api.get<SessionInfo>(`/sessions/${id}`),
+    api.post<SessionInfo>("/workspaces", data),
+  get: (id: string) => api.get<SessionInfo>(`/workspaces/${id}`),
   update: (id: string, data: Partial<SessionInfo>) =>
-    api.put<SessionInfo>(`/sessions/${id}`, data),
-  delete: (id: string) => api.delete(`/sessions/${id}`),
+    api.put<SessionInfo>(`/workspaces/${id}`, data),
+  delete: (id: string) => api.delete(`/workspaces/${id}`),
 };

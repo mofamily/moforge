@@ -20,7 +20,7 @@ export function createApp() {
   app.use(express.json());
 
   app.use("/api/chat", chatRouter);
-  app.use("/api/sessions", sessionRouter);
+  app.use("/api/workspaces", sessionRouter);
   app.use("/api/project", projectRouter);
   app.use("/api/config", configRouter);
 

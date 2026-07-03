@@ -11,6 +11,8 @@ let TopicDetector: any = null;
 let PostProcessor: any = null;
 let IntentAnalyzer: any = null;
 let TaskPlanner: any = null;
+let AutoConfirmGate: any = null;
+let Evaluator: any = null;
 let RagService: any = null;
 let OpenAIEmbeddingProvider: any = null;
 let configStore: any = null;
@@ -37,6 +39,8 @@ async function loadCore() {
   PostProcessor = (core as any).PostProcessor;
   IntentAnalyzer = (core as any).IntentAnalyzer;
   TaskPlanner = (core as any).TaskPlanner;
+  AutoConfirmGate = (core as any).AutoConfirmGate;
+  Evaluator = (core as any).Evaluator;
 }
 
 export interface StoredMessage {
@@ -69,6 +73,8 @@ export class AgentService extends EventEmitter {
   private initialized_ = false;
   private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string }>();
   private sessionManager: any = null;
+  private sessionSteps = new Map<string, Map<string, { status: string; detail?: string; result?: string }>>();
+  private sessionIntents = new Map<string, { goal: string; riskLevel: string }>();
 
   private getSessionMgr(): any {
     if (!this.sessionManager && getSessionManagerFn) {
@@ -331,6 +337,10 @@ export class AgentService extends EventEmitter {
       try {
         const analyzer = new IntentAnalyzer(provider);
         const intent = await analyzer.analyze(message);
+        this.sessionIntents.set(sessionId, {
+          goal: intent.goal || message,
+          riskLevel: intent.scope?.riskLevel || 'medium',
+        });
         const planner = new TaskPlanner(provider);
         const rawPlan = await planner.plan(intent);
         if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
@@ -351,6 +361,25 @@ export class AgentService extends EventEmitter {
             })),
           };
           useExecutePlan = true;
+
+          if (AutoConfirmGate) {
+            const execConfig = {
+              mode: 'direct' as const,
+              autoConfirm: { safeOperations: true, destructiveOperations: false, complexityThreshold: 7 },
+              interrupt: { enabled: false, atAnyStep: false },
+              evaluate: { autoSuggest: false, maxIterations: 3 },
+            };
+            const gate = new AutoConfirmGate(execConfig);
+            const { confirmed, pending } = gate.checkAll(plan.steps);
+            if (pending.length > 0) {
+              for (const step of pending) {
+                step.requiresConfirm = true;
+                step.confirmReason = step.safety === 'dangerous'
+                  ? `危险操作需要确认: ${step.description}`
+                  : `复杂度超过阈值: ${step.description}`;
+              }
+            }
+          }
         }
       } catch { /* task planning is optional */ }
     }
@@ -435,6 +464,17 @@ export class AgentService extends EventEmitter {
     }
 
     if (event.type === "task_step") {
+      let steps = this.sessionSteps.get(sessionId);
+      if (!steps) {
+        steps = new Map();
+        this.sessionSteps.set(sessionId, steps);
+      }
+      steps.set(event.stepId, {
+        status: event.status,
+        detail: event.detail,
+        result: event.result,
+      });
+
       this.emit("agentEvent", sessionId, {
         type: "task_step",
         planId: event.planId,
@@ -463,6 +503,51 @@ export class AgentService extends EventEmitter {
         type: "task_done",
         planId: event.planId,
       } as any);
+
+      if (Evaluator) {
+        const steps = this.sessionSteps.get(sessionId);
+        const intent = this.sessionIntents.get(sessionId);
+        if (steps && intent && steps.size > 0) {
+          const stepsList = Array.from(steps.entries()).map(([id, step], idx) => ({
+            index: idx,
+            id,
+            description: step.detail || `Step ${id}`,
+            status: (step.status === 'completed' ? 'completed' :
+                     step.status === 'failed' ? 'failed' : 'skipped') as any,
+          }));
+          const succeeded = stepsList.filter(s => s.status === 'completed').length;
+          const failed = stepsList.filter(s => s.status === 'failed').length;
+
+          const evaluationResult = {
+            goalAchieved: failed === 0,
+            steps: stepsList,
+            summary: { succeeded, failed, skipped: stepsList.length - succeeded - failed },
+          };
+
+          const configKey = this.sessionConfigKeys.get(sessionId);
+          const provider = configKey ? this.providerCache.get(configKey) : null;
+          if (provider) {
+            const sessionIntentData = { ...intent };
+            void (async () => {
+              try {
+                const evaluator = new Evaluator(provider, { maxAutoIterations: 3, autoSuggestEnabled: true });
+                const evalResult = await evaluator.evaluate(
+                  evaluationResult as any,
+                  { goal: sessionIntentData.goal, scope: { riskLevel: sessionIntentData.riskLevel }, constraints: [], missingInfo: [], files: [], operations: [] },
+                  0,
+                );
+                if (!evalResult.goalAchieved && evalResult.suggestions.length > 0) {
+                  for (const suggestion of evalResult.suggestions) {
+                    console.log(`[Evaluator] 待改进: ${suggestion}`);
+                  }
+                }
+              } catch { /* evaluator is best-effort */ }
+            })();
+          }
+        }
+        this.sessionSteps.delete(sessionId);
+        this.sessionIntents.delete(sessionId);
+      }
       return;
     }
 
