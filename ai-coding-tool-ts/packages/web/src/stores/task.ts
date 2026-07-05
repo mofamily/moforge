@@ -24,6 +24,7 @@ export const useTaskStore = defineStore("task", () => {
   const paused = ref(false);
   const pauseReason = ref("");
   const pauseMessage = ref("");
+  const planConfirming = ref(false);
 
   const pendingSteps = computed(() => steps.value.filter((s) => s.status === "pending" || s.status === "running"));
   const completedSteps = computed(() => steps.value.filter((s) => s.status === "completed" || s.status === "failed"));
@@ -40,6 +41,7 @@ export const useTaskStore = defineStore("task", () => {
     paused.value = false;
     pauseReason.value = "";
     pauseMessage.value = "";
+    planConfirming.value = false;
   }
 
   function updateStep(stepId: string, status: string, detail?: string, result?: string) {
@@ -60,6 +62,11 @@ export const useTaskStore = defineStore("task", () => {
   function setDone() {
     if (plan.value) plan.value.status = "completed";
     paused.value = false;
+    planConfirming.value = false;
+  }
+
+  function setPlanConfirming(confirming = true) {
+    planConfirming.value = confirming;
   }
 
   function resetRunning() {
@@ -74,11 +81,12 @@ export const useTaskStore = defineStore("task", () => {
     paused.value = false;
     pauseReason.value = "";
     pauseMessage.value = "";
+    planConfirming.value = false;
   }
 
   return {
-    plan, steps, paused, pauseReason, pauseMessage,
+    plan, steps, paused, pauseReason, pauseMessage, planConfirming,
     pendingSteps, completedSteps, progress, runningStep,
-    setPlan, updateStep, setPause, setDone, resetRunning, clear,
+    setPlan, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear,
   };
 });

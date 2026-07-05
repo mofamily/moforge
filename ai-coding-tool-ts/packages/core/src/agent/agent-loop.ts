@@ -57,6 +57,7 @@ export interface AgentLoopConfig {
   toolTimeout?: number;
   workspacePath?: string;
   requestApproval?: (message: string) => Promise<boolean>;
+  requestPlanApproval?: () => Promise<boolean>;
   ragService?: RagService;
   sessionId?: string;
   contextComposer?: ContextComposer;
@@ -72,6 +73,7 @@ export class AgentLoop {
   private toolTimeout: number;
   private workspacePath: string;
   private requestApproval?: (message: string) => Promise<boolean>;
+  private requestPlanApproval?: () => Promise<boolean>;
   private messages: Message[] = [];
   private state: AgentState = { turns: 0, maxTurns: 30, status: 'idle' };
   private projectRules: string | null = null;
@@ -105,6 +107,7 @@ export class AgentLoop {
     this.toolTimeout = config.toolTimeout || DEFAULT_CONFIG.agent.toolTimeout;
     this.workspacePath = config.workspacePath || process.cwd();
     this.requestApproval = config.requestApproval;
+    this.requestPlanApproval = config.requestPlanApproval;
     this.state.maxTurns = this.maxTurns;
     this.projectContext = new ProjectContextManager(this.workspacePath);
     this.ragService = config.ragService || null;
@@ -607,6 +610,24 @@ export class AgentLoop {
         dependencies: s.dependencies,
       })),
     };
+
+    if (this.requestPlanApproval) {
+      yield {
+        type: 'task_plan_confirm',
+        planId: plan.id,
+        stepsCount: plan.steps.length,
+      };
+
+      const approved = await this.requestPlanApproval();
+      if (!approved) {
+        yield {
+          type: 'task_done',
+          planId: plan.id,
+          status: 'cancelled',
+        };
+        return;
+      }
+    }
 
     // 2. 逐步执行
     for (let i = 0; i < plan.steps.length; i++) {

@@ -214,6 +214,9 @@ export function useAgent() {
             })));
           }
           break;
+        case "task_plan_confirm":
+          taskStore.setPlanConfirming();
+          break;
         case "task_step":
           if (msg.stepId) {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
@@ -223,7 +226,11 @@ export function useAgent() {
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
           break;
         case "task_done":
-          taskStore.setDone();
+          if (msg.status === "cancelled") {
+            taskStore.clear();
+          } else {
+            taskStore.setDone();
+          }
           break;
         case "file_changed":
           projectStore.loadFileTree();
@@ -319,6 +326,16 @@ export function useAgent() {
     chatStore.setPendingConfirmation(null);
   }
 
+  function planConfirmResponse(approved: boolean) {
+    if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
+      currentWS.ws.send(JSON.stringify({ type: "plan_confirm_result", approved }));
+    }
+    taskStore.setPlanConfirming(false);
+    if (!approved) {
+      taskStore.clear();
+    }
+  }
+
   function clearError() {
     error.value = null;
   }
@@ -334,6 +351,7 @@ export function useAgent() {
     sendMessage,
     cancelRequest,
     confirmResponse,
+    planConfirmResponse,
     clearError,
   };
 }

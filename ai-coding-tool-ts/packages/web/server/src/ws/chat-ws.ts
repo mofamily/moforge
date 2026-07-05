@@ -43,6 +43,9 @@ export function setupWebSocket(httpServer: Server) {
         if (msg.type === "confirm_result") {
           agentService.confirmApproval(msg.confirmId, msg.approved);
         }
+        if (msg.type === "plan_confirm_result") {
+          agentService.approvePlan(sessionId, msg.approved);
+        }
       } catch {
         // ignore malformed messages
       }

@@ -12,6 +12,14 @@
       <span v-if="taskStore.pauseMessage" class="pause-msg">{{ taskStore.pauseMessage }}</span>
     </div>
 
+    <div v-if="taskStore.planConfirming" class="confirm-banner">
+      <span class="confirm-label">确认执行此计划？</span>
+      <div class="confirm-actions">
+        <button class="btn-confirm" @click="handleConfirmPlan">确认执行</button>
+        <button class="btn-reject" @click="handleRejectPlan">取消</button>
+      </div>
+    </div>
+
     <div class="task-list">
       <div
         v-for="(step, idx) in taskStore.steps"
@@ -58,8 +66,10 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useTaskStore } from "../stores/task";
+import { useAgent } from "../composables/useAgent";
 
 const taskStore = useTaskStore();
+const { planConfirmResponse } = useAgent();
 const expandedId = ref<string | null>(null);
 
 function toggle(id: string) {
@@ -67,15 +77,23 @@ function toggle(id: string) {
 }
 
 function statusIcon(status: string): string {
-  switch (status) {
-    case "pending": return "○";
-    case "running": return "⟳";
-    case "completed": return "✓";
-    case "failed": return "✗";
-    case "skipped": return "→";
-    default: return "?";
+    switch (status) {
+      case "pending": return "○";
+      case "running": return "⟳";
+      case "completed": return "✓";
+      case "failed": return "✗";
+      case "skipped": return "→";
+      default: return "?";
+    }
   }
-}
+
+  function handleConfirmPlan() {
+    planConfirmResponse(true);
+  }
+
+  function handleRejectPlan() {
+    planConfirmResponse(false);
+  }
 </script>
 
 <style scoped>
@@ -138,6 +156,56 @@ function statusIcon(status: string): string {
   font-size: 11px;
   color: #92400e;
   word-break: break-word;
+}
+
+.confirm-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: #dbeafe;
+  border-bottom: 1px solid #3b82f6;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.confirm-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e40af;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-confirm {
+  padding: 4px 12px;
+  font-size: 12px;
+  border: none;
+  border-radius: 4px;
+  background: #3b82f6;
+  color: #fff;
+  cursor: pointer;
+}
+
+.btn-confirm:hover {
+  background: #2563eb;
+}
+
+.btn-reject {
+  padding: 4px 12px;
+  font-size: 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  background: #fff;
+  color: #374151;
+  cursor: pointer;
+}
+
+.btn-reject:hover {
+  background: #f3f4f6;
 }
 
 .task-list {

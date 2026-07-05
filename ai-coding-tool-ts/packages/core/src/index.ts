@@ -117,9 +117,10 @@ export type AgentEvent =
   | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } }
   // Task plan events
   | { type: 'task_plan'; planId: string; steps: TaskStepEvent[] }
+  | { type: 'task_plan_confirm'; planId: string; stepsCount: number }
   | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string }
   | { type: 'task_pause'; planId: string; stepId: string; reason: string; message: string }
-  | { type: 'task_done'; planId: string };
+  | { type: 'task_done'; planId: string; status?: string };
 
 export interface TaskStepEvent {
   id: string;

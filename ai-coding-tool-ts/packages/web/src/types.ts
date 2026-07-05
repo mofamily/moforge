@@ -5,7 +5,7 @@ export interface WSMessage {
     | "intent_analyzed" | "plan_created"
     | "confirm_required" | "step_started" | "step_completed" | "step_failed"
     | "execution_completed" | "execution_suggestion"
-    | "task_plan" | "task_step" | "task_done" | "task_pause" | "file_changed";
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed";
   content?: string;
   toolName?: string;
   toolCallId?: string;
@@ -30,6 +30,7 @@ export interface WSMessage {
   status?: string;
   detail?: string;
   filePath?: string;
+  stepsCount?: number;
 }
 
 export interface ActiveToolCall {
@@ -51,6 +52,8 @@ export interface ChatInputImage {
 export type VisionContent =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } };
+
+export interface PendingConfirmation {
   confirmId: string;
   message: string;
   toolName?: string;

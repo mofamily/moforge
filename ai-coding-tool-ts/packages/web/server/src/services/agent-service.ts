@@ -72,6 +72,7 @@ export class AgentService extends EventEmitter {
   private embeddingProvider: any = null;
   private initialized_ = false;
   private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string }>();
+  private pendingPlanConfirmations = new Map<string, { resolve: (approved: boolean) => void }>();
   private sessionManager: any = null;
   private sessionSteps = new Map<string, Map<string, { status: string; detail?: string; result?: string }>>();
   private sessionIntents = new Map<string, { goal: string; riskLevel: string }>();
@@ -154,6 +155,11 @@ export class AgentService extends EventEmitter {
         this.pendingConfirmations.delete(confirmId);
       }
     }
+    const planEntry = this.pendingPlanConfirmations.get(sessionId);
+    if (planEntry) {
+      planEntry.resolve(false);
+      this.pendingPlanConfirmations.delete(sessionId);
+    }
     const mgr = this.getSessionMgr();
     if (mgr) {
       mgr.deleteSession(sessionId);
@@ -164,6 +170,14 @@ export class AgentService extends EventEmitter {
     const entry = this.pendingConfirmations.get(confirmId);
     if (entry) {
       this.pendingConfirmations.delete(confirmId);
+      entry.resolve(approved);
+    }
+  }
+
+  approvePlan(sessionId: string, approved: boolean): void {
+    const entry = this.pendingPlanConfirmations.get(sessionId);
+    if (entry) {
+      this.pendingPlanConfirmations.delete(sessionId);
       entry.resolve(approved);
     }
   }
@@ -291,6 +305,12 @@ export class AgentService extends EventEmitter {
         });
       };
 
+      const requestPlanApproval = (): Promise<boolean> => {
+        return new Promise((resolve) => {
+          this.pendingPlanConfirmations.set(sessionId, { resolve });
+        });
+      };
+
       agent = new AgentLoop({
         provider,
         toolRegistry: registry,
@@ -299,6 +319,7 @@ export class AgentService extends EventEmitter {
         toolTimeout: config.toolTimeout || 120,
         workspacePath: projectPath,
         requestApproval: approvalFn,
+        requestPlanApproval,
         contextComposer: composer,
         postProcessor,
         sessionId,
@@ -463,6 +484,15 @@ export class AgentService extends EventEmitter {
       return;
     }
 
+    if (event.type === "task_plan_confirm") {
+      this.emit("agentEvent", sessionId, {
+        type: "task_plan_confirm",
+        planId: event.planId,
+        stepsCount: event.stepsCount,
+      } as any);
+      return;
+    }
+
     if (event.type === "task_step") {
       let steps = this.sessionSteps.get(sessionId);
       if (!steps) {
@@ -502,6 +532,7 @@ export class AgentService extends EventEmitter {
       this.emit("agentEvent", sessionId, {
         type: "task_done",
         planId: event.planId,
+        status: event.status,
       } as any);
 
       if (Evaluator) {
