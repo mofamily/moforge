@@ -197,7 +197,7 @@ public class AgentLoopImpl {
             }
 
             projectContext.detectProject();
-            messages.add(new Message("system", getSystemPrompt(projectRules), null, null));
+            messages.add(new Message("system", buildSystemPrompt(projectRules), null, null));
         }
 
         String augmentedMessage = augmentWithRag(userMessage);
@@ -467,10 +467,7 @@ public class AgentLoopImpl {
                 }
             }
             projectContext.detectProject();
-            messages.add(new Message("system", getSystemPrompt(projectRules), null, null));
-        }
-
-        this.status = "planning";
+            messages.add(new Message("system", buildSystemPrompt(projectRules), null, null));
 
         // 发出 task_plan 事件
         List<TaskPlanEvent.TaskStepInfo> stepInfos = new ArrayList<>();
@@ -581,6 +578,51 @@ public class AgentLoopImpl {
         }
 
         return prompt;
+    }
+
+    /**
+     * 使用 ContextComposer 构建增强版系统提示词（含项目上下文和对话线程摘要）。
+     */
+    private String buildSystemPrompt(String projectRules) {
+        return getSystemPrompt(projectRules)
+            + buildProjectContext()
+            + buildThreadSummary();
+    }
+
+    private String buildProjectContext() {
+        try {
+            var dir = new java.io.File(workspacePath);
+            String[] fileNames = dir.list();
+            if (fileNames == null || fileNames.length == 0) return "";
+            ContextComposer.ProjectInfo info = contextComposer.detectProject(
+                workspacePath, Arrays.asList(fileNames));
+            if (info.language == null && info.framework == null) return "";
+            StringBuilder sb = new StringBuilder("\n## Project Context\n");
+            sb.append("Workspace: ").append(workspacePath).append("\n");
+            if (info.language != null) sb.append("Language: ").append(info.language).append("\n");
+            if (info.framework != null) sb.append("Framework: ").append(info.framework).append("\n");
+            if (info.buildTool != null) sb.append("Build tool: ").append(info.buildTool).append("\n");
+            if (info.packageManager != null) sb.append("Package manager: ").append(info.packageManager).append("\n");
+            return sb.toString();
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private String buildThreadSummary() {
+        if (messages.size() < 4) return "";
+        try {
+            List<String> texts = messages.stream()
+                .filter(m -> m.role() != null && !"system".equals(m.role()))
+                .map(m -> m.content() != null ? m.content() : "")
+                .collect(Collectors.toList());
+            if (texts.isEmpty()) return "";
+            List<ContextComposer.ThreadSummary> summaries = contextComposer.summarizeThreads(texts, turns);
+            if (summaries.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder("\n## Conversation History\n");
+            for (ContextComposer.ThreadSummary ts : summaries) {
+                sb.append("- ").append(ts.brief).append("\n");
+            }
+            return sb.toString();
+        } catch (Exception ignored) { return ""; }
     }
 
     /**

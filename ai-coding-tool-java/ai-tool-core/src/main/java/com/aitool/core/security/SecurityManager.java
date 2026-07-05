@@ -183,7 +183,7 @@ public class SecurityManager {
 
     /** 禁止写入/删除的敏感目录 */
     private static final Set<String> PROTECTED_DIRS = Set.of(
-        ".ssh", ".gnupg", ".aws", ".azure"
+        ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"
     );
 
     /** 运行时可扩展的允许命令（从 .aitoolrc 加载） */
@@ -284,12 +284,12 @@ public class SecurityManager {
             }
         }
 
-        // 禁止写入/删除敏感目录
-        if (("write".equals(operation) || "delete".equals(operation))
-                && resolvedStr.startsWith(System.getProperty("user.home"))) {
+        // 禁止读取/写入/删除敏感目录
+        if (resolvedStr.startsWith(System.getProperty("user.home"))) {
             for (String pd : PROTECTED_DIRS) {
                 if (resolvedStr.contains(pd)) {
-                    return "路径包含敏感目录，禁止" + ("delete".equals(operation) ? "删除" : "写入");
+                    String opLabel = "delete".equals(operation) ? "删除" : "write".equals(operation) ? "写入" : "读取";
+                    return "路径包含敏感目录 \"" + pd + "\"，禁止" + opLabel;
                 }
             }
         }

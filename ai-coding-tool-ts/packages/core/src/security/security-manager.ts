@@ -280,11 +280,13 @@ export function validatePath(
     }
   }
 
-  // 危险写入/删除操作需额外检查
-  if ((operation === 'write' || operation === 'delete') && resolved.startsWith(os.homedir())) {
+  // 敏感目录读写保护
+  if (resolved.startsWith(os.homedir())) {
     const protectedDirs = ['.ssh', '.gnupg', '.aws', '.azure', '.config/gcloud'];
-    if (protectedDirs.some((pd) => resolved.includes(pd))) {
-      return { allowed: false, reason: `路径包含敏感目录，禁止${operation === 'delete' ? '删除' : '写入'}` };
+    const matched = protectedDirs.find((pd) => resolved.includes(pd));
+    if (matched) {
+      const opLabel = operation === 'read' ? '读取' : operation === 'delete' ? '删除' : '写入';
+      return { allowed: false, reason: `路径包含敏感目录 "${matched}"，禁止${opLabel}` };
     }
   }
 
