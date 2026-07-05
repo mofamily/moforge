@@ -1,14 +1,11 @@
 package com.aitool.web.service;
 
-import com.aitool.core.agent.AgentEventHandler;
-import com.aitool.core.agent.AgentLoopImpl;
-import com.aitool.core.agent.TextEvent;
-import com.aitool.core.agent.ToolStartEvent;
-import com.aitool.core.agent.ToolEndEvent;
-import com.aitool.core.agent.ErrorEvent;
-import com.aitool.core.agent.DoneEvent;
+import com.aitool.core.agent.*;
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.llm.OpenAICompatibleProvider;
+import com.aitool.core.planning.ExecutionPlan;
+import com.aitool.core.planning.IntentAnalyzer;
+import com.aitool.core.planning.TaskPlanner;
 import com.aitool.core.tools.ToolRegistry;
 import com.aitool.core.tools.BashTool;
 import com.aitool.core.tools.FileTools;
@@ -105,25 +102,27 @@ public class AgentWebService {
                         System.getProperty("user.dir"));
                 agentLoop.setConfirmationCallback((toolName, confirmMsg) -> true);
 
-                AgentEventHandler handler = event -> {
-                    if (event instanceof TextEvent) {
-                        wsHandler.sendEvent(sessionId, "text",
-                                ((TextEvent) event).content(), null);
-                    } else if (event instanceof ToolStartEvent) {
-                        wsHandler.sendEvent(sessionId, "tool_start", null,
-                                ((ToolStartEvent) event).toolName());
-                    } else if (event instanceof ToolEndEvent) {
-                        wsHandler.sendEvent(sessionId, "tool_end", null,
-                                ((ToolEndEvent) event).toolName());
-                    } else if (event instanceof ErrorEvent) {
-                        wsHandler.sendEvent(sessionId, "error",
-                                ((ErrorEvent) event).message(), null);
-                    } else if (event instanceof DoneEvent) {
-                        wsHandler.sendEvent(sessionId, "done", null, null);
-                    }
-                };
+                AgentEventHandler handler = createEventHandler(sessionId);
 
-                agentLoop.run(message, handler);
+                // 尝试意图分析 + 任务规划
+                IntentAnalyzer analyzer = new IntentAnalyzer(provider);
+                TaskPlanner planner = new TaskPlanner(provider);
+                ExecutionPlan plan = null;
+                try {
+                    var intent = analyzer.analyze(message);
+                    var rawPlan = planner.plan(intent);
+                    if (rawPlan != null && rawPlan.getSteps() != null && !rawPlan.getSteps().isEmpty()) {
+                        plan = rawPlan;
+                    }
+                } catch (Exception e) {
+                    log.debug("Task planning skipped: {}", e.getMessage());
+                }
+
+                if (plan != null) {
+                    agentLoop.executePlan(message, plan, handler);
+                } else {
+                    agentLoop.run(message, handler);
+                }
             } catch (Exception e) {
                 log.error("[Agent] Error for session: {}", sessionId, e);
                 wsHandler.sendEvent(sessionId, "error", e.getMessage());
@@ -131,6 +130,43 @@ public class AgentWebService {
                 activeAgents.remove(sessionId);
             }
         }, executor);
+    }
+
+    private AgentEventHandler createEventHandler(String sessionId) {
+        return event -> {
+            if (event instanceof TextEvent) {
+                wsHandler.sendEvent(sessionId, "text", ((TextEvent) event).content(), null);
+            } else if (event instanceof ToolStartEvent e) {
+                wsHandler.sendEvent(sessionId, "tool_start", null, e.toolName());
+            } else if (event instanceof ToolEndEvent e) {
+                wsHandler.sendEvent(sessionId, "tool_end", null, e.toolName());
+            } else if (event instanceof ErrorEvent e) {
+                wsHandler.sendEvent(sessionId, "error", e.message(), null);
+            } else if (event instanceof DoneEvent) {
+                wsHandler.sendEvent(sessionId, "done", null, null);
+            }
+            // Task plan events
+            else if (event instanceof TaskPlanEvent e) {
+                wsHandler.sendTaskPlanEvent(sessionId, e.planId(), e.steps());
+            } else if (event instanceof TaskPlanConfirmEvent e) {
+                wsHandler.sendTaskPlanConfirmEvent(sessionId, e.planId(), e.stepsCount());
+            } else if (event instanceof TaskStepEvent e) {
+                wsHandler.sendTaskStepEvent(sessionId, e.planId(), e.stepId(),
+                    e.stepIndex(), e.status(), e.detail(), e.result());
+            } else if (event instanceof TaskPauseEvent e) {
+                wsHandler.sendTaskPauseEvent(sessionId, e.planId(), e.stepId(),
+                    e.reason(), e.message());
+            } else if (event instanceof TaskDoneEvent e) {
+                wsHandler.sendTaskDoneEvent(sessionId, e.planId(), e.status());
+            }
+            // Additional events
+            else if (event instanceof ToolApprovalRequestEvent e) {
+                wsHandler.sendEvent(sessionId, "confirm_required", e.message(), null);
+            } else if (event instanceof ContextInfoEvent e) {
+                wsHandler.sendEvent(sessionId, "context_info",
+                    String.format("topics=%s turns=%d", e.topicsReferenced(), e.turnsRetrieved().size()), null);
+            }
+        };
     }
 
     public void cancelAgent(String sessionId) {

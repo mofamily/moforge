@@ -9,6 +9,8 @@ import com.aitool.core.context.ContextComposer;
 import com.aitool.core.mcp.McpManager;
 import com.aitool.core.security.SecurityManager;
 import com.aitool.core.rag.RagService;
+import com.aitool.core.planning.ExecutionPlan;
+import com.aitool.core.planning.PlanStep;
 
 import java.nio.file.Path;
 import java.util.*;
@@ -80,11 +82,21 @@ public class AgentLoopImpl {
         this.projectContext = new ProjectContextManager(Path.of(workspacePath));
     }
 
+    /** 计划确认回调 */
+    private ConfirmationCallback planConfirmationCallback;
+
     /**
      * 设置工具确认回调 (危险操作需要用户手动批准)
      */
     public void setConfirmationCallback(ConfirmationCallback callback) {
         toolRegistry.setConfirmationCallback(callback);
+    }
+
+    /**
+     * 设置计划确认回调 (计划生成后等待用户确认)
+     */
+    public void setPlanConfirmationCallback(ConfirmationCallback callback) {
+        this.planConfirmationCallback = callback;
     }
 
     /**
@@ -431,6 +443,112 @@ public class AgentLoopImpl {
     public int getTurns() { return turns; }
     public String getStatus() { return status; }
 
+    /**
+     * 按计划逐步执行任务。
+     *
+     * 对应 TS 端 AgentLoop.executePlan()，实现相同的逐步执行逻辑：
+     * 1. 发出 task_plan 事件
+     * 2. 发出 task_plan_confirm 事件并等待用户确认
+     * 3. 逐步执行每个步骤
+     * 4. 每步独立 ReAct 子循环
+     */
+    public void executePlan(String userMessage, ExecutionPlan plan, AgentEventHandler handler) {
+        if (messages.isEmpty()) {
+            if (projectRules == null) {
+                aitoolrc = projectContext.loadAitoolrc();
+                projectRules = aitoolrc != null ? aitoolrc.behavior : null;
+            }
+            if (aitoolrc != null) {
+                if (aitoolrc.allowedCommands != null) {
+                    for (String cmd : aitoolrc.allowedCommands) SecurityManager.addAllowedCommand(cmd);
+                }
+                if (aitoolrc.allowedPaths != null) {
+                    for (String p : aitoolrc.allowedPaths) SecurityManager.addAllowedPath(p);
+                }
+            }
+            projectContext.detectProject();
+            messages.add(new Message("system", getSystemPrompt(projectRules), null, null));
+        }
+
+        this.status = "planning";
+
+        // 发出 task_plan 事件
+        List<TaskPlanEvent.TaskStepInfo> stepInfos = new ArrayList<>();
+        for (PlanStep s : plan.getSteps()) {
+            stepInfos.add(new TaskPlanEvent.TaskStepInfo(
+                s.getId(), s.getIndex(), s.getDescription(), s.getExpectedOutcome(),
+                s.getSafety(), s.getComplexity(), s.getDependencies()
+            ));
+        }
+        handler.onEvent(new TaskPlanEvent(plan.getId(), stepInfos));
+
+        // 计划确认
+        if (planConfirmationCallback != null) {
+            handler.onEvent(new TaskPlanConfirmEvent(plan.getId(), plan.getSteps().size()));
+            boolean approved;
+            try {
+                approved = planConfirmationCallback.requestApproval("task_plan_confirm",
+                    plan.getSteps().size() + " 个步骤，确认执行计划？");
+            } catch (Exception e) {
+                approved = false;
+            }
+            if (!approved) {
+                handler.onEvent(new TaskDoneEvent(plan.getId(), "cancelled"));
+                this.status = "done";
+                return;
+            }
+        }
+
+        // 逐步执行
+        for (int i = 0; i < plan.getSteps().size(); i++) {
+            PlanStep step = plan.getSteps().get(i);
+
+            // 检查依赖
+            if (step.getDependencies() != null && !step.getDependencies().isEmpty()) {
+                boolean allMet = step.getDependencies().stream().allMatch(depId ->
+                    plan.getSteps().stream().anyMatch(s ->
+                        s.getId().equals(depId) && "completed".equals(s.getStatus())
+                    )
+                );
+                if (!allMet) continue;
+            }
+
+            handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "running", null, null));
+            step.setStatus("running");
+
+            boolean success = false;
+            String lastError = "";
+
+            // ReAct 子循环
+            for (int attempt = 0; attempt < 3 && !success; attempt++) {
+                try {
+                    step.setStatus("running");
+                    handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "running",
+                        attempt > 0 ? "第 " + (attempt + 1) + " 次重试: " + lastError : null, null));
+
+                    runSingleStep(step.getDescription(), handler);
+                    success = true;
+                    step.setStatus("completed");
+                    handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "completed",
+                        attempt > 0 ? "第 " + (attempt + 1) + " 次重试成功" : null,
+                        "步骤完成"));
+                } catch (Exception e) {
+                    lastError = e.getMessage();
+                    step.setStatus("failed");
+                }
+            }
+
+            if (!success) {
+                step.setStatus("failed");
+                handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "failed",
+                    "重试 3 次后失败: " + lastError, null));
+            }
+        }
+
+        handler.onEvent(new TaskDoneEvent(plan.getId(), "completed"));
+        this.status = "done";
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> parseToolParams(ToolCall tc) {
         try {
@@ -463,5 +581,103 @@ public class AgentLoopImpl {
         }
 
         return prompt;
+    }
+
+    /**
+     * 执行单步骤的 ReAct 子循环。
+     *
+     * 将步骤描述作为子目标发给 LLM，运行最多 10 轮的 ReAct 循环。
+     */
+    private void runSingleStep(String stepGoal, AgentEventHandler handler) {
+        String augmentedMessage = augmentWithRag(stepGoal);
+        messages.add(new Message("user", augmentedMessage, null, null));
+
+        List<ToolDefinition> tools = toolRegistry.getDefinitions();
+
+        for (int turn = 0; turn < 10; turn++) {
+            try {
+                int estimated = provider.countTokens(messages, model);
+                if (estimated > maxContextTokens * 0.85) trimMessages();
+
+                ChatOptions options = new ChatOptions(model, 4096, 0.7,
+                    tools.isEmpty() ? null : tools, true);
+
+                StringBuilder fullContent = new StringBuilder();
+                List<ToolCall> finalToolCalls = new ArrayList<>();
+                CountDownLatch streamLatch = new CountDownLatch(1);
+                Flow.Publisher<ChatChunk> publisher = provider.chat(messages, options);
+
+                publisher.subscribe(new Flow.Subscriber<>() {
+                    private Flow.Subscription subscription;
+                    public void onSubscribe(Flow.Subscription s) { this.subscription = s; s.request(1); }
+                    public void onNext(ChatChunk chunk) {
+                        if (chunk.content() != null && !chunk.content().isEmpty()) {
+                            fullContent.append(chunk.content());
+                            handler.onEvent(new TextEvent(filterCredentials(chunk.content())));
+                        }
+                        if (chunk.toolCalls() != null && !chunk.toolCalls().isEmpty()) {
+                            finalToolCalls.clear();
+                            finalToolCalls.addAll(chunk.toolCalls());
+                        }
+                        if ("stop".equals(chunk.finishReason()) || "tool_calls".equals(chunk.finishReason())) {
+                            subscription.cancel();
+                            streamLatch.countDown();
+                            return;
+                        }
+                        subscription.request(1);
+                    }
+                    public void onError(Throwable t) {
+                        handler.onEvent(new ErrorEvent("步骤执行失败: " + t.getMessage()));
+                        streamLatch.countDown();
+                    }
+                    public void onComplete() { streamLatch.countDown(); }
+                });
+
+                streamLatch.await();
+
+                if (finalToolCalls.isEmpty() && !fullContent.isEmpty()) {
+                    messages.add(new Message("assistant", fullContent.toString(), null, null));
+                    indexTurn(stepGoal, fullContent.toString());
+                    return;
+                }
+
+                if (!finalToolCalls.isEmpty()) {
+                    messages.add(new Message("assistant",
+                        fullContent.isEmpty() ? "" : fullContent.toString(), null, finalToolCalls));
+
+                    for (ToolCall tc : finalToolCalls) {
+                        String toolName = tc.function().name();
+                        Map<String, Object> params = parseToolParams(tc);
+                        handler.onEvent(new ToolStartEvent(toolName, params));
+
+                        ToolResult result;
+                        try {
+                            result = CompletableFuture
+                                .supplyAsync(() -> toolRegistry.execute(toolName, params,
+                                    new ToolContext(workspacePath, "default")))
+                                .orTimeout(toolTimeoutMs, TimeUnit.MILLISECONDS)
+                                .join();
+                        } catch (CompletionException e) {
+                            var cause = e.getCause();
+                            result = new ToolResult(false, "",
+                                cause != null ? cause.getMessage() : "工具执行超时");
+                        } catch (Exception e) {
+                            result = new ToolResult(false, "", "工具执行异常: " + e.getMessage());
+                        }
+
+                        handler.onEvent(new ToolEndEvent(toolName, result));
+                        SecurityManager.logOperation(toolName, params.toString(),
+                            result.success(), result.success() ? result.output() : result.error());
+                        messages.add(new Message("tool",
+                            result.success() ? result.output() : "错误: " + result.error(), tc.id(), null));
+                    }
+                    continue;
+                }
+
+                return;
+            } catch (Exception e) {
+                throw new RuntimeException("步骤执行异常: " + e.getMessage(), e);
+            }
+        }
     }
 }

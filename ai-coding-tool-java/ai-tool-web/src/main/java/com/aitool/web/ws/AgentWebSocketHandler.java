@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.Map;
 import java.util.Set;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 
@@ -89,6 +90,74 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             String json = mapper.writeValueAsString(event);
             TextMessage msg = new TextMessage(json);
 
+            for (WebSocketSession client : clients) {
+                if (client.isOpen()) {
+                    try {
+                        client.sendMessage(msg);
+                    } catch (IOException e) {
+                        log.warn("[WS] Failed to send to client: {}", client.getId());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.error("[WS] Failed to serialize event", e);
+        }
+    }
+
+    public void sendTaskPlanEvent(String sessionId, String planId, List<?> steps) {
+        sendJsonEvent(sessionId, Map.of(
+            "type", "task_plan",
+            "planId", planId,
+            "steps", steps
+        ));
+    }
+
+    public void sendTaskPlanConfirmEvent(String sessionId, String planId, int stepsCount) {
+        sendJsonEvent(sessionId, Map.of(
+            "type", "task_plan_confirm",
+            "planId", planId,
+            "stepsCount", stepsCount
+        ));
+    }
+
+    public void sendTaskStepEvent(String sessionId, String planId, String stepId,
+                                   int stepIndex, String status, String detail, String result) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("type", "task_step");
+        data.put("planId", planId);
+        data.put("stepId", stepId);
+        data.put("stepIndex", stepIndex);
+        data.put("status", status);
+        if (detail != null) data.put("detail", detail);
+        if (result != null) data.put("result", result);
+        sendJsonEvent(sessionId, data);
+    }
+
+    public void sendTaskPauseEvent(String sessionId, String planId, String stepId,
+                                    String reason, String message) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("type", "task_pause");
+        data.put("planId", planId);
+        data.put("stepId", stepId);
+        data.put("reason", reason);
+        data.put("message", message);
+        sendJsonEvent(sessionId, data);
+    }
+
+    public void sendTaskDoneEvent(String sessionId, String planId, String status) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("type", "task_done");
+        data.put("planId", planId);
+        if (status != null) data.put("status", status);
+        sendJsonEvent(sessionId, data);
+    }
+
+    private void sendJsonEvent(String sessionId, Map<String, Object> data) {
+        Set<WebSocketSession> clients = sessionClients.get(sessionId);
+        if (clients == null) return;
+        try {
+            String json = mapper.writeValueAsString(data);
+            TextMessage msg = new TextMessage(json);
             for (WebSocketSession client : clients) {
                 if (client.isOpen()) {
                     try {
