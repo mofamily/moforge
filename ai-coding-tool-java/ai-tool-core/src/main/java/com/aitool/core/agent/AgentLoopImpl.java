@@ -15,6 +15,7 @@ import com.aitool.core.planning.PlanStep;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * Agent 循环实现 -- AI 编程工具的核心大脑。
@@ -468,6 +469,9 @@ public class AgentLoopImpl {
             }
             projectContext.detectProject();
             messages.add(new Message("system", buildSystemPrompt(projectRules), null, null));
+        }
+
+        this.status = "planning";
 
         // 发出 task_plan 事件
         List<TaskPlanEvent.TaskStepInfo> stepInfos = new ArrayList<>();

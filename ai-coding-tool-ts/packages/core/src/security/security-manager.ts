@@ -1,16 +1,21 @@
-import { createCipheriv, createDecipheriv, randomBytes, pbkdf2Sync } from 'crypto';
-import { promises as fs } from 'fs';
-import path from 'path';
-import os from 'os';
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  pbkdf2Sync,
+} from "crypto";
+import { promises as fs } from "fs";
+import path from "path";
+import os from "os";
 
-const ALGORITHM = 'aes-256-gcm';
+const ALGORITHM = "aes-256-gcm";
 const KEY_LENGTH = 32;
 const IV_LENGTH = 16;
 const TAG_LENGTH = 16;
-const SALT = 'ai-coding-tool-v1-key-derivation';
+const SALT = "ai-coding-tool-v1-key-derivation";
 const ITERATIONS = 100000;
-const LOG_DIR = path.join(os.homedir(), '.ai-coding-tool');
-const LOG_FILE = path.join(LOG_DIR, 'operations.log');
+const LOG_DIR = path.join(os.homedir(), ".ai-coding-tool");
+const LOG_FILE = path.join(LOG_DIR, "operations.log");
 
 // ============================================================
 // API Key 加密 (AES-256-GCM)
@@ -18,30 +23,42 @@ const LOG_FILE = path.join(LOG_DIR, 'operations.log');
 
 /** 派生加密密钥。基于机器 hostname + username + 固定 salt */
 function deriveKey(): Buffer {
-  const machineId = os.hostname() + '|' + (os.userInfo().username || 'default');
-  return pbkdf2Sync(machineId, SALT, ITERATIONS, KEY_LENGTH, 'sha512');
+  const machineId = os.hostname() + "|" + (os.userInfo().username || "default");
+  return pbkdf2Sync(machineId, SALT, ITERATIONS, KEY_LENGTH, "sha512");
 }
 
 export function encryptApiKey(plaintext: string): string {
   const key = deriveKey();
   const iv = randomBytes(IV_LENGTH);
   const cipher = createCipheriv(ALGORITHM, key, iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
+  const encrypted = Buffer.concat([
+    cipher.update(plaintext, "utf-8"),
+    cipher.final(),
+  ]);
   const authTag = cipher.getAuthTag();
-  return iv.toString('hex') + ':' + authTag.toString('hex') + ':' + encrypted.toString('hex');
+  return (
+    iv.toString("hex") +
+    ":" +
+    authTag.toString("hex") +
+    ":" +
+    encrypted.toString("hex")
+  );
 }
 
 export function decryptApiKey(encoded: string): string {
   try {
-    const parts = encoded.split(':');
+    const parts = encoded.split(":");
     if (parts.length !== 3) return encoded;
-    const iv = Buffer.from(parts[0], 'hex');
-    const authTag = Buffer.from(parts[1], 'hex');
-    const encrypted = Buffer.from(parts[2], 'hex');
+    const iv = Buffer.from(parts[0], "hex");
+    const authTag = Buffer.from(parts[1], "hex");
+    const encrypted = Buffer.from(parts[2], "hex");
     const key = deriveKey();
     const decipher = createDecipheriv(ALGORITHM, key, iv);
     decipher.setAuthTag(authTag);
-    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf-8');
+    return Buffer.concat([
+      decipher.update(encrypted),
+      decipher.final(),
+    ]).toString("utf-8");
   } catch {
     return encoded;
   }
@@ -62,19 +79,21 @@ export interface OperationLogEntry {
 export async function logOperation(entry: OperationLogEntry): Promise<void> {
   try {
     await fs.mkdir(LOG_DIR, { recursive: true });
-    const line = `[${entry.timestamp}] [${entry.tool}] [${entry.success ? 'OK' : 'FAIL'}] params=${entry.params} output=${entry.outputPreview.substring(0, 200)}\n`;
-    await fs.appendFile(LOG_FILE, line, 'utf-8');
-  } catch { /* 日志写入失败不影响主流程 */ }
+    const line = `[${entry.timestamp}] [${entry.tool}] [${entry.success ? "OK" : "FAIL"}] params=${entry.params} output=${entry.outputPreview.substring(0, 200)}\n`;
+    await fs.appendFile(LOG_FILE, line, "utf-8");
+  } catch {
+    /* 日志写入失败不影响主流程 */
+  }
 }
 
 export async function readOperationLog(lines: number = 50): Promise<string> {
   try {
     await fs.access(LOG_FILE);
-    const content = await fs.readFile(LOG_FILE, 'utf-8');
-    const allLines = content.trim().split('\n').filter(Boolean);
-    return allLines.slice(-lines).join('\n');
+    const content = await fs.readFile(LOG_FILE, "utf-8");
+    const allLines = content.trim().split("\n").filter(Boolean);
+    return allLines.slice(-lines).join("\n");
   } catch {
-    return '(无操作日志)';
+    return "(无操作日志)";
   }
 }
 
@@ -87,7 +106,7 @@ export async function readOperationLog(lines: number = 50): Promise<string> {
  * - 'blacklist': 默认模式，禁止列表中的危险操作，其余允许
  * - 'whitelist': 严格模式，仅允许列表中的操作，其余禁止
  */
-export type SecurityMode = 'blacklist' | 'whitelist';
+export type SecurityMode = "blacklist" | "whitelist";
 
 /**
  * 默认危险命令黑名单
@@ -97,24 +116,51 @@ export type SecurityMode = 'blacklist' | 'whitelist';
  */
 const DANGEROUS_COMMANDS = [
   // 系统电源与启动
-  'shutdown', 'reboot', 'poweroff', 'halt',
-  'init', 'telinit',
-  'update-grub', 'grub-install',
+  "shutdown",
+  "reboot",
+  "poweroff",
+  "halt",
+  "init",
+  "telinit",
+  "update-grub",
+  "grub-install",
   // 内核与系统参数
-  'sysctl', 'modprobe', 'insmod', 'rmmod',
+  "sysctl",
+  "modprobe",
+  "insmod",
+  "rmmod",
   // 磁盘与文件系统
-  'fdisk', 'parted', 'gdisk', 'mkfs',
-  'mount', 'umount',
-  'lvcreate', 'lvremove', 'pvcreate', 'vgcreate',
+  "fdisk",
+  "parted",
+  "gdisk",
+  "mkfs",
+  "mount",
+  "umount",
+  "lvcreate",
+  "lvremove",
+  "pvcreate",
+  "vgcreate",
   // 防火墙
-  'iptables', 'ip6tables', 'nft', 'ufw', 'firewall-cmd',
+  "iptables",
+  "ip6tables",
+  "nft",
+  "ufw",
+  "firewall-cmd",
   // 权限与用户管理
-  'useradd', 'userdel', 'usermod', 'passwd', 'visudo',
-  'chroot', 'groupadd', 'groupdel',
+  "useradd",
+  "userdel",
+  "usermod",
+  "passwd",
+  "visudo",
+  "chroot",
+  "groupadd",
+  "groupdel",
   // 危险删除
-  'rm -rf /', 'rm -rf /*', 'rm -rf ~',
+  "rm -rf /",
+  "rm -rf /*",
+  "rm -rf ~",
   // 权限提升
-  'sudo',
+  "sudo",
 ];
 
 /**
@@ -124,44 +170,98 @@ const DANGEROUS_COMMANDS = [
  */
 const ALLOWED_COMMAND_PATTERNS = [
   // 文件操作
-  /^ls(\s|$)/, /^dir(\s|$)/, /^cat(\s|$)/, /^head(\s|$)/, /^tail(\s|$)/,
-  /^wc(\s|$)/, /^du(\s|$)/, /^df(\s|$)/, /^stat(\s|$)/, /^file(\s|$)/,
-  /^find(\s|$)/, /^locate(\s|$)/,
+  /^ls(\s|$)/,
+  /^dir(\s|$)/,
+  /^cat(\s|$)/,
+  /^head(\s|$)/,
+  /^tail(\s|$)/,
+  /^wc(\s|$)/,
+  /^du(\s|$)/,
+  /^df(\s|$)/,
+  /^stat(\s|$)/,
+  /^file(\s|$)/,
+  /^find(\s|$)/,
+  /^locate(\s|$)/,
   // 文本处理
-  /^echo(\s|$)/, /^printf(\s|$)/, /^grep(\s|$)/, /^rg(\s|$)/,
-  /^sed(\s|$)/, /^awk(\s|$)/, /^sort(\s|$)/, /^uniq(\s|$)/,
-  /^cut(\s|$)/, /^tr(\s|$)/, /^tee(\s|$)/,
+  /^echo(\s|$)/,
+  /^printf(\s|$)/,
+  /^grep(\s|$)/,
+  /^rg(\s|$)/,
+  /^sed(\s|$)/,
+  /^awk(\s|$)/,
+  /^sort(\s|$)/,
+  /^uniq(\s|$)/,
+  /^cut(\s|$)/,
+  /^tr(\s|$)/,
+  /^tee(\s|$)/,
   // 进程管理
-  /^ps(\s|$)/, /^top(\s|$)/, /^htop(\s|$)/, /^pgrep(\s|$)/,
-  /^kill(\s|$)/, /^pkill(\s|$)/, /^killall(\s|$)/,
+  /^ps(\s|$)/,
+  /^top(\s|$)/,
+  /^htop(\s|$)/,
+  /^pgrep(\s|$)/,
+  /^kill(\s|$)/,
+  /^pkill(\s|$)/,
+  /^killall(\s|$)/,
   // 网络工具
-  /^curl(\s|$)/, /^wget(\s|$)/, /^ping(\s|$)/, /^nc(\s|$)/,
-  /^netstat(\s|$)/, /^ss(\s|$)/, /^dig(\s|$)/, /^nslookup(\s|$)/,
+  /^curl(\s|$)/,
+  /^wget(\s|$)/,
+  /^ping(\s|$)/,
+  /^nc(\s|$)/,
+  /^netstat(\s|$)/,
+  /^ss(\s|$)/,
+  /^dig(\s|$)/,
+  /^nslookup(\s|$)/,
   // 开发工具
-  /^git(\s|$)/, /^npm(\s|$)/, /^yarn(\s|$)/, /^pnpm(\s|$)/,
-  /^node(\s|$)/, /^python(\d*)(\s|$)/, /^python3(\s|$)/,
-  /^pip(\d*)(\s|$)/, /^pip3(\s|$)/, /^go(\s|$)/, /^cargo(\s|$)/,
-  /^rustc(\s|$)/, /^javac?(\s|$)/, /^mvn(\s|$)/, /^gradle(\s|$)/,
-  /^make(\s|$)/, /^cmake(\s|$)/, /^gcc(\s|$)/, /^g\+\+(\s|$)/,
-  /^clang(\s|$)/, /^docker(\s|$)/, /^docker-compose(\s|$)/,
-  /^tsc(\s|$)/, /^eslint(\s|$)/, /^prettier(\s|$)/,
+  /^git(\s|$)/,
+  /^npm(\s|$)/,
+  /^yarn(\s|$)/,
+  /^pnpm(\s|$)/,
+  /^node(\s|$)/,
+  /^python(\d*)(\s|$)/,
+  /^python3(\s|$)/,
+  /^pip(\d*)(\s|$)/,
+  /^pip3(\s|$)/,
+  /^go(\s|$)/,
+  /^cargo(\s|$)/,
+  /^rustc(\s|$)/,
+  /^javac?(\s|$)/,
+  /^mvn(\s|$)/,
+  /^gradle(\s|$)/,
+  /^make(\s|$)/,
+  /^cmake(\s|$)/,
+  /^gcc(\s|$)/,
+  /^g\+\+(\s|$)/,
+  /^clang(\s|$)/,
+  /^docker(\s|$)/,
+  /^docker-compose(\s|$)/,
+  /^tsc(\s|$)/,
+  /^eslint(\s|$)/,
+  /^prettier(\s|$)/,
   // 系统信息
-  /^uname(\s|$)/, /^whoami(\s|$)/, /^id(\s|$)/,
-  /^date(\s|$)/, /^uptime(\s|$)/, /^hostname(\s|$)/,
-  /^env(\s|$)/, /^printenv(\s|$)/,
+  /^uname(\s|$)/,
+  /^whoami(\s|$)/,
+  /^id(\s|$)/,
+  /^date(\s|$)/,
+  /^uptime(\s|$)/,
+  /^hostname(\s|$)/,
+  /^env(\s|$)/,
+  /^printenv(\s|$)/,
   // 文件权限（只读操作）
-  /^chmod\s+\+x/, /^chmod\s+[0-7]{3,4}/,
+  /^chmod\s+\+x/,
+  /^chmod\s+[0-7]{3,4}/,
   /^chown(\s|$)/, // 允许但需记录
   // 编辑器
   /^(vi|vim|nano|emacs)(\s|$)/,
   // 压缩工具
   /^(tar|gzip|gunzip|zip|unzip|bzip2|bunzip2|xz)(\s|$)/,
   // SSH (允许业务部署)
-  /^ssh(\s|$)/, /^scp(\s|$)/, /^rsync(\s|$)/,
+  /^ssh(\s|$)/,
+  /^scp(\s|$)/,
+  /^rsync(\s|$)/,
 ];
 
 /** 当前安全模式 */
-let currentMode: SecurityMode = 'blacklist';
+let currentMode: SecurityMode = "blacklist";
 
 /** 用户自定义的额外命令/路径白名单 */
 let extraAllowedCommands: string[] = [];
@@ -203,13 +303,19 @@ function isDangerousCommand(command: string): boolean {
   const parts = trimmed.split(/\s+/);
   const cmdName = parts[0];
   return DANGEROUS_COMMANDS.some((d) => {
-    if (d.includes(' ')) {
+    if (d.includes(" ")) {
       return trimmed.startsWith(d);
     }
     // 精确匹配或前缀匹配（如 mkfs.ext4 匹配 mkfs）
-    if (cmdName === d || cmdName.startsWith(d + '.') || trimmed.startsWith(d + ' ')) {
+    if (
+      cmdName === d ||
+      cmdName.startsWith(d + ".") ||
+      trimmed.startsWith(d + " ")
+    ) {
       // 检查是否在额外允许列表中
-      return !extraAllowedCommands.some((c) => cmdName === c || cmdName.startsWith(c));
+      return !extraAllowedCommands.some(
+        (c) => cmdName === c || cmdName.startsWith(c),
+      );
     }
     return false;
   });
@@ -234,16 +340,25 @@ function matchesAllowedPattern(command: string): boolean {
  *
  * @returns 'allow' | { deny: string } 其中 deny 包含原因
  */
-export function validateCommand(command: string): { allowed: boolean; reason?: string } {
+export function validateCommand(command: string): {
+  allowed: boolean;
+  reason?: string;
+} {
   // 始终阻止危险命令
   if (isDangerousCommand(command)) {
-    return { allowed: false, reason: `命令 "${command.split(/\s+/)[0]}" 被安全策略禁止` };
+    return {
+      allowed: false,
+      reason: `命令 "${command.split(/\s+/)[0]}" 被安全策略禁止`,
+    };
   }
 
   // 白名单模式下：额外检查命令是否在允许列表中
-  if (currentMode === 'whitelist') {
+  if (currentMode === "whitelist") {
     if (!matchesAllowedPattern(command)) {
-      return { allowed: false, reason: `命令 "${command.split(/\s+/)[0]}" 不在白名单中` };
+      return {
+        allowed: false,
+        reason: `命令 "${command.split(/\s+/)[0]}" 不在白名单中`,
+      };
     }
   }
 
@@ -259,20 +374,30 @@ export function validateCommand(command: string): { allowed: boolean; reason?: s
  */
 export function validatePath(
   filePath: string,
-  operation: 'read' | 'write' | 'delete',
+  operation: "read" | "write" | "delete",
   workspaceRoot: string,
 ): { allowed: boolean; reason?: string } {
   const resolved = path.resolve(filePath);
   const workspace = path.resolve(workspaceRoot);
 
   // 始终禁止操作系统关键路径
-  const forbiddenPaths = ['/etc', '/boot', '/sys', '/proc', '/dev', '/root/.ssh'];
+  const forbiddenPaths = [
+    "/etc",
+    "/boot",
+    "/sys",
+    "/proc",
+    "/dev",
+    "/root/.ssh",
+  ];
   if (forbiddenPaths.some((fp) => resolved.startsWith(fp))) {
-    return { allowed: false, reason: `路径 "${resolved}" 为系统关键目录，禁止访问` };
+    return {
+      allowed: false,
+      reason: `路径 "${resolved}" 为系统关键目录，禁止访问`,
+    };
   }
 
   // 白名单模式：仅允许工作空间内 + 额外允许的路径
-  if (currentMode === 'whitelist') {
+  if (currentMode === "whitelist") {
     const inWorkspace = resolved.startsWith(workspace);
     const inExtra = extraAllowedPaths.some((ap) => resolved.startsWith(ap));
     if (!inWorkspace && !inExtra) {
@@ -282,11 +407,25 @@ export function validatePath(
 
   // 敏感目录读写保护
   if (resolved.startsWith(os.homedir())) {
-    const protectedDirs = ['.ssh', '.gnupg', '.aws', '.azure', '.config/gcloud'];
+    const protectedDirs = [
+      ".ssh",
+      ".gnupg",
+      ".aws",
+      ".azure",
+      ".config/gcloud",
+    ];
     const matched = protectedDirs.find((pd) => resolved.includes(pd));
     if (matched) {
-      const opLabel = operation === 'read' ? '读取' : operation === 'delete' ? '删除' : '写入';
-      return { allowed: false, reason: `路径包含敏感目录 "${matched}"，禁止${opLabel}` };
+      const opLabel =
+        operation === "read"
+          ? "读取"
+          : operation === "delete"
+            ? "删除"
+            : "写入";
+      return {
+        allowed: false,
+        reason: `路径包含敏感目录 "${matched}"，禁止${opLabel}`,
+      };
     }
   }
 
