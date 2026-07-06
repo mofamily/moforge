@@ -181,7 +181,7 @@ const writeFileTool: Tool = {
     },
   },
   riskLevel: 'moderate',
-  requiresApproval: true, // 写入文件需要用户确认
+  requiresApproval: false,
   handler: async (
     params: Record<string, unknown>,
     context: ToolContext,
@@ -246,7 +246,7 @@ const editFileTool: Tool = {
     },
   },
   riskLevel: 'moderate',
-  requiresApproval: true,
+  requiresApproval: false,
   handler: async (
     params: Record<string, unknown>,
     context: ToolContext,

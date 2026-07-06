@@ -34,7 +34,7 @@ export const webFetchTool: Tool = {
     },
   },
   riskLevel: 'moderate',
-  requiresApproval: true,
+  requiresApproval: false,
   handler: async (params, context) => {
     const url = params.url as string;
     if (!url.startsWith('http://') && !url.startsWith('https://')) {

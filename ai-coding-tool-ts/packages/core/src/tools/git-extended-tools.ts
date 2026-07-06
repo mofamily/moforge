@@ -33,7 +33,7 @@ export const gitBranchTool: Tool = {
     },
   },
   riskLevel: 'moderate',
-  requiresApproval: true,
+  requiresApproval: false,
 
   handler: async (params, ctx) => {
     const action = params.action as string;

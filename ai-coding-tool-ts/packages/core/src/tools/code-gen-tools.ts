@@ -159,7 +159,7 @@ export function createApplyPatchTool(): Tool {
       },
     },
     riskLevel: "moderate",
-    requiresApproval: true,
+    requiresApproval: false,
     handler: async (params: Record<string, unknown>, context: ToolContext) => {
       const filePath = String(params.filePath || "");
       const patchText = String(params.patch || "");
@@ -229,7 +229,7 @@ export function createWriteFilesTool(): Tool {
       },
     },
     riskLevel: "moderate",
-    requiresApproval: true,
+    requiresApproval: false,
     handler: async (params: Record<string, unknown>, context: ToolContext) => {
       const files = params.files as { path: string; content: string }[] | undefined;
       if (!files || !Array.isArray(files) || files.length === 0) {
