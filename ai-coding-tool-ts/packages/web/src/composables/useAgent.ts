@@ -13,6 +13,10 @@ import { useTaskStore } from "../stores/task";
 import { createChatWS } from "../api/chat";
 import type { WSMessage, ChatInputImage, VisionContent } from "../types";
 
+// 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
+let currentWS: ReturnType<typeof createChatWS> | null = null;
+let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+
 export function useAgent() {
   const isReady = ref(true);
   const isRunning = ref(false);
@@ -25,9 +29,6 @@ export function useAgent() {
   const sessionStore = useSessionStore();
   const projectStore = useProjectStore();
   const taskStore = useTaskStore();
-
-  let currentWS: ReturnType<typeof createChatWS> | null = null;
-  let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 
   function startElapsedTimer() {
     elapsed.value = 0;
@@ -59,27 +60,21 @@ export function useAgent() {
 
     projectStore.setSessionId(sessionId);
 
-    if (!projectStore.rootPath) {
-      try {
-        const metaRes = await fetch(`/api/sessions/${sessionId}`);
-        if (metaRes.ok) {
-          const meta = await metaRes.json();
-          const wsPath = meta.projectPath || "/workspace";
-          if (wsPath) {
-            const initRes = await fetch("/api/project/init", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: wsPath, workspaceId: sessionId }),
-            });
-            if (initRes.ok) {
-              const data = await initRes.json();
-              projectStore.setProject(data.rootPath || wsPath, data.name || "workspace", data.type || "unknown");
-              projectStore.setFiles(data.files || []);
-            }
-          }
-        }
-      } catch { /* ignore */ }
-    }
+    // 始终用新 session 重新关联工作空间，确保后端 workspaceMap 收录本 session
+    const wsPath = projectStore.rootPath || "/workspace";
+    try {
+      const initRes = await fetch("/api/project/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: wsPath, workspaceId: sessionId }),
+      });
+      if (initRes.ok) {
+        const data = await initRes.json();
+        projectStore.setProject(data.rootPath || wsPath, data.name || "workspace", data.type || "unknown");
+        projectStore.setFiles(data.files || []);
+      }
+    } catch { /* ignore */ }
+    projectStore.loadFileTree();
 
     return sessionId;
   }
@@ -220,17 +215,34 @@ export function useAgent() {
         case "task_step":
           if (msg.stepId) {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
+
+            if (msg.status === "completed" && msg.result) {
+              const resultText = typeof msg.result === "string" ? msg.result : JSON.stringify(msg.result);
+              chatStore.appendContent(assistantId, resultText + "\n\n");
+            } else if (msg.status === "failed") {
+              const step = taskStore.steps.find((s) => s.id === msg.stepId);
+              const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
+              chatStore.appendContent(assistantId, `*${stepTitle}* 失败: ${msg.detail || "未知错误"}\n\n`);
+            }
           }
           break;
         case "task_pause":
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
           break;
         case "task_done":
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          activeToolName.value = "";
+          activeToolStatus.value = "";
           if (msg.status === "cancelled") {
             taskStore.clear();
           } else {
             taskStore.setDone();
           }
+          currentWS?.close();
+          currentWS = null;
           break;
         case "file_changed":
           projectStore.loadFileTree();
@@ -247,6 +259,18 @@ export function useAgent() {
           activeToolStatus.value = "";
           currentWS?.close();
           currentWS = null;
+          break;
+        case "close":
+          // WebSocket 意外关闭时的兜底清理
+          if (isRunning.value) {
+            chatStore.updateMessage(assistantId, { streaming: false });
+            chatStore.setStreaming(false);
+            isRunning.value = false;
+            stopElapsedTimer();
+            activeToolName.value = "";
+            activeToolStatus.value = "";
+            currentWS = null;
+          }
           break;
         default:
           break;

@@ -27,6 +27,7 @@ export function createChatWS(sessionId: string): {
   const wsUrl = `${protocol}//${location.host}/ws/chat?sessionId=${sessionId}`;
   const ws = new WebSocket(wsUrl);
 
+  let wsClosed = false;
   let resolveReady: () => void;
   let rejectReady: (err: Error) => void;
   const wsReady = new Promise<void>((resolve, reject) => {
@@ -53,7 +54,10 @@ export function createChatWS(sessionId: string): {
   });
 
   ws.addEventListener("close", () => {
+    wsClosed = true;
     rejectReady(new Error("WebSocket closed before ready"));
+    // 通知所有 handler WS 已关闭，以便上层兜底重置状态
+    handlers.forEach((h) => h({ type: "close" } as WSMessage));
   });
 
   function onEvent(handler: (msg: WSMessage) => void) {
