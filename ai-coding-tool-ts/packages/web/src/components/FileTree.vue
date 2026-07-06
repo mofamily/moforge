@@ -33,7 +33,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, watch, onMounted } from "vue";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 import FileTreeNode from "./FileTreeNode.vue";
@@ -41,6 +41,12 @@ import FileTreeNode from "./FileTreeNode.vue";
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 const workspaceInput = ref(projectStore.rootPath || "");
+
+watch(() => projectStore.rootPath, (newPath) => {
+  if (newPath && !workspaceInput.value) {
+    workspaceInput.value = newPath;
+  }
+});
 
 function refreshFiles() {
   projectStore.loadFileTree();

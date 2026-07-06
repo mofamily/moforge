@@ -11,7 +11,7 @@
         :key="msg.id"
         :message="msg"
       />
-      <div v-if="chatStore.isStreaming && chatStore.currentStreamContent" class="streaming-indicator">
+      <div v-if="chatStore.isStreaming" class="streaming-indicator">
         正在生成...
       </div>
     </div>

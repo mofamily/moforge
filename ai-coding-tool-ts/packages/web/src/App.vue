@@ -3,11 +3,9 @@
     <aside class="sidebar" :style="{ width: sidebarCollapsed ? '0px' : sidebarWidth + 'px', minWidth: sidebarCollapsed ? '0' : '200px' }">
       <div v-show="!sidebarCollapsed" class="sidebar-inner">
         <div class="sidebar-header">
-          <h2 class="app-title">任务处理</h2>
-          <span class="version">v0.1.0</span>
+          <h2 class="app-title">工作空间</h2>
         </div>
         <FileTree />
-        <TaskPanel />
       </div>
     </aside>
 
@@ -36,8 +34,8 @@
 
     <aside class="right-panel" :style="{ width: rightCollapsed ? '0px' : rightWidth + 'px', minWidth: rightCollapsed ? '0' : '200px' }">
       <div v-show="!rightCollapsed" class="right-panel-inner">
-        <div class="right-panel-header">预览</div>
-        <FilePreviewPanel ref="previewPanelRef" />
+        <div class="right-panel-header">任务拆分</div>
+        <TaskPanel />
       </div>
     </aside>
 
@@ -56,13 +54,11 @@ import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TaskPanel from "./components/TaskPanel.vue";
-import FilePreviewPanel from "./components/FilePreviewPanel.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
 
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
-const previewPanelRef = ref<InstanceType<typeof FilePreviewPanel>>();
 
 const sidebarWidth = ref(loadWidth("sidebar-width", 260));
 const rightWidth = ref(loadWidth("right-width", 320));
@@ -121,12 +117,6 @@ watch(sidebarCollapsed, (v) => {
 });
 watch(rightCollapsed, (v) => {
   localStorage.setItem("right-collapsed", String(v));
-});
-
-watch(() => projectStore.selectedFile, (fp) => {
-  if (fp && previewPanelRef.value) {
-    previewPanelRef.value.openFile(fp);
-  }
 });
 
 onMounted(async () => {
