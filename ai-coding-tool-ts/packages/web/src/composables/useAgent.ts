@@ -188,12 +188,13 @@ export function useAgent() {
               role: "system",
               content: friendlyMsg,
             });
-            // 错误后重置状态，恢复输入框
             chatStore.updateMessage(assistantId, { streaming: false });
             chatStore.setStreaming(false);
             isRunning.value = false;
-            currentWS?.close();
-            currentWS = null;
+            if (!taskStore.planId) {
+              currentWS?.close();
+              currentWS = null;
+            }
           }
           break;
         case "task_plan":
@@ -258,6 +259,7 @@ export function useAgent() {
           stopElapsedTimer();
           activeToolName.value = "";
           activeToolStatus.value = "";
+          projectStore.loadFileTree();
           currentWS?.close();
           currentWS = null;
           break;

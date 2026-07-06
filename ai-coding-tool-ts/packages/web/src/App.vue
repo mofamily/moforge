@@ -118,14 +118,17 @@ function startModalDrag(e: MouseEvent) {
   dragStartPosY = modalPos.value.y;
   document.addEventListener("mousemove", onModalDrag);
   document.addEventListener("mouseup", stopModalDrag);
+  document.body.style.userSelect = "none";
   e.preventDefault();
 }
 
 function onModalDrag(e: MouseEvent) {
   if (!draggingModal) return;
+  const maxX = window.innerWidth - 200;
+  const maxY = window.innerHeight - 100;
   modalPos.value = {
-    x: Math.max(0, dragStartPosX + e.clientX - dragStartX),
-    y: Math.max(0, dragStartPosY + e.clientY - dragStartY),
+    x: Math.max(0, Math.min(maxX, dragStartPosX + e.clientX - dragStartX)),
+    y: Math.max(0, Math.min(maxY, dragStartPosY + e.clientY - dragStartY)),
   };
 }
 
@@ -133,6 +136,13 @@ function stopModalDrag() {
   draggingModal = false;
   document.removeEventListener("mousemove", onModalDrag);
   document.removeEventListener("mouseup", stopModalDrag);
+  document.body.style.userSelect = "";
+}
+
+function onModalKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && projectStore.selectedFile) {
+    projectStore.selectedFile = null;
+  }
 }
 
 function startModalResize(e: MouseEvent) {
@@ -149,9 +159,11 @@ function startModalResize(e: MouseEvent) {
 
 function onModalResize(e: MouseEvent) {
   if (!resizingModal) return;
+  const maxW = window.innerWidth - modalPos.value.x - 20;
+  const maxH = window.innerHeight - modalPos.value.y - 20;
   modalSize.value = {
-    w: Math.max(400, resizeStartMW + e.clientX - resizeStartMX),
-    h: Math.max(300, resizeStartMH + e.clientY - resizeStartMY),
+    w: Math.max(400, Math.min(maxW, resizeStartMW + e.clientX - resizeStartMX)),
+    h: Math.max(300, Math.min(maxH, resizeStartMH + e.clientY - resizeStartMY)),
   };
 }
 
@@ -218,11 +230,19 @@ watch(() => settingsStore.uiVersion, (v) => {
 onMounted(async () => {
   settingsStore.initTheme();
   await settingsStore.loadFromServer();
+  document.addEventListener("keydown", onModalKeydown);
 });
 
 onUnmounted(() => {
   document.removeEventListener("mousemove", onResize);
   document.removeEventListener("mouseup", stopResize);
+  document.removeEventListener("mousemove", onModalDrag);
+  document.removeEventListener("mouseup", stopModalDrag);
+  document.removeEventListener("mousemove", onModalResize);
+  document.removeEventListener("mouseup", stopModalResize);
+  document.removeEventListener("keydown", onModalKeydown);
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
 });
 </script>
 

@@ -406,17 +406,22 @@ export class AgentService extends EventEmitter {
     try {
       if (useExecutePlan && plan) {
         const hasDangerous = plan.steps.some((s: any) => s.safety === 'dangerous');
+        const hasPending = plan.steps.some((s: any) => s.requiresConfirm === true);
+        const needsConfirm = hasDangerous || hasPending;
 
-        if (hasDangerous) {
+        if (needsConfirm) {
+          // Store promise BEFORE emitting to prevent theoretical race
+          const confirmPromise = new Promise<boolean>((resolve) => {
+            this.pendingPlanConfirmations.set(sessionId, { resolve });
+          });
+
           this.emit("agentEvent", sessionId, {
             type: "task_plan_confirm",
             planId: plan.id,
             stepsCount: plan.steps.length,
           } as any);
 
-          const confirmed = await new Promise<boolean>((resolve) => {
-            this.pendingPlanConfirmations.set(sessionId, { resolve });
-          });
+          const confirmed = await confirmPromise;
 
           if (!confirmed) {
             this.emit("agentEvent", sessionId, {
@@ -469,6 +474,11 @@ export class AgentService extends EventEmitter {
       }
     } finally {
       this.activeAgents.delete(sessionId);
+      const planEntry = this.pendingPlanConfirmations.get(sessionId);
+      if (planEntry) {
+        planEntry.resolve(false);
+        this.pendingPlanConfirmations.delete(sessionId);
+      }
     }
   }
 
@@ -512,6 +522,7 @@ export class AgentService extends EventEmitter {
       return;
     }
 
+    // task_plan_confirm is handled in runAgent() before executePlan — skip here to avoid duplicate
     if (event.type === "task_plan_confirm") {
       this.emit("agentEvent", sessionId, {
         type: "task_plan_confirm",
@@ -629,6 +640,11 @@ export class AgentService extends EventEmitter {
     if (agent) {
       agent.cancel?.();
       this.activeAgents.delete(sessionId);
+    }
+    const planEntry = this.pendingPlanConfirmations.get(sessionId);
+    if (planEntry) {
+      planEntry.resolve(false);
+      this.pendingPlanConfirmations.delete(sessionId);
     }
   }
 }

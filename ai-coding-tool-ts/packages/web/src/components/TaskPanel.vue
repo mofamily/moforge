@@ -330,13 +330,6 @@ function statusIcon(status: string): string {
   color: #6366f1;
 }
 
-.result-text {
-  font-family: monospace;
-  font-size: 10px;
-  max-height: 120px;
-  overflow-y: auto;
-}
-
 .status-running {
   background: rgba(99,102,241,0.04);
 }
