@@ -616,7 +616,7 @@ public class AgentLoopImpl {
         try {
             List<String> texts = messages.stream()
                 .filter(m -> m.role() != null && !"system".equals(m.role()))
-                .map(m -> m.content() != null ? m.content() : "")
+                .map(m -> Objects.toString(m.content(), ""))
                 .collect(Collectors.toList());
             if (texts.isEmpty()) return "";
             List<ContextComposer.ThreadSummary> summaries = contextComposer.summarizeThreads(texts, turns);
