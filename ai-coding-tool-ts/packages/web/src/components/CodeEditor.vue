@@ -1,6 +1,6 @@
 <template>
   <div class="code-editor-panel">
-    <div class="ce-header">
+    <div v-if="!compact" class="ce-header">
       <span class="ce-title">{{ fileName }}</span>
       <span class="ce-language">{{ language }}</span>
       <button class="ce-close" @click="$emit('close')">X</button>
@@ -13,10 +13,13 @@
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import * as monaco from "monaco-editor";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   filePath: string;
   content: string;
-}>();
+  compact?: boolean;
+}>(), {
+  compact: false,
+});
 
 const emit = defineEmits<{
   close: [];

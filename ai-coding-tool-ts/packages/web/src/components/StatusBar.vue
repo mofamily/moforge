@@ -6,6 +6,13 @@
         {{ agentReady ? 'Agent 就绪' : 'Agent 未初始化' }}
       </span>
       <span class="sb-item">
+        UI:
+        <select v-model="currentUiVersion" class="model-select" @change="handleUiVersionChange">
+          <option value="v1">V1 经典</option>
+          <option value="v2">V2 新版</option>
+        </select>
+      </span>
+      <span class="sb-item">
         模型:
         <select v-model="activeId" class="model-select" @change="handleModelChange">
           <option v-for="p in settingsStore.settings.providers" :key="p.id" :value="p.id">
@@ -37,6 +44,7 @@ const agent = useAgent();
 const agentReady = computed(() => agent.isReady.value);
 
 const activeId = ref(settingsStore.settings.activeProvider);
+const currentUiVersion = ref(settingsStore.uiVersion);
 
 const themeBtnIcon = computed(() => settingsStore.settings.theme === "dark" ? "\u2600" : "\u263D");
 const themeBtnTitle = computed(() => settingsStore.settings.theme === "dark" ? "切换亮色主题" : "切换暗色主题");
@@ -45,9 +53,17 @@ watch(() => settingsStore.settings.activeProvider, (id) => {
   activeId.value = id;
 });
 
+watch(() => settingsStore.uiVersion, (v) => {
+  currentUiVersion.value = v;
+});
+
 function handleModelChange() {
   settingsStore.setActiveProvider(activeId.value);
   settingsStore.saveToServer();
+}
+
+function handleUiVersionChange() {
+  settingsStore.setUiVersion(currentUiVersion.value);
 }
 </script>
 

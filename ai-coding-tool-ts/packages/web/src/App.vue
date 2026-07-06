@@ -1,5 +1,6 @@
 <template>
-  <div class="app-container">
+  <AppV2 v-if="settingsStore.uiVersion === 'v2'" />
+  <div v-else class="app-container">
     <aside class="sidebar" :style="{ width: sidebarCollapsed ? '0px' : sidebarWidth + 'px', minWidth: sidebarCollapsed ? '0' : '200px' }">
       <div v-show="!sidebarCollapsed" class="sidebar-inner">
         <div class="sidebar-header">
@@ -18,14 +19,33 @@
       <StatusBar />
       <div class="main-content">
         <ChatPanel />
-        <CodeEditor
-          v-if="projectStore.selectedFile"
-          :file-path="projectStore.selectedFile"
-          :content="projectStore.fileContent[projectStore.selectedFile] || ''"
-          @close="projectStore.selectedFile = null"
-        />
       </div>
     </main>
+
+    <Teleport to="body">
+      <div
+        v-if="projectStore.selectedFile"
+        class="file-preview-overlay"
+        @click.self="projectStore.selectedFile = null"
+      >
+        <div
+          class="file-preview-modal"
+          :style="{ left: modalPos.x + 'px', top: modalPos.y + 'px', width: modalSize.w + 'px', height: modalSize.h + 'px' }"
+        >
+          <div class="fpm-header" @mousedown="startModalDrag">
+            <span class="fpm-title">{{ getFileName(projectStore.selectedFile) }}</span>
+            <button class="fpm-close" @click="projectStore.selectedFile = null">X</button>
+          </div>
+          <CodeEditor
+            compact
+            :file-path="projectStore.selectedFile"
+            :content="projectStore.fileContent[projectStore.selectedFile] || ''"
+            @close="projectStore.selectedFile = null"
+          />
+          <div class="fpm-resize-handle" @mousedown="startModalResize" />
+        </div>
+      </div>
+    </Teleport>
 
     <div class="resize-handle" v-if="!rightCollapsed" @mousedown="startResize('right', $event)" />
     <div class="sidebar-toggle sidebar-toggle-right" @click="rightCollapsed = !rightCollapsed">
@@ -54,6 +74,7 @@ import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TaskPanel from "./components/TaskPanel.vue";
+import AppV2 from "./AppV2.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
 
@@ -65,9 +86,80 @@ const rightWidth = ref(loadWidth("right-width", 320));
 const sidebarCollapsed = ref(localStorage.getItem("sidebar-collapsed") === "true");
 const rightCollapsed = ref(localStorage.getItem("right-collapsed") === "true");
 
+const modalPos = ref({ x: 100, y: 60 });
+const modalSize = ref({ w: 700, h: 500 });
+
 let resizing: string | null = null;
 let resizeStartX = 0;
 let resizeStartWidth = 0;
+
+let draggingModal = false;
+let dragStartX = 0;
+let dragStartY = 0;
+let dragStartPosX = 0;
+let dragStartPosY = 0;
+
+let resizingModal = false;
+let resizeStartMX = 0;
+let resizeStartMY = 0;
+let resizeStartMW = 0;
+let resizeStartMH = 0;
+
+function getFileName(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/");
+  return parts[parts.length - 1] || path;
+}
+
+function startModalDrag(e: MouseEvent) {
+  draggingModal = true;
+  dragStartX = e.clientX;
+  dragStartY = e.clientY;
+  dragStartPosX = modalPos.value.x;
+  dragStartPosY = modalPos.value.y;
+  document.addEventListener("mousemove", onModalDrag);
+  document.addEventListener("mouseup", stopModalDrag);
+  e.preventDefault();
+}
+
+function onModalDrag(e: MouseEvent) {
+  if (!draggingModal) return;
+  modalPos.value = {
+    x: Math.max(0, dragStartPosX + e.clientX - dragStartX),
+    y: Math.max(0, dragStartPosY + e.clientY - dragStartY),
+  };
+}
+
+function stopModalDrag() {
+  draggingModal = false;
+  document.removeEventListener("mousemove", onModalDrag);
+  document.removeEventListener("mouseup", stopModalDrag);
+}
+
+function startModalResize(e: MouseEvent) {
+  resizingModal = true;
+  resizeStartMX = e.clientX;
+  resizeStartMY = e.clientY;
+  resizeStartMW = modalSize.value.w;
+  resizeStartMH = modalSize.value.h;
+  document.addEventListener("mousemove", onModalResize);
+  document.addEventListener("mouseup", stopModalResize);
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function onModalResize(e: MouseEvent) {
+  if (!resizingModal) return;
+  modalSize.value = {
+    w: Math.max(400, resizeStartMW + e.clientX - resizeStartMX),
+    h: Math.max(300, resizeStartMH + e.clientY - resizeStartMY),
+  };
+}
+
+function stopModalResize() {
+  resizingModal = false;
+  document.removeEventListener("mousemove", onModalResize);
+  document.removeEventListener("mouseup", stopModalResize);
+}
 
 function loadWidth(key: string, fallback: number): number {
   const saved = localStorage.getItem(key);
@@ -118,6 +210,10 @@ watch(sidebarCollapsed, (v) => {
 watch(rightCollapsed, (v) => {
   localStorage.setItem("right-collapsed", String(v));
 });
+
+watch(() => settingsStore.uiVersion, (v) => {
+  document.documentElement.setAttribute("data-ui-version", v);
+}, { immediate: true });
 
 onMounted(async () => {
   settingsStore.initTheme();
@@ -268,5 +364,71 @@ onUnmounted(() => {
   color: var(--text-primary);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.file-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  z-index: 1000;
+}
+
+.file-preview-modal {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  min-width: 400px;
+  min-height: 300px;
+}
+
+.fpm-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  cursor: move;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.fpm-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fpm-close {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.fpm-close:hover {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.fpm-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
 }
 </style>

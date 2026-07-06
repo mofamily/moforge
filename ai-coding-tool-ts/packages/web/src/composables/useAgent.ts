@@ -241,6 +241,7 @@ export function useAgent() {
           } else {
             taskStore.setDone();
           }
+          projectStore.loadFileTree();
           currentWS?.close();
           currentWS = null;
           break;

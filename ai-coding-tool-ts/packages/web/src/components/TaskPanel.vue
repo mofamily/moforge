@@ -53,10 +53,6 @@
             <span class="detail-label">依赖步骤</span>
             <span class="detail-value">{{ step.dependencies.join(', ') }}</span>
           </div>
-          <div v-if="step.result" class="detail-row">
-            <span class="detail-label">结果</span>
-            <span class="detail-value result-text">{{ step.result }}</span>
-          </div>
         </div>
       </div>
     </div>

@@ -31,6 +31,7 @@ export interface AppSettings {
 export const useSettingsStore = defineStore("settings", () => {
   const isOpen = ref(false);
   const initialized = ref(false);
+  const uiVersion = ref<string>(localStorage.getItem("ai-tool-ui-version") || "v1");
 
   const settings = ref<AppSettings>({
     activeProvider: "deepseek",
@@ -157,6 +158,11 @@ export const useSettingsStore = defineStore("settings", () => {
     settings.value.activeProvider = id;
   }
 
+  function setUiVersion(version: string) {
+    uiVersion.value = version;
+    localStorage.setItem("ai-tool-ui-version", version);
+  }
+
   function updateProvider(id: string, partial: Partial<ProviderConfig>) {
     const idx = settings.value.providers.findIndex((p) => p.id === id);
     if (idx !== -1) {
@@ -167,6 +173,7 @@ export const useSettingsStore = defineStore("settings", () => {
   return {
     isOpen,
     initialized,
+    uiVersion,
     settings,
     activeProvider,
     apiKey,
@@ -180,6 +187,7 @@ export const useSettingsStore = defineStore("settings", () => {
     initTheme,
     updateSettings,
     setActiveProvider,
+    setUiVersion,
     updateProvider,
   };
 });
