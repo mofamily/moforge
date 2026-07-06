@@ -377,7 +377,12 @@ export class AgentService extends EventEmitter {
               expectedOutcome: s.description,
               safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky') as any,
               complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3) as any,
-              dependencies: (s.dependencies || []).map((d: number) => `auto-dep-${d}`),
+              dependencies: (s.dependencies || []).map((d: number) => {
+                // d 是任务规划器的步骤索引; 将其映射为实际步骤 UUID
+                const depStep = rawPlan.steps.find((ds: any) => ds.index === d)
+                  || rawPlan.steps[d - 1];
+                return depStep?.id || `step-${d}`;
+              }),
               status: 'pending',
             })),
           };

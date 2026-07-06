@@ -658,7 +658,7 @@ export class AgentLoop {
             type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
             status: 'completed',
             detail: `第 ${attempt + 1} 次重试: ${lastError}`,
-            result: result.summary,
+            result: result.output,
           };
         } catch (err) {
           lastError = err instanceof Error ? err.message : String(err);
