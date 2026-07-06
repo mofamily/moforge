@@ -57,7 +57,6 @@ export interface AgentLoopConfig {
   toolTimeout?: number;
   workspacePath?: string;
   requestApproval?: (message: string) => Promise<boolean>;
-  requestPlanApproval?: () => Promise<boolean>;
   ragService?: RagService;
   sessionId?: string;
   contextComposer?: ContextComposer;
@@ -73,7 +72,6 @@ export class AgentLoop {
   private toolTimeout: number;
   private workspacePath: string;
   private requestApproval?: (message: string) => Promise<boolean>;
-  private requestPlanApproval?: () => Promise<boolean>;
   private messages: Message[] = [];
   private state: AgentState = { turns: 0, maxTurns: 30, status: 'idle' };
   private projectRules: string | null = null;
@@ -107,7 +105,6 @@ export class AgentLoop {
     this.toolTimeout = config.toolTimeout || DEFAULT_CONFIG.agent.toolTimeout;
     this.workspacePath = config.workspacePath || process.cwd();
     this.requestApproval = config.requestApproval;
-    this.requestPlanApproval = config.requestPlanApproval;
     this.state.maxTurns = this.maxTurns;
     this.projectContext = new ProjectContextManager(this.workspacePath);
     this.ragService = config.ragService || null;
@@ -611,24 +608,6 @@ export class AgentLoop {
       })),
     };
 
-    if (this.requestPlanApproval) {
-      yield {
-        type: 'task_plan_confirm',
-        planId: plan.id,
-        stepsCount: plan.steps.length,
-      };
-
-      const approved = await this.requestPlanApproval();
-      if (!approved) {
-        yield {
-          type: 'task_done',
-          planId: plan.id,
-          status: 'cancelled',
-        };
-        return;
-      }
-    }
-
     // 2. 逐步执行
     for (let i = 0; i < plan.steps.length; i++) {
       const step = plan.steps[i];
@@ -651,14 +630,19 @@ export class AgentLoop {
       // Phase 1: 同方式重试
       for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
         try {
-          const result = await this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false);
+          const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false);
+          let iterResult = await iter.next();
+          while (!iterResult.done) {
+            yield iterResult.value;
+            iterResult = await iter.next();
+          }
           success = true;
           step.status = 'completed';
+          const runResult = iterResult.value as { summary: string; output: string };
           yield {
             type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
             status: 'completed',
-            detail: `第 ${attempt + 1} 次重试: ${lastError}`,
-            result: result.output,
+            detail: attempt > 0 ? `第 ${attempt + 1} 次重试: ${lastError}` : runResult.summary,
           };
         } catch (err) {
           lastError = err instanceof Error ? err.message : String(err);
@@ -676,14 +660,19 @@ export class AgentLoop {
       if (!success) {
         for (let altAttempt = 0; altAttempt < maxAlternativeRetries; altAttempt++) {
           try {
-            const result = await this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true);
+            const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true);
+            let iterResult = await iter.next();
+            while (!iterResult.done) {
+              yield iterResult.value;
+              iterResult = await iter.next();
+            }
             success = true;
             step.status = 'completed';
+            const runResult = iterResult.value as { summary: string; output: string };
             yield {
               type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
               status: 'completed',
-              detail: `(换方式后成功) ${result.summary}`,
-              result: result.output,
+              detail: `(换方式后成功) ${runResult.summary}`,
             };
             break;
           } catch (err) {
@@ -717,15 +706,16 @@ export class AgentLoop {
   /**
    * 执行单个步骤的 ReAct 子循环。
    * 共享 AgentLoop 的工具注册表、LLM provider、messages 历史。
+   * 作为异步生成器逐块 yield AgentEvent，实现流式输出。
    */
-  private async runStepReAct(
+  private async *runStepReAct(
     userMessage: string,
     step: PlanStep,
     stepIndex: number,
     totalSteps: number,
     maxTurns: number,
     useAlternative: boolean,
-  ): Promise<{ summary: string; output: string }> {
+  ): AsyncGenerator<AgentEvent, { summary: string; output: string }> {
     // 注入步骤上下文
     const altHint = useAlternative
       ? '之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。'
@@ -766,6 +756,7 @@ export class AgentLoop {
         })) {
           if (chunk.content) {
             fullContent += chunk.content;
+            yield { type: 'text', content: chunk.content };
           }
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
@@ -803,6 +794,15 @@ export class AgentLoop {
         const safeLevel = tool?.riskLevel || 'safe';
         const needsApprove = tool?.requiresApproval || false;
 
+        yield {
+          type: 'tool_start',
+          toolCallId: tc.id,
+          toolName,
+          params,
+          riskLevel: safeLevel as AgentEvent extends { type: 'tool_start' } ? any : any,
+          requiresApproval: needsApprove,
+        } as any;
+
         const startTime = Date.now();
         try {
           const result = await Promise.race([
@@ -833,6 +833,13 @@ export class AgentLoop {
             content: result.success ? result.output : `错误: ${result.error}`,
           });
           finalOutput = result.output;
+
+          yield {
+            type: 'tool_end',
+            toolCallId: tc.id,
+            toolName,
+            result,
+          } as any;
         } catch (timeoutErr: unknown) {
           const msg = timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
           toolCallsDuring.push({

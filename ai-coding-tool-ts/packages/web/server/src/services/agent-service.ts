@@ -305,12 +305,6 @@ export class AgentService extends EventEmitter {
         });
       };
 
-      const requestPlanApproval = (): Promise<boolean> => {
-        return new Promise((resolve) => {
-          this.pendingPlanConfirmations.set(sessionId, { resolve });
-        });
-      };
-
       agent = new AgentLoop({
         provider,
         toolRegistry: registry,
@@ -319,7 +313,6 @@ export class AgentService extends EventEmitter {
         toolTimeout: config.toolTimeout || 120,
         workspacePath: projectPath,
         requestApproval: approvalFn,
-        requestPlanApproval,
         contextComposer: composer,
         postProcessor,
         sessionId,
@@ -412,6 +405,36 @@ export class AgentService extends EventEmitter {
 
     try {
       if (useExecutePlan && plan) {
+        const hasDangerous = plan.steps.some((s: any) => s.safety === 'dangerous');
+
+        if (hasDangerous) {
+          this.emit("agentEvent", sessionId, {
+            type: "task_plan_confirm",
+            planId: plan.id,
+            stepsCount: plan.steps.length,
+          } as any);
+
+          const confirmed = await new Promise<boolean>((resolve) => {
+            this.pendingPlanConfirmations.set(sessionId, { resolve });
+          });
+
+          if (!confirmed) {
+            this.emit("agentEvent", sessionId, {
+              type: "task_done",
+              planId: plan.id,
+              status: "cancelled",
+            } as any);
+            this.addMessage(sessionId, {
+              id: crypto.randomUUID(),
+              role: "system",
+              content: "计划已被用户取消",
+              timestamp: Date.now(),
+            });
+            this.activeAgents.delete(sessionId);
+            return;
+          }
+        }
+
         for await (const event of agent.executePlan(message, plan)) {
           if (event.type === "context_info") {
             this.emit("agentEvent", sessionId, {
