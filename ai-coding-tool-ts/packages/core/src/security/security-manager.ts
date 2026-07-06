@@ -296,23 +296,46 @@ export function addAllowedPath(filePath: string): void {
 }
 
 /**
+ * Dangerous argument patterns for commands that are otherwise allowed.
+ * These are checked against the FULL command string (after command name).
+ */
+const DANGEROUS_ARG_PATTERNS: { cmdPattern: RegExp; reason: string }[] = [
+  { cmdPattern: /\bssh\b.*\s-(?:[^-]*[LRD]|4[LRD])/, reason: "SSH 隧道/端口转发被禁止" },
+  { cmdPattern: /\bssh\b.*\s-D\b/, reason: "SSH 动态隧道被禁止" },
+];
+
+/**
  * 检查命令是否在危险列表中
  */
 function isDangerousCommand(command: string): boolean {
   const trimmed = command.trim();
-  const parts = trimmed.split(/\s+/);
+  const normalized = trimmed.replace(/\s+/g, " ");
+  const parts = normalized.split(/\s+/);
   const cmdName = parts[0];
+
+  if (DANGEROUS_ARG_PATTERNS.some((p) => p.cmdPattern.test(normalized))) {
+    return true;
+  }
+
+  // Special check: rm -rf / variants (rm -fr /, rm --recursive --force /, etc.)
+  if (cmdName === "rm") {
+    const hasR = /(?:\s|^)-(?:[a-z]*r|r[a-z]*)/.test(" " + normalized) || /--recursive\b/.test(normalized);
+    const hasF = /(?:\s|^)-(?:[a-z]*f|f[a-z]*)/.test(" " + normalized) || /--force\b/.test(normalized);
+    const targetRoot = /\s\/(?:\s|\*|$)/.test(normalized) || /\s~(?:\s|\*|$)/.test(normalized);
+    if (hasR && hasF && targetRoot) {
+      return true;
+    }
+  }
+
   return DANGEROUS_COMMANDS.some((d) => {
     if (d.includes(" ")) {
-      return trimmed.startsWith(d);
+      return normalized.startsWith(d);
     }
-    // 精确匹配或前缀匹配（如 mkfs.ext4 匹配 mkfs）
     if (
       cmdName === d ||
       cmdName.startsWith(d + ".") ||
-      trimmed.startsWith(d + " ")
+      normalized.startsWith(d + " ")
     ) {
-      // 检查是否在额外允许列表中
       return !extraAllowedCommands.some(
         (c) => cmdName === c || cmdName.startsWith(c),
       );
@@ -414,7 +437,16 @@ export function validatePath(
       ".azure",
       ".config/gcloud",
     ];
-    const matched = protectedDirs.find((pd) => resolved.includes(pd));
+    const segments = resolved.split(path.sep);
+    const matched = protectedDirs.find((pd) => {
+      const pdSegments = pd.split("/");
+      for (let i = 1; i <= segments.length - pdSegments.length; i++) {
+        if (pdSegments.every((ps, psi) => segments[i + psi] === ps)) {
+          return true;
+        }
+      }
+      return false;
+    });
     if (matched) {
       const opLabel =
         operation === "read"
@@ -425,6 +457,39 @@ export function validatePath(
       return {
         allowed: false,
         reason: `路径包含敏感目录 "${matched}"，禁止${opLabel}`,
+      };
+    }
+  }
+
+  // 敏感凭证文件保护
+  if (operation === "read") {
+    const basename = path.basename(resolved);
+    const sensitiveFiles = [
+      ".env",
+      ".env.local",
+      ".env.production",
+      ".git-credentials",
+      "credentials.json",
+      "service-account.json",
+    ];
+    if (sensitiveFiles.includes(basename)) {
+      return {
+        allowed: false,
+        reason: `文件 "${basename}" 为敏感凭证文件，禁止读取`,
+      };
+    }
+    const sensitiveExts = [".pem", ".key", ".pfx", ".p12"];
+    const ext = path.extname(basename);
+    if (sensitiveExts.includes(ext)) {
+      return {
+        allowed: false,
+        reason: `文件扩展名 "${ext}" 为敏感密钥文件，禁止读取`,
+      };
+    }
+    if (/^id_rsa$|^id_ed25519$|^id_ecdsa$|^id_dsa$/.test(basename)) {
+      return {
+        allowed: false,
+        reason: `文件 "${basename}" 为 SSH 私钥，禁止读取`,
       };
     }
   }

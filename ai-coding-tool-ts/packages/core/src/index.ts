@@ -153,7 +153,7 @@ export interface PlanStep {
   safety: 'safe' | 'risky' | 'dangerous';
   complexity: 'simple' | 'moderate' | 'complex';
   dependencies: string[];
-  status?: 'pending' | 'running' | 'completed' | 'failed';
+  status?: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
 }
 
 export interface TaskStepRecord {

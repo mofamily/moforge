@@ -608,16 +608,24 @@ export class AgentLoop {
       })),
     };
 
-    // 2. 逐步执行
+    // 2. 逐步执行（支持依赖排序：未满足依赖的步骤移到队尾）
+    let skippedInRow = 0;
     for (let i = 0; i < plan.steps.length; i++) {
       const step = plan.steps[i];
 
       if (step.dependencies?.length) {
-        const unmet = step.dependencies.filter(depId =>
+        const completed = step.dependencies.filter(depId =>
           plan.steps.find(s => s.id === depId)?.status === 'completed'
         );
-        if (unmet.length < step.dependencies.length) continue;
+        if (completed.length < step.dependencies.length) {
+          plan.steps.push(plan.steps.splice(i, 1)[0]);
+          i--;
+          skippedInRow++;
+          if (skippedInRow >= plan.steps.length) break;
+          continue;
+        }
       }
+      skippedInRow = 0;
 
       yield {
         type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
@@ -629,6 +637,7 @@ export class AgentLoop {
 
       // Phase 1: 同方式重试
       for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
+        const msgCountBefore = this.messages.length;
         try {
           const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false);
           let iterResult = await iter.next();
@@ -645,6 +654,7 @@ export class AgentLoop {
             detail: attempt > 0 ? `第 ${attempt + 1} 次重试: ${lastError}` : runResult.summary,
           };
         } catch (err) {
+          this.messages = this.messages.slice(0, msgCountBefore);
           lastError = err instanceof Error ? err.message : String(err);
           if (attempt < maxRetries - 1) {
             yield {
@@ -659,6 +669,7 @@ export class AgentLoop {
       // Phase 2: 换方式重试
       if (!success) {
         for (let altAttempt = 0; altAttempt < maxAlternativeRetries; altAttempt++) {
+          const msgCountBefore = this.messages.length;
           try {
             const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true);
             let iterResult = await iter.next();
@@ -676,12 +687,13 @@ export class AgentLoop {
             };
             break;
           } catch (err) {
+            this.messages = this.messages.slice(0, msgCountBefore);
             lastError = err instanceof Error ? err.message : String(err);
           }
         }
       }
 
-      // Phase 3: 彻底失败
+      // Phase 3: 彻底失败 — 标记剩余步骤为 skipped
       if (!success) {
         step.status = 'failed';
         yield {
@@ -693,7 +705,17 @@ export class AgentLoop {
           type: 'task_pause', planId: plan.id, stepId: step.id,
           reason: 'step_failed_exhausted', message: lastError,
         };
+        for (let j = i + 1; j < plan.steps.length; j++) {
+          const remaining = plan.steps[j];
+          remaining.status = 'skipped';
+          yield {
+            type: 'task_step', planId: plan.id, stepId: remaining.id, stepIndex: j,
+            status: 'skipped',
+            detail: '前置步骤失败，跳过此步骤',
+          };
+        }
         this.state = { ...this.state, status: 'error' };
+        yield { type: 'task_done', planId: plan.id, status: 'failed' };
         return;
       }
     }
@@ -716,7 +738,6 @@ export class AgentLoop {
     maxTurns: number,
     useAlternative: boolean,
   ): AsyncGenerator<AgentEvent, { summary: string; output: string }> {
-    // 注入步骤上下文
     const altHint = useAlternative
       ? '之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。'
       : '';
@@ -731,7 +752,6 @@ export class AgentLoop {
     };
 
     this.messages.push(stepCtx);
-    // Add user message if this is the first step or first attempt
     if (stepIndex === 0) {
       this.messages.push({ role: 'user', content: userMessage });
     } else {
@@ -741,7 +761,6 @@ export class AgentLoop {
       });
     }
 
-    const toolCallsDuring: ToolCallRecord[] = [];
     let finalOutput = '';
 
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -749,36 +768,29 @@ export class AgentLoop {
       let fullContent = '';
       let finalToolCalls: ToolCall[] = [];
 
-      try {
-        for await (const chunk of this.provider.chat(this.messages, {
-          model: this.model,
-          tools: tools.length > 0 ? tools : undefined,
-        })) {
-          if (chunk.content) {
-            fullContent += chunk.content;
-            yield { type: 'text', content: chunk.content };
-          }
-          if (chunk.toolCalls && chunk.toolCalls.length > 0) {
-            finalToolCalls = chunk.toolCalls;
-          }
-          if (chunk.finishReason === 'tool_calls') break;
-          if (chunk.finishReason === 'stop') break;
+      for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined)) {
+        if (chunk.content) {
+          fullContent += chunk.content;
+          yield { type: 'text', content: this.filterCredentials(chunk.content) };
         }
-      } catch (error) {
-        throw error;
+        if (chunk.toolCalls && chunk.toolCalls.length > 0) {
+          finalToolCalls = chunk.toolCalls;
+        }
       }
 
-      // Text-only reply (step complete)
       if (finalToolCalls.length === 0) {
+        if (!fullContent) {
+          this.messages.push({ role: 'assistant', content: '无法继续，请检查步骤描述。' });
+          continue;
+        }
         this.messages.push({ role: 'assistant', content: fullContent });
         finalOutput = fullContent;
         return {
-          summary: fullContent.slice(0, 200),
-          output: fullContent,
+          summary: this.filterCredentials(fullContent.slice(0, 200)),
+          output: this.filterCredentials(fullContent),
         };
       }
 
-      // Tool calls
       this.messages.push({
         role: 'assistant',
         content: fullContent || '',
@@ -804,8 +816,9 @@ export class AgentLoop {
         } as any;
 
         const startTime = Date.now();
+        let toolResult: { success: boolean; output: string; error?: string };
         try {
-          const result = await Promise.race([
+          toolResult = await Promise.race([
             this.toolRegistry.execute(toolName, params, {
               workspacePath: this.workspacePath,
               sessionId: this.sessionId,
@@ -815,55 +828,31 @@ export class AgentLoop {
               setTimeout(() => reject(new Error(`工具 ${toolName} 超时`)), this.toolTimeout),
             ),
           ]);
-
-          const durationMs = Date.now() - startTime;
-          toolCallsDuring.push({
-            id: tc.id,
-            toolName,
-            request: params,
-            response: result,
-            status: result.success ? 'success' : 'error',
-            durationMs,
-            timestamp: new Date().toISOString(),
-          });
-
-          this.messages.push({
-            role: 'tool' as const,
-            tool_call_id: tc.id,
-            content: result.success ? result.output : `错误: ${result.error}`,
-          });
-          finalOutput = result.output;
-
-          yield {
-            type: 'tool_end',
-            toolCallId: tc.id,
-            toolName,
-            result,
-          } as any;
         } catch (timeoutErr: unknown) {
           const msg = timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
-          toolCallsDuring.push({
-            id: tc.id,
-            toolName,
-            request: params,
-            response: { success: false, output: '', error: msg },
-            status: 'timeout',
-            durationMs: this.toolTimeout,
-            timestamp: new Date().toISOString(),
-          });
-          this.messages.push({
-            role: 'tool' as const,
-            tool_call_id: tc.id,
-            content: `错误: ${msg}`,
-          });
-          throw new Error(`工具 ${toolName} 超时: ${msg}`);
+          toolResult = { success: false, output: '', error: msg };
         }
+
+        finalOutput = toolResult.output;
+
+        this.messages.push({
+          role: 'tool' as const,
+          tool_call_id: tc.id,
+          content: toolResult.success ? toolResult.output : `错误: ${toolResult.error}`,
+        });
+
+        yield {
+          type: 'tool_end',
+          toolCallId: tc.id,
+          toolName,
+          result: toolResult,
+        } as any;
       }
     }
 
     return {
-      summary: finalOutput.slice(0, 200) || `步骤 ${stepIndex + 1} 完成`,
-      output: finalOutput,
+      summary: this.filterCredentials(finalOutput.slice(0, 200)) || `步骤 ${stepIndex + 1} 完成`,
+      output: this.filterCredentials(finalOutput),
     };
   }
 
