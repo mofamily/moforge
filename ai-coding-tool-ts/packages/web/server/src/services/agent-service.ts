@@ -61,6 +61,29 @@ function makeConfigKey(config: {
   return `${config.providerId}|${config.model}|${config.baseURL}`;
 }
 
+function isPureKnowledgeQuery(message: string | any[]): boolean {
+  const text = typeof message === 'string' ? message : message.map((b: any) => b.type === 'text' ? b.text : '').join(' ');
+  const knowledgePatterns = [
+    /^你知道/, /^你了解/, /^你懂/, /^你会/, /^你听说过/,
+    /什么是/, /是什么/, /介绍一下/, /解释一下/,
+    /能跟我说说/, /讲讲/, /讲一下/,
+    /do you know/i, /what is/i, /tell me about/i, /explain/i,
+  ];
+  const actionPatterns = [
+    /创建/, /新建/, /生成/, /编写/, /写(一个|个)/, /添加/, /修改/, /删除/, /移除/,
+    /帮我/, /给我/, /做一个/, /实现/,
+    /运行/, /执行/, /启动/, /安装/,
+    /查看/, /读取/, /找到/, /搜索/,
+    /create/i, /build/i, /write/i, /implement/i, /run/i, /install/i,
+    /fix/i, /debug/i, /refactor/i,
+  ];
+
+  const hasKnowledge = knowledgePatterns.some((p) => p.test(text));
+  const hasAction = actionPatterns.some((p) => p.test(text));
+
+  return hasKnowledge && !hasAction;
+}
+
 export class AgentService extends EventEmitter {
   private activeAgents = new Map<string, any>();
   private providerCache = new Map<string, any>();
@@ -76,6 +99,8 @@ export class AgentService extends EventEmitter {
   private sessionManager: any = null;
   private sessionSteps = new Map<string, Map<string, { status: string; detail?: string; result?: string }>>();
   private sessionIntents = new Map<string, { goal: string; riskLevel: string }>();
+  private sessionCurrentStep = new Map<string, { stepId: string; stepIndex: number; stepTitle: string }>();
+  private sessionStepTitles = new Map<string, Map<string, string>>();
 
   private getSessionMgr(): any {
     if (!this.sessionManager && getSessionManagerFn) {
@@ -347,7 +372,10 @@ export class AgentService extends EventEmitter {
     // Determine execution mode: plan-based or classic
     let plan: any = null;
     let useExecutePlan = false;
-    if (IntentAnalyzer && TaskPlanner && provider) {
+
+    const isKnowledgeQuestion = isPureKnowledgeQuery(message);
+
+    if (IntentAnalyzer && TaskPlanner && provider && !isKnowledgeQuestion) {
       try {
         const analyzer = new IntentAnalyzer(provider);
         const intent = await analyzer.analyze(message);
@@ -371,7 +399,6 @@ export class AgentService extends EventEmitter {
               safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky') as any,
               complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3) as any,
               dependencies: (s.dependencies || []).map((d: number) => {
-                // d 是任务规划器的步骤索引; 将其映射为实际步骤 UUID
                 const depStep = rawPlan.steps.find((ds: any) => ds.index === d)
                   || rawPlan.steps[d - 1];
                 return depStep?.id || `step-${d}`;
@@ -380,25 +407,6 @@ export class AgentService extends EventEmitter {
             })),
           };
           useExecutePlan = true;
-
-          if (AutoConfirmGate) {
-            const execConfig = {
-              mode: 'direct' as const,
-              autoConfirm: { safeOperations: true, destructiveOperations: false, complexityThreshold: 7 },
-              interrupt: { enabled: false, atAnyStep: false },
-              evaluate: { autoSuggest: false, maxIterations: 3 },
-            };
-            const gate = new AutoConfirmGate(execConfig);
-            const { confirmed, pending } = gate.checkAll(plan.steps);
-            if (pending.length > 0) {
-              for (const step of pending) {
-                step.requiresConfirm = true;
-                step.confirmReason = step.safety === 'dangerous'
-                  ? `危险操作需要确认: ${step.description}`
-                  : `复杂度超过阈值: ${step.description}`;
-              }
-            }
-          }
         }
       } catch { /* task planning is optional */ }
     }
@@ -406,8 +414,7 @@ export class AgentService extends EventEmitter {
     try {
       if (useExecutePlan && plan) {
         const hasDangerous = plan.steps.some((s: any) => s.safety === 'dangerous');
-        const hasPending = plan.steps.some((s: any) => s.requiresConfirm === true);
-        const needsConfirm = hasDangerous || hasPending;
+        const needsConfirm = hasDangerous;
 
         if (needsConfirm) {
           // Store promise BEFORE emitting to prevent theoretical race
@@ -514,11 +521,44 @@ export class AgentService extends EventEmitter {
 
     // Forward task events with full fidelity to the client
     if (event.type === "task_plan") {
+      if (event.steps && event.steps.length > 0) {
+        const titles = new Map<string, string>();
+        for (const s of event.steps) {
+          titles.set(s.id, s.title || s.description || '');
+        }
+        this.sessionStepTitles.set(sessionId, titles);
+      }
       this.emit("agentEvent", sessionId, {
         type: "task_plan",
         planId: event.planId,
         steps: event.steps,
       } as any);
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && event.planId && event.steps) {
+          mgr.saveTaskPlan({
+            id: event.planId,
+            sessionId,
+            userMessage: this.sessionIntents.get(sessionId)?.goal || '',
+            goal: this.sessionIntents.get(sessionId)?.goal || '',
+            scope: 'auto',
+            constraints: [],
+            stepsCount: event.steps.length,
+            status: 'running',
+            startedAt: new Date().toISOString(),
+          });
+          mgr.saveTaskSteps(event.planId, event.steps.map((s: any, i: number) => ({
+            id: s.id || `step-${i}`,
+            index: s.index || i,
+            title: s.title || '',
+            description: s.description || '',
+            safety: s.safety || 'safe',
+            complexity: s.complexity || 'simple',
+            dependencies: s.dependencies || [],
+            status: 'pending',
+          })));
+        }
+      } catch (e) { /* persistence is best-effort */ }
       return;
     }
 
@@ -544,6 +584,18 @@ export class AgentService extends EventEmitter {
         result: event.result,
       });
 
+      if (event.status === 'running') {
+        const titles = this.sessionStepTitles.get(sessionId);
+        const stepTitle = titles?.get(event.stepId) || event.detail || `步骤 ${(event.stepIndex || 0) + 1}`;
+        this.sessionCurrentStep.set(sessionId, {
+          stepId: event.stepId,
+          stepIndex: event.stepIndex,
+          stepTitle,
+        });
+      } else {
+        this.sessionCurrentStep.delete(sessionId);
+      }
+
       this.emit("agentEvent", sessionId, {
         type: "task_step",
         planId: event.planId,
@@ -553,6 +605,21 @@ export class AgentService extends EventEmitter {
         detail: event.detail,
         result: event.result,
       } as any);
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && event.stepId) {
+          mgr.updateTaskStep(event.stepId, {
+            status: event.status,
+            resultSummary: event.result || event.detail || undefined,
+            startedAt: event.status === 'running' ? new Date().toISOString() : undefined,
+            completedAt: (event.status === 'completed' || event.status === 'failed')
+              ? new Date().toISOString() : undefined,
+          } as any);
+          if (event.planId && event.stepIndex !== undefined) {
+            mgr.updateTaskPlan(event.planId, { currentStepIndex: event.stepIndex } as any);
+          }
+        }
+      } catch (e) { /* persistence is best-effort */ }
       return;
     }
 
@@ -617,8 +684,28 @@ export class AgentService extends EventEmitter {
         }
         this.sessionSteps.delete(sessionId);
         this.sessionIntents.delete(sessionId);
+        this.sessionCurrentStep.delete(sessionId);
+        this.sessionStepTitles.delete(sessionId);
       }
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && event.planId) {
+          mgr.updateTaskPlan(event.planId, {
+            status: event.status === 'completed' ? 'completed' : 'failed',
+            completedAt: new Date().toISOString(),
+          } as any);
+        }
+      } catch (e) { /* persistence is best-effort */ }
       return;
+    }
+
+    if (event.type === "tool_end") {
+      const currentStep = this.sessionCurrentStep.get(sessionId);
+      if (currentStep) {
+        wsMsg.stepId = currentStep.stepId;
+        wsMsg.stepIndex = currentStep.stepIndex;
+        wsMsg.stepDescription = currentStep.stepTitle;
+      }
     }
 
     this.emit("agentEvent", sessionId, wsMsg);
