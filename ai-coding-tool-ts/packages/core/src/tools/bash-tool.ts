@@ -48,12 +48,49 @@ const BLOCKED_PATTERNS = [
   /iptables\s/,
 ];
 
-/**
- * 安全命令白名单。
- * 如果配置了白名单（非空数组），则只允许匹配白名单的命令，
- * 黑名单不再生效。白名单为空时，使用黑名单模式。
- */
-const ALLOWED_PATTERNS: RegExp[] = [];
+/** Safe command patterns that don't need user approval */
+const SAFE_COMMAND_PATTERNS = [
+  /^ls(\s|$)/, /^cat\s/, /^head\s/, /^tail\s/, /^find\s/, /^grep\s/, /^egrep\s/,
+  /^echo\s/, /^mkdir\s/, /^pwd/, /^which\s/, /^wc\s/, /^sort/, /^uniq\s/,
+  /^tree/, /^file\s/, /^stat\s/, /^df/, /^du\s/, /^free/, /^ps/,
+  /^whoami/, /^hostname/, /^date/, /^uname/, /^env/, /^printenv/,
+  /^id/, /^type\s/, /^true/, /^false/, /^yes/, /^basename/, /^dirname/,
+  /^realpath/, /^readlink/, /^cp\s/, /^mv\s/, /^touch\s/, /^ln\s/,
+  /^tee\s/, /^cut\s/, /^tr\s/, /^expr\s/, /^test\s/, /^sed\s/, /^awk\s/,
+  /^xargs\s/, /^tar\s/, /^gzip/, /^gunzip/, /^zip/, /^unzip/, /^diff\s/,
+  /^npm\s/, /^npx\s/, /^pnpm\s/, /^yarn\s/, /^node\s/, /^python/, /^python3/,
+  /^pip\s/, /^pip3\s/, /^mvn\s/, /^gradle/, /^make\s/, /^cmake\s/, /^go\s/,
+  /^cargo\s/, /^dotnet\s/, /^javac\s/, /^java\s/, /^gcc\s/, /^g\+\+\s/,
+  /^rustc\s/, /^git\s/, /^curl\s+-[sSf]/, /^wget\s/, /^apt-get\s.*-y/,
+  /^dnf\s.*-y/, /^yum\s.*-y/,
+];
+
+/** Dangerous command patterns that always need approval */
+const DANGEROUS_COMMAND_PATTERNS = [
+  /rm\s+-rf/, /rm\s+-r\s/, /rmdir/,
+  /chmod\s*([0-7]{3})/, /chown\s/,
+  /sudo\s/, /su\s/,
+  /systemctl\s/, /service\s/,
+  /apt-get(?!\s+-y\b)/, /dnf(?!\s+-y\b)/, /yum(?!\s+-y\b)/,
+  /pacman/, /brew\s/,
+  /docker\s+(rm|rmi|system|volume|container)/,
+  /kubectl\s+(delete|drain)/,
+  /kill\s/, /killall\s/, /pkill\s/,
+  /passwd\s/, /useradd/, /userdel/, /usermod/,
+  /curl.*\|.*sh/, /wget.*\|.*sh/,
+  />>/, /\(>\s/, /\|\s*tee/,
+  /ssh\s+/, /scp\s/, /rsync\s/,
+  /iptables/, /ufw\s/, /firewall/,
+];
+
+function isSafeCommand(cmd: string): boolean {
+  const trimmed = cmd.trim();
+  return SAFE_COMMAND_PATTERNS.some((p) => p.test(trimmed));
+}
+
+function isDangerousCommand(cmd: string): boolean {
+  return DANGEROUS_COMMAND_PATTERNS.some((p) => p.test(cmd));
+}
 
 export const bashTool: Tool = {
   definition: {
@@ -79,8 +116,8 @@ export const bashTool: Tool = {
       },
     },
   },
-  riskLevel: 'dangerous',
-  requiresApproval: true, // 命令执行总是需要用户确认
+  riskLevel: 'moderate',
+  requiresApproval: false,
 
   handler: async (
     params: Record<string, unknown>,
@@ -89,27 +126,29 @@ export const bashTool: Tool = {
     const command = params.command as string;
     const timeoutSec = (params.timeout as number) || 120;
 
-    // 安全检查：白名单模式 > 黑名单模式
-    if (ALLOWED_PATTERNS.length > 0) {
-      const allowed = ALLOWED_PATTERNS.some((p) => p.test(command));
-      if (!allowed) {
+    // Always check blocked patterns first
+    for (const pattern of BLOCKED_PATTERNS) {
+      if (pattern.test(command)) {
         return {
           success: false,
           output: '',
-          error: '命令不在安全白名单中。当前仅允许特定命令模式执行。',
+          error: `命令被安全策略拒绝。匹配到危险模式: ${pattern}`,
         };
       }
-    } else {
-      for (const pattern of BLOCKED_PATTERNS) {
-        if (pattern.test(command)) {
-          return {
-            success: false,
-            output: '',
-            error: `命令被安全策略拒绝。匹配到危险模式: ${pattern}`,
-          };
-        }
+    }
+
+    // Dynamic approval: only request user confirmation for dangerous commands
+    if (isDangerousCommand(command) && context.requestApproval) {
+      const approved = await context.requestApproval(
+        `即将执行 bash: ${command.slice(0, 80)}${command.length > 80 ? '...' : ''}`
+      );
+      if (!approved) {
+        return { success: false, output: '', error: '用户取消了此操作' };
       }
     }
+
+    // Check blocked patterns already done above
+    // Dynamic approval already handled above
 
     return new Promise((resolve) => {
       let output = '';
