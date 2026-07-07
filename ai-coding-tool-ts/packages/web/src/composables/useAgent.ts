@@ -157,7 +157,11 @@ export function useAgent() {
           chatStore.addToolResult(assistantId, msg.toolName || "", {
             success: true,
             output: JSON.stringify(msg.result),
-          });
+          }, msg.stepId ? {
+            stepId: msg.stepId,
+            stepTitle: msg.stepDescription,
+            stepIndex: msg.stepIndex,
+          } : undefined);
           break;
         case "confirm_required":
           {
@@ -217,7 +221,11 @@ export function useAgent() {
           if (msg.stepId) {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
 
-            if (msg.status === "completed" && msg.result) {
+            if (msg.status === "running") {
+              const step = taskStore.steps.find((s) => s.id === msg.stepId);
+              const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
+              chatStore.appendContent(assistantId, `\n\n**${stepTitle}**\n`);
+            } else if (msg.status === "completed" && msg.result) {
               const resultText = typeof msg.result === "string" ? msg.result : JSON.stringify(msg.result);
               chatStore.appendContent(assistantId, resultText + "\n\n");
             } else if (msg.status === "failed") {

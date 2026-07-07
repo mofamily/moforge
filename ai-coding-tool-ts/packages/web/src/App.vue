@@ -7,6 +7,10 @@
           <h2 class="app-title">工作空间</h2>
         </div>
         <FileTree />
+        <div class="sidebar-section">
+          <div class="section-header">任务</div>
+          <TaskList />
+        </div>
       </div>
     </aside>
 
@@ -74,6 +78,7 @@ import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TaskPanel from "./components/TaskPanel.vue";
+import TaskList from "./components/TaskList.vue";
 import AppV2 from "./AppV2.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
@@ -291,6 +296,25 @@ onUnmounted(() => {
 .version {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.sidebar-section {
+  border-top: 1px solid var(--border);
+  flex-shrink: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sidebar-section .section-header {
+  padding: 8px 16px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.5px;
+  flex-shrink: 0;
 }
 
 .resize-handle {

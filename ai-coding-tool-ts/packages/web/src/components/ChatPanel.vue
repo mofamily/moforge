@@ -1,18 +1,35 @@
 <template>
   <div class="chat-panel" :class="{ 'chat-panel--centered': !hasWorkspace }">
-    <div v-if="hasWorkspace" class="messages-container" ref="messagesEl">
-      <div v-if="chatStore.messages.length === 0" class="empty-state">
-        <div class="empty-icon">+</div>
-        <p class="empty-title">开始新的对话</p>
-        <p class="empty-desc">输入你的编程需求，AI 助手将帮你完成代码操作</p>
+    <div v-if="hasWorkspace" class="chat-content-row">
+      <div class="messages-container" ref="messagesEl">
+        <div v-if="chatStore.messages.length === 0" class="empty-state">
+          <div class="empty-icon">+</div>
+          <p class="empty-title">开始新的对话</p>
+          <p class="empty-desc">输入你的编程需求，AI 助手将帮你完成代码操作</p>
+        </div>
+        <MessageBubble
+          v-for="msg in chatStore.messages"
+          :key="msg.id"
+          :message="msg"
+        />
+        <div v-if="chatStore.isStreaming" class="streaming-indicator">
+          正在生成...
+        </div>
       </div>
-      <MessageBubble
-        v-for="msg in chatStore.messages"
-        :key="msg.id"
-        :message="msg"
-      />
-      <div v-if="chatStore.isStreaming" class="streaming-indicator">
-        正在生成...
+      <div v-if="chatStore.messages.length > 0" class="chat-history-panel">
+        <div class="chp-header">对话记录</div>
+        <div class="chp-items" ref="historyEl">
+          <div
+            v-for="(entry, idx) in conversationEntries"
+            :key="idx"
+            class="chp-item"
+            :class="{ active: activeEntryIndex === idx }"
+            @click="scrollToMessage(entry.msgId)"
+          >
+            <span class="chp-role">{{ entry.role === 'user' ? 'Q' : 'A' }}</span>
+            <span class="chp-text">{{ entry.preview }}</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -96,17 +113,25 @@
       <button class="error-dismiss" @click="agent.clearError()">X</button>
     </div>
 
-    <ConfirmDialog
-      @approve="handleConfirmApprove"
-      @cancel="handleConfirmCancel"
-    />
+
+
+    <div v-if="chatStore.pendingConfirmation" class="inline-confirm-bar">
+      <span class="icb-icon" :class="`risk-${chatStore.pendingConfirmation.riskLevel}`">!</span>
+      <div class="icb-body">
+        <span class="icb-tool">{{ chatStore.pendingConfirmation.toolName }}</span>
+        <span class="icb-msg">{{ chatStore.pendingConfirmation.message.slice(0, 120) }}</span>
+      </div>
+      <div class="icb-actions">
+        <button class="icb-deny" @click="handleConfirmCancel">拒绝</button>
+        <button class="icb-approve" @click="handleConfirmApprove">允许</button>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, nextTick, onMounted, onUnmounted, computed, watch } from "vue";
 import MessageBubble from "./MessageBubble.vue";
-import ConfirmDialog from "./ConfirmDialog.vue";
 import AgentStatusBar from "./AgentStatusBar.vue";
 import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
@@ -121,8 +146,37 @@ const projectStore = useProjectStore();
 const inputText = ref("");
 const inputEl = ref<HTMLTextAreaElement>();
 const messagesEl = ref<HTMLElement>();
+const historyEl = ref<HTMLElement>();
+const activeEntryIndex = ref<number | null>(null);
 
 const hasWorkspace = computed(() => !!projectStore.rootPath);
+
+interface ConversationEntry {
+  msgId: string;
+  role: string;
+  preview: string;
+}
+
+const conversationEntries = computed<ConversationEntry[]>(() => {
+  return chatStore.messages
+    .filter(m => m.role === 'user' || (m.role === 'assistant' && m.content))
+    .map(m => ({
+      msgId: m.id,
+      role: m.role,
+      preview: m.content.slice(0, 40).replace(/\n/g, ' ') + (m.content.length > 40 ? '...' : '') || (m.role === 'user' ? '(图片)' : ''),
+    }));
+});
+
+function scrollToMessage(msgId: string) {
+  const container = messagesEl.value;
+  if (!container) return;
+  const target = container.querySelector(`[data-msg-id="${msgId}"]`);
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  const entryIdx = conversationEntries.value.findIndex(e => e.msgId === msgId);
+  activeEntryIndex.value = entryIdx >= 0 ? entryIdx : null;
+}
 
 const inputPlaceholder = computed(() => {
   const provider = settingsStore.activeProvider;
@@ -305,10 +359,96 @@ function scrollToBottom() {
   max-width: 360px;
 }
 
+.chat-content-row {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+}
+
 .messages-container {
   flex: 1;
   overflow-y: auto;
   padding: 16px 24px;
+}
+
+.chat-history-panel {
+  width: 200px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chp-header {
+  padding: 12px 16px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  flex-shrink: 0;
+}
+
+.chp-items {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+
+.chp-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background var(--transition);
+  margin-bottom: 2px;
+}
+
+.chp-item:hover {
+  background: var(--bg-hover);
+}
+
+.chp-item.active {
+  background: var(--accent-bg);
+}
+
+.chp-role {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.chp-item .chp-role {
+  background: var(--accent);
+  color: #fff;
+}
+
+.chp-item:nth-child(even) .chp-role {
+  background: var(--border);
+  color: var(--text-muted);
+}
+
+.chp-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  word-break: break-all;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 .empty-state {
@@ -638,4 +778,87 @@ function scrollToBottom() {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.inline-confirm-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 24px 8px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  animation: slideUp 0.2s ease;
+}
+
+.icb-icon {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.icb-icon.risk-safe { color: var(--success); background: rgba(74, 222, 128, 0.12); }
+.icb-icon.risk-moderate { color: #f59e0b; background: rgba(245, 158, 11, 0.12); }
+.icb-icon.risk-dangerous { color: var(--danger); background: rgba(239, 68, 68, 0.12); }
+
+.icb-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.icb-tool {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.icb-msg {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icb-actions {
+  flex-shrink: 0;
+  display: flex;
+  gap: 6px;
+}
+
+.icb-deny,
+.icb-approve {
+  padding: 5px 12px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.icb-deny {
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  border-color: var(--border);
+}
+
+.icb-deny:hover { background: var(--border); }
+
+.icb-approve {
+  background: var(--accent);
+  color: var(--bg-tertiary);
+}
+
+.icb-approve:hover { background: var(--accent-hover); }
 </style>

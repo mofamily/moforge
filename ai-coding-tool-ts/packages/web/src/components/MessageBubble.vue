@@ -1,5 +1,5 @@
 <template>
-  <div class="message-bubble" :class="[`role-${message.role}`]">
+  <div class="message-bubble" :class="[`role-${message.role}`]" :data-msg-id="message.id">
     <div class="message-header">
       <span class="role-badge">{{ roleLabel }}</span>
       <span class="message-time">{{ formatTime(message.timestamp) }}</span>
@@ -24,19 +24,44 @@
         :tool-call="tc"
       />
     </div>
-    <div v-if="message.toolResults && message.toolResults.length > 0" class="tool-results">
+    <div v-if="toolResultGroups" class="tool-results">
+      <div v-for="(group, gIdx) in toolResultGroups" :key="gIdx" class="step-group">
+        <div v-if="group.stepTitle" class="step-group-header">
+          {{ group.stepTitle }}
+        </div>
+        <div
+          v-for="(tr, idx) in group.results"
+          :key="idx"
+          class="tool-result-item"
+        >
+          <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool((group.stepId || '') + '-' + idx)">
+            <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
+              {{ tr.result.success ? "OK" : "X" }}
+            </span>
+            <span class="tr-name">{{ tr.name }}</span>
+            <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has((group.stepId || '') + '-' + idx) ? '收起' : '展开' }}</span>
+          </div>
+          <div v-if="tr.result.output && expandedTools.has((group.stepId || '') + '-' + idx)" class="tr-output">
+            <pre>{{ formatResultOutput(tr.result.output) }}</pre>
+          </div>
+          <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
+        </div>
+      </div>
+    </div>
+    <div v-else-if="message.toolResults && message.toolResults.length > 0" class="tool-results">
       <div
         v-for="(tr, idx) in message.toolResults"
         :key="idx"
         class="tool-result-item"
       >
-        <div class="tr-header">
+        <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool('nogroup-' + idx)">
           <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
             {{ tr.result.success ? "OK" : "X" }}
           </span>
           <span class="tr-name">{{ tr.name }}</span>
+          <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has('nogroup-' + idx) ? '收起' : '展开' }}</span>
         </div>
-        <div v-if="tr.result.output" class="tr-output">
+        <div v-if="tr.result.output && expandedTools.has('nogroup-' + idx)" class="tr-output">
           <pre>{{ formatResultOutput(tr.result.output) }}</pre>
         </div>
         <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
@@ -46,12 +71,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, reactive } from "vue";
 import CodeBlock from "./CodeBlock.vue";
 import ToolCallCard from "./ToolCallCard.vue";
 import type { ChatMessage } from "../stores/chat";
 
 const props = defineProps<{ message: ChatMessage }>();
+
+const expandedTools = reactive(new Set<string>());
+
+function toggleTool(toolKey: string) {
+  if (expandedTools.has(toolKey)) {
+    expandedTools.delete(toolKey);
+  } else {
+    expandedTools.add(toolKey);
+  }
+}
 
 const roleLabel = computed(() => {
   const labels: Record<string, string> = {
@@ -65,6 +100,47 @@ const roleLabel = computed(() => {
 
 const hasCodeBlocks = computed(() => {
   return /```[\s\S]*?```/.test(props.message.content);
+});
+
+interface ToolResultGroup {
+  stepId?: string;
+  stepTitle: string;
+  results: ChatMessage["toolResults"];
+}
+
+const toolResultGroups = computed((): ToolResultGroup[] | null => {
+  const results = props.message.toolResults;
+  if (!results || results.length === 0) return null;
+
+  const groups: ToolResultGroup[] = [];
+  let currentGroup: ToolResultGroup | null = null;
+  let ungroupedResults: ChatMessage["toolResults"] = [];
+
+  for (const tr of results) {
+    if (tr.stepId) {
+      if (!currentGroup || currentGroup.stepId !== tr.stepId) {
+        if (ungroupedResults.length > 0 && groups.length === 0) {
+          groups.push({ stepTitle: "", results: ungroupedResults });
+          ungroupedResults = [];
+        }
+        currentGroup = {
+          stepId: tr.stepId,
+          stepTitle: tr.stepTitle || `步骤 ${(tr.stepIndex || 0) + 1}`,
+          results: [],
+        };
+        groups.push(currentGroup);
+      }
+      currentGroup.results.push(tr);
+    } else {
+      ungroupedResults.push(tr);
+    }
+  }
+
+  if (ungroupedResults.length > 0 && groups.length === 0) {
+    return null;
+  }
+
+  return groups.length > 0 ? groups : null;
 });
 
 function formatTime(ts: number): string {
@@ -176,6 +252,22 @@ function formatResultOutput(output: string): string {
   padding: 4px 0;
 }
 
+.step-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.step-group-header {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 4px 8px;
+  background: rgba(137, 180, 250, 0.1);
+  border-radius: 4px;
+  border-left: 3px solid var(--accent);
+}
+
 .tool-result-item {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -191,6 +283,21 @@ function formatResultOutput(output: string): string {
   padding: 6px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-tertiary);
+}
+
+.tr-header.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.tr-header.clickable:hover {
+  background: var(--bg-input);
+}
+
+.tr-expand-icon {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .tr-status {

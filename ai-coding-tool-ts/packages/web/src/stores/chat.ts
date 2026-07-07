@@ -15,7 +15,7 @@ export interface ChatMessage {
   content: string;
   images?: { dataUrl: string }[];
   toolCalls?: { id: string; function: { name: string; arguments: string } }[];
-  toolResults?: { name: string; result: { success: boolean; output?: string; error?: string } }[];
+  toolResults?: { name: string; result: { success: boolean; output?: string; error?: string }; stepId?: string; stepTitle?: string; stepIndex?: number }[];
   timestamp: number;
   streaming?: boolean;
 }
@@ -49,11 +49,11 @@ export const useChatStore = defineStore("chat", () => {
     }
   }
 
-  function addToolResult(msgId: string, name: string, result: { success: boolean; output?: string; error?: string }) {
+  function addToolResult(msgId: string, name: string, result: { success: boolean; output?: string; error?: string }, stepInfo?: { stepId?: string; stepTitle?: string; stepIndex?: number }) {
     const msg = messages.value.find((m) => m.id === msgId);
     if (msg) {
       if (!msg.toolResults) msg.toolResults = [];
-      msg.toolResults.push({ name, result });
+      msg.toolResults.push({ name, result, ...stepInfo });
     }
   }
 
