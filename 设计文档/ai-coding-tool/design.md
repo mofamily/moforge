@@ -441,28 +441,25 @@ SQLite 表结构：
 ```sql
 CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  project_path TEXT NOT NULL,
-  model TEXT NOT NULL,
+  name TEXT NOT NULL,
+  project_path TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 
 CREATE TABLE messages (
   id TEXT PRIMARY KEY,
-  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   role TEXT NOT NULL,
-  content TEXT NOT NULL,
-  tool_calls TEXT,  -- JSON
+  content TEXT NOT NULL DEFAULT '',
+  tool_calls TEXT,         -- JSON
+  tool_results TEXT,       -- JSON
   tokens INTEGER DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE config (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
+CREATE INDEX idx_messages_conv ON messages(conversation_id, created_at);
 ```
 
 ---

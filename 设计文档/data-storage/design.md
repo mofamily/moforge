@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS messages (
     role            TEXT NOT NULL,
     content         TEXT NOT NULL DEFAULT '',
     tool_calls      TEXT,                -- JSON 序列化的工具调用数组
+    tool_results    TEXT,                -- JSON 序列化的工具结果数组
     tokens          INTEGER DEFAULT 0,   -- 估算值: content.length / 3.5
     created_at      TEXT NOT NULL
 );
@@ -153,7 +154,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_conv
 -- 列出所有会话（含消息数，按更新时间倒序）
 SELECT c.*, COUNT(m.id) AS message_count
 FROM conversations c
-LEFT JOIN messages m ON m.conversation_id = c.id
+LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
 GROUP BY c.id
 ORDER BY c.updated_at DESC;
 
@@ -293,6 +294,7 @@ Schema:
     - turnId:    INT32     # 对话轮次编号
     - role:      STRING    # "user" | "assistant"
     - timestamp: INT64     # Unix 毫秒时间戳
+    - content:   STRING    # 对话原文内容
 
 写入时机: Agent 每轮完整回复后 (agent-loop.ts indexTurnMemory)
 写入内容: { content: join(turns[].user + turns[].assistant), meta: { turnId, role, timestamp } }

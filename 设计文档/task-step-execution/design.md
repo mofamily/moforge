@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL,
     content TEXT NOT NULL DEFAULT '',
     tool_calls TEXT,
+    tool_results TEXT,
     tokens INTEGER DEFAULT 0,
     created_at TEXT NOT NULL
 );

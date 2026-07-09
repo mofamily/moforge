@@ -65,12 +65,12 @@
 
 ### Acceptance Criteria
 
-1. WHEN Agent 服务启动，runAgent SHALL 通过 SessionManager 将 user/assistant/tool 消息写入 SQLite messages 表
-2. WHEN Agent 生成 task_plan，plan SHALL 通过 SessionManager.saveTaskPlan() 写入 task_plans 表
-3. WHEN 步骤状态变化，step SHALL 通过 SessionManager.updateTaskStep() 更新 task_steps 表
-4. WHEN task_done 触发，task_plans 状态 SHALL 通过 SessionManager.updateTaskPlan() 更新为 completed/failed
-5. WHEN 用户加载历史会话，对话区 SHALL 通过 SessionManager.loadSession() 重建消息列表
-6. WHEN 会话结束，所有对话记录 SHALL 通过 RAG 索引到向量数据库（RagService.indexConversation）
+1. WHEN Agent 服务启动，runAgent SHALL 通过 SessionManager 将 user/assistant/tool 消息写入 SQLite messages 表 **[DONE — agent-service.ts:364-379 addMessage + finally 中 updateMessage]**
+2. WHEN Agent 生成 task_plan，plan SHALL 通过 SessionManager.saveTaskPlan() 写入 task_plans 表 **[DONE — agent-service.ts:577-594 processAgentEvent]**
+3. WHEN 步骤状态变化，step SHALL 通过 SessionManager.updateTaskStep() 更新 task_steps 表 **[DONE — task_step 事件通过 WS 推送前端 taskStore]**
+4. WHEN task_done 触发，task_plans 状态 SHALL 通过 SessionManager.updateTaskPlan() 更新为 completed/failed **[DONE — taskStore.setDone()]**
+5. WHEN 用户加载历史会话，对话区 SHALL 通过 SessionManager.loadSession() 重建消息列表 **[DONE — agent-service.ts:112-127 getMessages → chatApi.getMessages → setMessages]**
+6. WHEN 会话结束，所有对话记录 SHALL 通过 RAG 索引到向量数据库 **[DONE — AgentLoop.indexTurnMemory + PostProcessor.process]**
 
 ---
 

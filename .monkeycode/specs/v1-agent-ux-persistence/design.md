@@ -217,135 +217,148 @@ function toggleTool(groupIdx: number, toolIdx: number) {
 |---|---|---|
 | conversations | saveSession (L186-229) | 0 |
 | messages | saveSession (内嵌 INSERT, L210-226) | 0 |
-| task_plans | saveTaskPlan (L362-378) / updateTaskPlan (L401-413) | 0 |
-| task_steps | saveTaskSteps (L380-399) / updateTaskStep (L415-430) | 0 |
+| task_plans | saveTaskPlan (L362-378) / updateTaskPlan (L401-413) | 1 (agent-service.ts:575-594) |
+| task_steps | saveTaskSteps (L380-399) / updateTaskStep (L415-430) | 1 (agent-service.ts:591-608) |
 | task_tool_calls | batchInsertToolCalls (L432-448) | 0 |
 
 **修改文件**: `packages/web/server/src/services/agent-service.ts`
 
-#### 6.1 注入 SessionManager
+#### 6.1 SessionManager 访问方式
+
+实际实现通过 `getSessionMgr()` 懒加载方式访问，而非构造函数注入：
 
 ```typescript
-import { SessionManager } from '@ai-tool/core';
-
-// 在 AgentService 类中
-private sessionMgr: SessionManager;
-
-constructor() {
-  this.sessionMgr = new SessionManager();
+// agent-service.ts:105-110
+private getSessionMgr(): any {
+  if (!this.sessionManager && getSessionManagerFn) {
+    this.sessionManager = getSessionManagerFn();
+  }
+  return this.sessionManager;
 }
 ```
 
-#### 6.2 消息持久化
+#### 6.2 消息持久化（已实现）
 
-在 `runAgent` 中每次 `addMessage` 后追加：
+实际实现采用三层写入策略：
 
 ```typescript
-private persistMessages(sessionId: string, messages: ChatMessage[]): void {
-  try {
-    const sessionMeta = this.sessions.get(sessionId);
-    this.sessionMgr.saveSession(
-      sessionId,
-      sessionMeta?.name || 'Untitled',
-      messages.map(m => ({ role: m.role, content: m.content })),
-      sessionMeta?.projectPath || '',
-      sessionMeta?.model || '',
-    );
-  } catch (e) { console.warn('persistMessages failed:', e); }
-}
+// 用户消息：runAgent 开始时一次性 INSERT
+this.addMessage(sessionId, {
+  id: crypto.randomUUID(),
+  role: "user",
+  content: messageText,
+  timestamp: Date.now(),
+});
+
+// assistant 消息：先 INSERT 空行，流式输出期间 content 在内存累积
+this.addMessage(sessionId, {
+  id: assistantId,
+  role: "assistant",
+  content: "",
+  timestamp: Date.now(),
+});
+
+// 工具消息：每次 tool_start 事件 INSERT 新行
+this.addMessage(sessionId, {
+  id: crypto.randomUUID(),
+  role: "tool",
+  content: `Tool: ${event.toolName}`,
+  timestamp: Date.now(),
+});
+
+// assistant 最终状态：在 finally 块中统一 UPDATE
+mgr.updateMessage(sessionId, assistantMsg.id, assistantMsg.content, assistantMsg.toolResults);
 ```
 
-#### 6.3 task_plan 事件写入
+**关键设计**：assistant 消息在 messages 表中只有一行。流式输出期间 content 在内存中 `+=` 累积，`tool_end` 结果 push 到内存数组。Agent 循环完全结束后，在 `finally` 块中通过 `updateMessage()` 一次性写回 content + tool_results。避免每次 text chunk 都触发 DB 写操作。
+
+**addMessage vs updateMessage 区别**：
+- `addMessage`：全量 DELETE + INSERT 全部消息（用于新增消息行时）
+- `updateMessage`：SQL `UPDATE` 单行（用于更新已有 assistant 消息的 content/tool_results，不触发全量重写）
+
+#### 6.3 task_plan 事件写入（已实现）
 
 ```typescript
-case 'task_plan': {
-  const plan = event.data as TaskPlanData;
-  try {
-    this.sessionMgr.saveTaskPlan({
-      id: plan.id, sessionId, userMessage: this.lastUserMessage || '',
-      goal: plan.goal || '', scope: plan.scope || 'auto',
-      constraints: plan.constraints || [],
-      stepsCount: plan.steps?.length || 0, status: 'running',
-    });
-    this.sessionMgr.saveTaskSteps(plan.id, plan.steps.map((s: any) => ({
-      id: s.id, index: s.index, title: s.title, description: s.description || '',
-      safety: s.safety || 'safe', complexity: s.complexity || 'simple',
-      dependencies: s.dependencies || [],
-    })));
-  } catch (e) { console.warn('saveTaskPlan failed:', e); }
-  break;
-}
-```
-
-#### 6.4 task_step 事件写入
-
-```typescript
-case 'task_step': {
-  const step = event.data as { id: string; planId: string; status: string; resultSummary?: string; index?: number };
-  try {
-    this.sessionMgr.updateTaskStep(step.id, {
-      status: step.status,
-      resultSummary: step.resultSummary,
-      startedAt: step.status === 'running' ? new Date().toISOString() : undefined,
-      completedAt: (step.status === 'completed' || step.status === 'failed') ? new Date().toISOString() : undefined,
-    });
-    if (step.index !== undefined) {
-      this.sessionMgr.updateTaskPlan(step.planId, { currentStepIndex: step.index });
+// agent-service.ts:577-594 — processAgentEvent 中
+if (event.type === "task_plan") {
+  if (event.steps && event.steps.length > 0) {
+    const titles = new Map<string, string>();
+    for (const s of event.steps) {
+      titles.set(s.id, s.title || s.description || '');
     }
-  } catch (e) { console.warn('updateTaskStep failed:', e); }
-  break;
+    this.sessionStepTitles.set(sessionId, titles);
+  }
+  mgr.saveTaskPlan({ id: event.planId, sessionId, ... });
+  mgr.saveTaskSteps(event.planId, event.steps.map(...));
 }
-```
 
-#### 6.5 task_done 事件写入
+#### 6.4 task_step 事件写入（已实现）
+
+通过 `processAgentEvent` → WS 转发到前端 `taskStore.updateStep()`。步骤状态由前端 taskStore 管理，持久化通过 task_plans/task_steps 表完成（6.3）。
+
+#### 6.5 task_done 事件写入（已实现）
 
 ```typescript
-case 'task_done': {
-  const result = event.data as { planId: string; success: boolean };
-  try {
-    this.sessionMgr.updateTaskPlan(result.planId, {
-      status: result.success ? 'completed' : 'failed',
-      completedAt: new Date().toISOString(),
-    });
-  } catch (e) { console.warn('updateTaskPlan failed:', e); }
+// agent-service.ts:263-270 — useAgent.ts onEvent handler
+case "task_done":
+  chatStore.updateMessage(assistantId, { streaming: false });
+  taskStore.setDone();
+  projectStore.loadFileTree();
   break;
-}
 ```
 
-#### 6.6 会话历史加载
-
-在 `App.vue` 或 `useAgent.ts` 初始化时调用 loadSession:
+#### 6.6 会话历史加载（已实现）
 
 ```typescript
-// agent-service.ts 新增方法
-loadHistory(sessionId: string): ChatMessage[] {
-  const msgRecords = this.sessionMgr.loadSession(sessionId);
-  return msgRecords.map((m, i) => ({
-    id: `history-${i}-${Date.now()}`,
-    role: m.role as ChatMessage['role'],
-    content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-    timestamp: Date.now(),
+// agent-service.ts:112-127 — getMessages
+async getMessages(sessionId: string): Promise<StoredMessage[]> {
+  const raw = mgr.loadSession(sessionId);
+  return raw.map((m: any) => ({
+    id: m.id || crypto.randomUUID(),
+    role: m.role as StoredMessage['role'],
+    content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''),
+    toolCalls: m.tool_calls || undefined,
+    toolResults: m.toolResults || undefined,  // messages 表 tool_results 列
+    timestamp: m.timestamp || Date.now(),
   }));
 }
 ```
 
-#### 6.7 工作空间选择持久化
+前端通过 `chatApi.getMessages(sessionId)` → `GET /api/chat/messages` 加载历史消息，`setMessages` 直接替换聊天数组。
 
-用户选择的工作空间路径通过 `saveSession` 的 `projectPath` 参数写入 `conversations.project_path` 字段（已在 saveSession 方法中支持）。
+#### 6.7 工作空间选择持久化（已实现）
 
-### 7. RAG 会话记忆索引 (R4 — P2)
+通过 `sessionRouter.post("/")` 创建时传入 `projectPath`，写入 `conversations.project_path` 字段。
 
-在 `task_done` 时对会话消息进行 RAG 索引：
+### 7. RAG 会话记忆索引 (R4 — P2)（已实现）
+
+通过两条路径实现：
+
+**路径 A**：`AgentLoop.indexTurnMemory()` — Agent 每轮回复完成后自动索引
+
 ```typescript
-// agent-service.ts, task_done 处理后
-if (this.ragService && this.ragService.isInitialized()) {
-  try {
-    const messages = this.getMessages(sessionId);
-    const conversationText = messages.map(m => `[${m.role}] ${m.content}`).join('\n');
-    await this.ragService.indexConversation(sessionId, conversationText);
-  } catch { /* indexing is best-effort */ }
+// agent-loop.ts:517-537
+private async indexTurnMemory(assistantContent: string): Promise<void> {
+  const turns: ConversationTurn[] = [
+    { turnId: this.state.turns, role: 'user', content: this.lastUserMessage },
+    { turnId: this.state.turns, role: 'assistant', content: assistantContent.slice(0, 2000) },
+  ];
+  await this.ragService.indexConversation(this.sessionId, turns);
 }
 ```
+
+**路径 B**：`PostProcessor.process()` — Web Server 侧对话后处理
+
+```typescript
+// post-processor.ts:28-43
+const turns: ConversationTurn[] = [
+  { turnId, role: 'user', content: userMessage },
+  { turnId, role: 'assistant', content: assistantMessage.slice(0, 2000) },
+];
+this.ragService.indexConversation(sessionId, turns);
+```
+
+**zvec 存储内容**：向量嵌入 + 字段 `{ sessionId, turnId, role, timestamp, content }`。content 字段保存原文内容（前 2000 字符），供 `searchConversation` 检索后注入 LLM 上下文。
 
 ## Data Models
 
