@@ -42,7 +42,7 @@ describe('SessionManager', () => {
       const meta = sm.getSessionMeta(id);
       expect(meta).not.toBeNull();
       expect(meta!.name).toBe('测试会话');
-      expect(meta!.messageCount).toBe(2);
+      expect(meta!.messageCount).toBe(1);
       expect(meta!.projectPath).toBe('/workspace/test');
       expect(meta!.model).toBe('test-model');
 
@@ -67,7 +67,7 @@ describe('SessionManager', () => {
 
       const meta = sm.getSessionMeta(id);
       expect(meta!.name).toBe('更新后会话');
-      expect(meta!.messageCount).toBe(3);
+      expect(meta!.messageCount).toBe(2);
 
       const msgs = sm.loadSession(id);
       expect(msgs).toHaveLength(3);

@@ -72,12 +72,18 @@ export class SessionManager {
         role TEXT NOT NULL,
         content TEXT NOT NULL DEFAULT '',
         tool_calls TEXT,
+        tool_results TEXT,
         tokens INTEGER DEFAULT 0,
         created_at TEXT NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
     `);
+
+    // 迁移旧表：增加 tool_results 列（SQLite 不支持 IF NOT EXISTS，用 try-catch）
+    try {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN tool_results TEXT`);
+    } catch { /* 列已存在 */ }
 
     // Task execution tables
     this.db.exec(`
@@ -157,7 +163,7 @@ export class SessionManager {
     const rows = this.db.prepare(`
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
-      LEFT JOIN messages m ON m.conversation_id = c.id
+      LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
       GROUP BY c.id
       ORDER BY c.updated_at DESC
     `).all() as Array<{
@@ -184,7 +190,7 @@ export class SessionManager {
     const rows = this.db.prepare(`
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
-      LEFT JOIN messages m ON m.conversation_id = c.id
+      LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
       WHERE c.id = (
         SELECT c2.id FROM conversations c2
         WHERE c2.project_path = c.project_path
@@ -241,20 +247,24 @@ export class SessionManager {
       this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
 
       const insertMsg = this.db.prepare(`
-        INSERT INTO messages (id, conversation_id, role, content, tool_calls, tokens, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, tokens, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const m of messages) {
         const msgId = (m as unknown as Record<string, unknown>).id as string ?? randomUUID();
+        const msgTimestamp = (m as unknown as Record<string, unknown>).timestamp
+          ? new Date((m as unknown as Record<string, unknown>).timestamp as number).toISOString()
+          : now;
         insertMsg.run(
           msgId,
           id,
           m.role,
           typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
           m.tool_calls ? JSON.stringify(m.tool_calls) : null,
+          (m as any).toolResults ? JSON.stringify((m as any).toolResults) : null,
           Math.ceil((typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length) / 3.5),
-          now,
+          msgTimestamp,
         );
       }
     });
@@ -267,22 +277,45 @@ export class SessionManager {
    */
   loadSession(id: string): Message[] {
     const rows = this.db.prepare(`
-      SELECT role, content, tool_calls, tokens, created_at
+      SELECT id, role, content, tool_calls, tool_results, tokens, created_at
       FROM messages
       WHERE conversation_id = ?
       ORDER BY created_at ASC
     `).all(id) as Array<{
-      role: string; content: string; tool_calls: string | null;
-      tokens: number; created_at: string;
+      id: string; role: string; content: string; tool_calls: string | null;
+      tool_results: string | null; tokens: number; created_at: string;
     }>;
 
-    return rows.map((r, i) => ({
+    return rows.map((r) => ({
       role: r.role as Message['role'],
       content: r.content,
       tool_calls: r.tool_calls ? JSON.parse(r.tool_calls) : undefined,
-      id: `${id}-msg${i}`,
+      id: r.id,
+      toolResults: r.tool_results ? JSON.parse(r.tool_results) : undefined,
       timestamp: new Date(r.created_at).getTime(),
     }));
+  }
+
+  /**
+   * 更新单条消息的 content 和 tool_results
+   */
+  updateMessage(
+    sessionId: string,
+    messageId: string,
+    content: string,
+    toolResults?: any[],
+  ): void {
+    this.db.prepare(`
+      UPDATE messages
+      SET content = ?, tool_results = ?, tokens = ?
+      WHERE id = ? AND conversation_id = ?
+    `).run(
+      content,
+      toolResults ? JSON.stringify(toolResults) : null,
+      Math.ceil(content.length / 3.5),
+      messageId,
+      sessionId,
+    );
   }
 
   /**
@@ -369,7 +402,7 @@ export class SessionManager {
     const row = this.db.prepare(`
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
-      LEFT JOIN messages m ON m.conversation_id = c.id
+      LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
       WHERE c.id = ?
       GROUP BY c.id
     `).get(id) as {
