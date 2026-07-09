@@ -6,8 +6,25 @@
         <div class="sidebar-header">
           <h2 class="app-title">工作空间</h2>
         </div>
-        <WorkspaceList />
-        <FileTree />
+        <div class="sidebar-section" :class="{ 'section-collapsed': wsCollapsed }" :style="wsSectionStyle">
+          <div class="section-header" @click="wsCollapsed = !wsCollapsed">
+            <span class="section-label">工作空间</span>
+            <span class="section-toggle">{{ wsCollapsed ? '&#x25B6;' : '&#x25BC;' }}</span>
+          </div>
+          <div v-show="!wsCollapsed" class="section-body">
+            <WorkspaceList />
+          </div>
+        </div>
+        <div class="section-drag-handle" @mousedown="startSectionResize($event)" v-if="!wsCollapsed" />
+        <div class="sidebar-section" :class="{ 'section-collapsed': ftCollapsed }" style="flex:1; min-height:0">
+          <div class="section-header" @click="ftCollapsed = !ftCollapsed">
+            <span class="section-label">项目文件</span>
+            <span class="section-toggle">{{ ftCollapsed ? '&#x25B6;' : '&#x25BC;' }}</span>
+          </div>
+          <div v-show="!ftCollapsed" class="section-body">
+            <FileTree />
+          </div>
+        </div>
       </div>
     </aside>
 
@@ -79,7 +96,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted } from "vue";
+import { ref, watch, onMounted, onUnmounted, computed } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import FileTree from "./components/FileTree.vue";
 import WorkspaceList from "./components/WorkspaceList.vue";
@@ -98,6 +115,14 @@ const sidebarWidth = ref(loadWidth("sidebar-width", 260));
 const rightWidth = ref(loadWidth("right-width", 320));
 const sidebarCollapsed = ref(localStorage.getItem("sidebar-collapsed") === "true");
 const rightCollapsed = ref(localStorage.getItem("right-collapsed") === "true");
+const wsCollapsed = ref(false);
+const ftCollapsed = ref(false);
+const wsSectionHeight = ref(Number(localStorage.getItem("ws-section-height") || "180"));
+
+const wsSectionStyle = computed(() => ({
+  height: wsCollapsed.value ? undefined : wsSectionHeight.value + "px",
+  flexShrink: 0,
+}));
 
 const modalPos = ref({ x: 100, y: 60 });
 const modalSize = ref({ w: 900, h: 600 });
@@ -117,6 +142,10 @@ let resizeStartMX = 0;
 let resizeStartMY = 0;
 let resizeStartMW = 0;
 let resizeStartMH = 0;
+
+let sectionResizing = false;
+let sectionResizeStartY = 0;
+let sectionResizeStartHeight = 0;
 
 function getFileName(path: string): string {
   const parts = path.replace(/\\/g, "/").split("/");
@@ -208,6 +237,32 @@ function stopModalResize() {
   document.removeEventListener("mouseup", stopModalResize);
 }
 
+function startSectionResize(e: MouseEvent) {
+  sectionResizing = true;
+  sectionResizeStartY = e.clientY;
+  sectionResizeStartHeight = wsSectionHeight.value;
+  document.addEventListener("mousemove", onSectionResize);
+  document.addEventListener("mouseup", stopSectionResize);
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  e.preventDefault();
+}
+
+function onSectionResize(e: MouseEvent) {
+  if (!sectionResizing) return;
+  const delta = e.clientY - sectionResizeStartY;
+  wsSectionHeight.value = Math.max(80, Math.min(400, sectionResizeStartHeight + delta));
+}
+
+function stopSectionResize() {
+  sectionResizing = false;
+  localStorage.setItem("ws-section-height", String(wsSectionHeight.value));
+  document.removeEventListener("mousemove", onSectionResize);
+  document.removeEventListener("mouseup", stopSectionResize);
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+}
+
 function loadWidth(key: string, fallback: number): number {
   const saved = localStorage.getItem(key);
   return saved ? parseInt(saved, 10) : fallback;
@@ -271,6 +326,8 @@ onMounted(async () => {
 onUnmounted(() => {
   document.removeEventListener("mousemove", onResize);
   document.removeEventListener("mouseup", stopResize);
+  document.removeEventListener("mousemove", onSectionResize);
+  document.removeEventListener("mouseup", stopSectionResize);
   document.removeEventListener("mousemove", onModalDrag);
   document.removeEventListener("mouseup", stopModalDrag);
   document.removeEventListener("mousemove", onModalResize);
@@ -329,22 +386,61 @@ onUnmounted(() => {
 }
 
 .sidebar-section {
-  border-top: 1px solid var(--border);
-  flex-shrink: 1;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
 }
 
-.sidebar-section .section-header {
-  padding: 8px 16px;
+.sidebar-section.section-collapsed {
+  flex-shrink: 0;
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: var(--bg-tertiary);
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.section-header:hover {
+  background: var(--bg-input);
+}
+
+.section-label {
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text-muted);
-  letter-spacing: 0.5px;
+  letter-spacing: .5px;
+}
+
+.section-toggle {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.section-body {
+  flex: 1;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.section-drag-handle {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
   flex-shrink: 0;
+  transition: background .15s;
+}
+
+.section-drag-handle:hover {
+  background: var(--accent);
+  opacity: .6;
 }
 
 .resize-handle {
