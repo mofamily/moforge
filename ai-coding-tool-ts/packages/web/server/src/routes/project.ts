@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { mkdirSync, readdirSync, statSync, existsSync, readFileSync } from "fs";
-import { join, basename } from "path";
+import { mkdirSync, readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
+import { join, basename, dirname } from "path";
 
 export const projectRouter = Router();
 
@@ -105,5 +105,40 @@ projectRouter.get("/file", (req, res) => {
     res.json({ path: filePath, content });
   } catch {
     res.json({ path: filePath, content: "" });
+  }
+});
+
+projectRouter.put("/file", (req, res) => {
+  const { path: filePath, content, workspaceId } = req.body || {};
+  if (!filePath || content === undefined) return res.status(400).json({ error: "path and content are required" });
+  const ws = getWorkspace(workspaceId as string);
+  const basePath = ws.rootPath || "/";
+  const fullPath = join(basePath, filePath as string);
+  try {
+    const dir = dirname(fullPath);
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(fullPath, content, "utf-8");
+    res.json({ path: filePath, saved: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+projectRouter.get("/dirs", (req, res) => {
+  const dirPath = (req.query.path as string) || "/";
+  try {
+    const entries = readdirSync(dirPath, { withFileTypes: true });
+    const dirs = entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+      .map((e) => ({
+        name: e.name,
+        path: join(dirPath, e.name),
+      }));
+    const parent = dirPath === "/" ? null : dirname(dirPath);
+    res.json({ dirs, parent, current: dirPath });
+  } catch {
+    res.json({ dirs: [], parent: null, current: dirPath });
   }
 });
