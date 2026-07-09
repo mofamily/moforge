@@ -100,6 +100,15 @@ export function useAgent() {
 
     const sessionId = await ensureSessionId();
 
+    // 首次对话时，自动用第一条用户消息的前几个字更新会话名称
+    const currentSession = sessionStore.sessions.find((s) => s.id === sessionId);
+    if (currentSession && /^会话 \d+$/.test(currentSession.name)) {
+      const titleText = content.trim().replace(/\s+/g, " ").slice(0, 20);
+      if (titleText) {
+        sessionStore.updateSessionName(sessionId, titleText);
+      }
+    }
+
     chatStore.addMessage({
       role: "user",
       content,

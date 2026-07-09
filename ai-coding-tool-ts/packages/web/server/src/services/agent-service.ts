@@ -119,6 +119,7 @@ export class AgentService extends EventEmitter {
         role: m.role as StoredMessage['role'],
         content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''),
         toolCalls: m.tool_calls || undefined,
+        toolResults: m.toolResults || undefined,
         timestamp: m.timestamp || Date.now(),
       }));
     }
@@ -521,6 +522,10 @@ export class AgentService extends EventEmitter {
         }
       }
     } finally {
+      const mgr = this.getSessionMgr();
+      if (mgr) {
+        mgr.updateMessage(sessionId, assistantMsg.id, assistantMsg.content, assistantMsg.toolResults);
+      }
       this.activeAgents.delete(sessionId);
       const planEntry = this.pendingPlanConfirmations.get(sessionId);
       if (planEntry) {

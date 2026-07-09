@@ -5,22 +5,19 @@
       <span class="message-time">{{ formatTime(message.timestamp) }}</span>
     </div>
     <template v-if="stepSections && stepSections.length > 0">
-      <div
-        v-for="(section, si) in stepSections"
-        :key="si"
-        class="step-panel"
-        :class="{ 'step-expanded': isStepExpanded(section), 'step-running': section.status === 'running' }"
-      >
-        <div class="sp-header" @click="toggleStepCollapse(section.stepId)">
-          <span class="sp-icon" :class="'icon-' + section.status">{{ stepStatusIcon(section.status) }}</span>
-          <span class="sp-title">{{ section.title }}</span>
-          <span v-if="!isStepExpanded(section) && section.summary" class="sp-summary">{{ section.summary }}</span>
-          <span class="sp-toggle">{{ isStepExpanded(section) ? '收起' : '展开' }}</span>
-        </div>
-        <div v-show="isStepExpanded(section)" class="sp-body">
-          <div v-if="section.text" class="message-content">
-            <CodeBlock v-if="hasCodeBlockInText(section.text)" :content="section.text" />
-            <div v-else class="message-text" v-html="renderText(section.text)"></div>
+      <!-- 单步骤：扁平化布局，去掉外层 step 折叠 -->
+      <template v-if="stepSections.length === 1">
+        <div v-for="(section, si) in stepSections" :key="si">
+          <div v-if="section.text && hasCodeBlockInText(section.text)" class="message-content">
+            <CodeBlock :content="section.text" />
+          </div>
+          <div v-else-if="section.text" class="message-content">
+            <div class="message-text" v-html="renderText(section.text)"></div>
+          </div>
+          <div class="step-label">
+            <span class="sp-icon" :class="'icon-' + section.status">{{ stepStatusIcon(section.status) }}</span>
+            <span class="step-label-title">{{ section.title }}</span>
+            <span v-if="section.status === 'running'" class="step-label-running">运行中...</span>
           </div>
           <div v-if="section.results && section.results.length > 0" class="tool-results">
             <div v-for="tr in section.results" :key="tr._key" class="tool-result-item">
@@ -35,8 +32,51 @@
                 <pre>{{ formatResultOutput(tr.result.output) }}</pre>
               </div>
               <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
+            </div>
+          </div>
         </div>
-      </div>
+      </template>
+
+      <!-- 多步骤：保留可折叠的 step panel -->
+      <template v-else>
+        <div
+          v-for="(section, si) in stepSections"
+          :key="si"
+          class="step-panel"
+          :class="{ 'step-expanded': isStepExpanded(section), 'step-running': section.status === 'running' }"
+        >
+          <div class="sp-header" @click="toggleStepCollapse(section.stepId)">
+            <span class="sp-icon" :class="'icon-' + section.status">{{ stepStatusIcon(section.status) }}</span>
+            <span class="sp-title">{{ section.title }}</span>
+            <span v-if="!isStepExpanded(section) && section.summary" class="sp-summary">{{ section.summary }}</span>
+            <span class="sp-toggle">{{ isStepExpanded(section) ? '收起' : '展开' }}</span>
+          </div>
+          <div v-show="isStepExpanded(section)" class="sp-body">
+            <div v-if="section.text && hasCodeBlockInText(section.text)" class="message-content">
+              <CodeBlock :content="section.text" />
+            </div>
+            <div v-else-if="section.text" class="message-content">
+              <div class="message-text" v-html="renderText(section.text)"></div>
+            </div>
+            <div v-if="section.results && section.results.length > 0" class="tool-results">
+              <div v-for="tr in section.results" :key="tr._key" class="tool-result-item">
+                <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool(tr._key)">
+                  <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
+                    {{ tr.result.success ? "OK" : "X" }}
+                  </span>
+                  <span class="tr-name">{{ tr.name }}</span>
+                  <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has(tr._key) ? '收起' : '展开' }}</span>
+                </div>
+                <div v-if="tr.result.output && expandedTools.has(tr._key)" class="tr-output">
+                  <pre>{{ formatResultOutput(tr.result.output) }}</pre>
+                </div>
+                <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
       <div v-if="unmatchedResults && unmatchedResults.length > 0" class="tool-results" style="margin-top:8px">
         <div
           v-for="(tr, idx) in unmatchedResults"
@@ -54,8 +94,6 @@
             <pre>{{ formatResultOutput(tr.result.output) }}</pre>
           </div>
           <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
-        </div>
-      </div>
         </div>
       </div>
     </template>
@@ -404,6 +442,31 @@ function formatResultOutput(output: string): string {
   padding: 8px 12px;
   border-top: 1px solid var(--border);
   background: var(--bg-secondary);
+}
+
+/* 单步骤扁平化布局的轻量步骤标签 */
+.step-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.step-label-title {
+  font-weight: 600;
+  color: var(--success);
+}
+
+.step-label-running {
+  font-size: 11px;
+  color: var(--accent);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }
 
 .tool-results {
