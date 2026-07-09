@@ -14,19 +14,6 @@
         </div>
         <div class="ti-progress-text">{{ completedCount }}/{{ taskStore.steps.length }} 步骤</div>
       </div>
-      <div class="task-steps">
-        <div
-          v-for="step in taskStore.steps"
-          :key="step.id"
-          class="task-step-item"
-        >
-          <span class="ts-icon" :class="`icon-${step.status}`">{{ stepIcon(step.status) }}</span>
-          <div class="ts-body">
-            <span class="ts-title">{{ step.title || step.description || '步骤' }}</span>
-            <span v-if="step.detail" class="ts-detail">{{ step.detail }}</span>
-          </div>
-        </div>
-      </div>
     </div>
     <div v-else class="empty-tasks">
       <span class="empty-text">暂无任务</span>
@@ -78,21 +65,9 @@ const progressPct = computed(() => {
   if (taskStore.steps.length === 0) return 0;
   return Math.round((completedCount.value / taskStore.steps.length) * 100);
 });
-
-function stepIcon(status: string): string {
-  const icons: Record<string, string> = {
-    pending: "○",
-    running: "◉",
-    completed: "✓",
-    failed: "✗",
-    skipped: "−",
-  };
-  return icons[status] || "○";
-}
 </script>
 
-<style scoped>
-.task-list {
+<style scoped>.task-list {
   flex: 1;
   overflow-y: auto;
   padding-bottom: 8px;

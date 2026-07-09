@@ -26,25 +26,29 @@
     </div>
     <div v-if="toolResultGroups" class="tool-results">
       <div v-for="(group, gIdx) in toolResultGroups" :key="gIdx" class="step-group">
-        <div v-if="group.stepTitle" class="step-group-header">
-          {{ group.stepTitle }}
+        <div v-if="group.stepTitle" class="step-group-header" @click="toggleStepGroup(gIdx)">
+          <span class="step-expand-icon">{{ expandedStepGroups.has(gIdx) ? '▾' : '▸' }}</span>
+          <span class="step-group-title">{{ group.stepTitle }}</span>
+          <span v-if="group.stepStatus" class="step-group-status" :class="`step-status-${group.stepStatus}`">{{ group.stepStatus === 'running' ? '执行中' : group.stepStatus === 'completed' ? '已完成' : group.stepStatus === 'failed' ? '失败' : '' }}</span>
         </div>
-        <div
-          v-for="(tr, idx) in group.results"
-          :key="idx"
-          class="tool-result-item"
-        >
-          <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool((group.stepId || '') + '-' + idx)">
-            <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
-              {{ tr.result.success ? "OK" : "X" }}
-            </span>
-            <span class="tr-name">{{ tr.name }}</span>
-            <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has((group.stepId || '') + '-' + idx) ? '收起' : '展开' }}</span>
+        <div v-show="expandedStepGroups.has(gIdx)" class="step-results">
+          <div
+            v-for="(tr, idx) in group.results"
+            :key="idx"
+            class="tool-result-item"
+          >
+            <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool((group.stepId || '') + '-' + idx)">
+              <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
+                {{ tr.result.success ? "OK" : "X" }}
+              </span>
+              <span class="tr-name">{{ tr.name }}</span>
+              <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has((group.stepId || '') + '-' + idx) ? '收起' : '展开' }}</span>
+            </div>
+            <div v-if="tr.result.output && expandedTools.has((group.stepId || '') + '-' + idx)" class="tr-output">
+              <pre>{{ formatResultOutput(tr.result.output) }}</pre>
+            </div>
+            <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
           </div>
-          <div v-if="tr.result.output && expandedTools.has((group.stepId || '') + '-' + idx)" class="tr-output">
-            <pre>{{ formatResultOutput(tr.result.output) }}</pre>
-          </div>
-          <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
         </div>
       </div>
     </div>
@@ -74,17 +78,28 @@
 import { computed, reactive } from "vue";
 import CodeBlock from "./CodeBlock.vue";
 import ToolCallCard from "./ToolCallCard.vue";
+import { useTaskStore } from "../stores/task";
 import type { ChatMessage } from "../stores/chat";
 
 const props = defineProps<{ message: ChatMessage }>();
 
+const taskStore = useTaskStore();
 const expandedTools = reactive(new Set<string>());
+const expandedStepGroups = reactive(new Set<number>());
 
 function toggleTool(toolKey: string) {
   if (expandedTools.has(toolKey)) {
     expandedTools.delete(toolKey);
   } else {
     expandedTools.add(toolKey);
+  }
+}
+
+function toggleStepGroup(idx: number) {
+  if (expandedStepGroups.has(idx)) {
+    expandedStepGroups.delete(idx);
+  } else {
+    expandedStepGroups.add(idx);
   }
 }
 
@@ -105,6 +120,7 @@ const hasCodeBlocks = computed(() => {
 interface ToolResultGroup {
   stepId?: string;
   stepTitle: string;
+  stepStatus?: string;
   results: ChatMessage["toolResults"];
 }
 
@@ -123,9 +139,11 @@ const toolResultGroups = computed((): ToolResultGroup[] | null => {
           groups.push({ stepTitle: "", results: ungroupedResults });
           ungroupedResults = [];
         }
+        const stepInfo = taskStore.steps.find(s => s.id === tr.stepId);
         currentGroup = {
           stepId: tr.stepId,
           stepTitle: tr.stepTitle || `步骤 ${(tr.stepIndex || 0) + 1}`,
+          stepStatus: stepInfo?.status,
           results: [],
         };
         groups.push(currentGroup);
@@ -138,6 +156,15 @@ const toolResultGroups = computed((): ToolResultGroup[] | null => {
 
   if (ungroupedResults.length > 0 && groups.length === 0) {
     return null;
+  }
+
+  // Default expand: running steps, collapse completed/failed
+  if (groups.length > 0 && expandedStepGroups.size === 0) {
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i].stepStatus !== 'completed' && groups[i].stepStatus !== 'failed') {
+        expandedStepGroups.add(i);
+      }
+    }
   }
 
   return groups.length > 0 ? groups : null;
@@ -259,13 +286,56 @@ function formatResultOutput(output: string): string {
 }
 
 .step-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 12px;
   font-weight: 600;
   color: var(--accent);
-  padding: 4px 8px;
+  padding: 6px 10px;
   background: rgba(137, 180, 250, 0.1);
   border-radius: 4px;
   border-left: 3px solid var(--accent);
+  cursor: pointer;
+  user-select: none;
+}
+
+.step-group-header:hover {
+  background: rgba(137, 180, 250, 0.2);
+}
+
+.step-expand-icon {
+  font-size: 11px;
+  width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.step-group-title {
+  color: var(--accent);
+}
+
+.step-group-status {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  text-transform: uppercase;
+}
+
+.step-status-running {
+  background: rgba(249, 226, 175, 0.2);
+  color: var(--warning, #f9e2af);
+}
+
+.step-status-completed {
+  background: rgba(166, 227, 161, 0.2);
+  color: var(--success, #a6e3a1);
+}
+
+.step-status-failed {
+  background: rgba(243, 139, 168, 0.2);
+  color: var(--danger, #f38ba8);
 }
 
 .tool-result-item {

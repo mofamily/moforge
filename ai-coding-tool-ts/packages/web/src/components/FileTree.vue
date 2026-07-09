@@ -13,6 +13,7 @@
         @keyup.enter="setWorkspace"
       />
       <button class="ft-ws-btn" @click="setWorkspace" :disabled="!workspaceInput.trim()">确认</button>
+      <button class="ft-ws-btn ft-ws-refresh" @click="refreshFiles" title="刷新文件列表">&#x21bb;</button>
     </div>
     <div class="ft-list">
       <div v-if="!projectStore.rootPath" class="ft-empty">
