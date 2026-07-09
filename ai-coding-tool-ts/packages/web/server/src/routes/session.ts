@@ -65,8 +65,24 @@ sessionRouter.put("/:id", (req, res) => {
 });
 
 sessionRouter.delete("/:id", (req, res) => {
-  sessionManager.deleteSession(req.params.id);
-  agentService.clearSession(req.params.id);
-  deleteWorkspaceForSession(req.params.id);
-  res.json({ status: "deleted" });
+  const targetId = req.params.id;
+  const targetMeta = sessionManager.getSessionMeta(targetId);
+  if (!targetMeta) {
+    return res.status(404).json({ error: "会话不存在" });
+  }
+  sessionManager.deleteSession(targetId);
+  agentService.clearSession(targetId);
+  deleteWorkspaceForSession(targetId);
+
+  const allSessions = sessionManager.listSessions();
+  const duplicates = allSessions.filter(
+    (s) => s.id !== targetId && s.projectPath === targetMeta.projectPath
+  );
+  for (const dup of duplicates) {
+    sessionManager.deleteSession(dup.id);
+    agentService.clearSession(dup.id);
+    deleteWorkspaceForSession(dup.id);
+  }
+
+  res.json({ status: "deleted", count: 1 + duplicates.length });
 });

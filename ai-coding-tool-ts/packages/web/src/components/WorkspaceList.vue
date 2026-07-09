@@ -21,10 +21,16 @@
           <span class="wl-path" :title="ws.projectPath">{{ ws.projectPath || "默认路径" }}</span>
         </div>
         <span class="wl-count">{{ ws.messageCount ?? 0 }}</span>
+        <button
+          class="wl-delete"
+          title="删除会话"
+          @click.stop="showDelete(ws)"
+        >&#x2715;</button>
       </div>
     </div>
     <div class="wl-footer">
       <button class="wl-refresh" @click="loadWorkspaces" title="刷新列表">刷新</button>
+      <button class="wl-cleanup" @click="cleanupInvalid" title="清理无文件路径的会话">清理无效</button>
     </div>
 
     <CreateWorkspaceModal
@@ -40,11 +46,18 @@
       @confirm="confirmMerge"
       @cancel="duplicateSession = null"
     />
+
+    <ConfirmModal
+      v-if="deleteTarget"
+      :message="`确定要删除会话「${deleteTarget.name || deleteTarget.projectPath || '未命名'}」吗？所有对话历史将被永久删除。`"
+      @confirm="confirmDelete"
+      @cancel="deleteTarget = null"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, onMounted, onUnmounted } from "vue";
 import { useSessionStore } from "../stores/session";
 import CreateWorkspaceModal from "./CreateWorkspaceModal.vue";
 import ConfirmModal from "./ConfirmModal.vue";
@@ -60,6 +73,9 @@ const showCreateModal = ref(false);
 const createModalRef = ref<InstanceType<typeof CreateWorkspaceModal>>();
 const duplicateSession = ref<any>(null);
 const pendingName = ref("");
+const deleteTarget = ref<any>(null);
+
+let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 async function loadWorkspaces() {
   loading.value = true;
@@ -67,11 +83,36 @@ async function loadWorkspaces() {
   try {
     const { sessionApi } = await import("../api/session");
     workspaces.value = await sessionApi.list();
+    if (!activeId.value) {
+      activeId.value = sessionStore.activeSessionId || "";
+    }
   } catch (e: any) {
     error.value = e?.message || "加载失败";
     workspaces.value = [];
   } finally {
     loading.value = false;
+  }
+}
+
+async function silentRefresh() {
+  try {
+    const { sessionApi } = await import("../api/session");
+    workspaces.value = await sessionApi.list();
+    if (!activeId.value) {
+      activeId.value = sessionStore.activeSessionId || "";
+    }
+  } catch { /* 静默失败 */ }
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh();
+  refreshTimer = setInterval(silentRefresh, 5000);
+}
+
+function stopAutoRefresh() {
+  if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
   }
 }
 
@@ -126,16 +167,60 @@ async function doCreate(name: string, projectPath: string) {
   }
 }
 
-onMounted(loadWorkspaces);
+function showDelete(ws: any) {
+  deleteTarget.value = ws;
+}
+
+async function confirmDelete() {
+  const target = deleteTarget.value;
+  deleteTarget.value = null;
+  if (!target) return;
+  try {
+    const { sessionApi } = await import("../api/session");
+    await sessionApi.delete(target.id);
+    if (sessionStore.activeSessionId === target.id) {
+      sessionStore.activeSessionId = null;
+      activeId.value = "";
+      const { useChatStore } = await import("../stores/chat");
+      useChatStore().clearMessages();
+    }
+    await loadWorkspaces();
+  } catch (e: any) {
+    error.value = e?.message || "删除失败";
+  }
+}
+
+async function cleanupInvalid() {
+  const invalid = workspaces.value.filter((w) => !w.projectPath);
+  if (invalid.length === 0) return;
+  try {
+    const { sessionApi } = await import("../api/session");
+    for (const w of invalid) {
+      await sessionApi.delete(w.id);
+    }
+    if (invalid.some((w) => w.id === activeId.value)) {
+      activeId.value = "";
+      sessionStore.activeSessionId = null;
+    }
+    await loadWorkspaces();
+  } catch (e: any) {
+    error.value = e?.message || "清理失败";
+  }
+}
+
+onMounted(() => {
+  loadWorkspaces();
+  startAutoRefresh();
+});
+
+onUnmounted(stopAutoRefresh);
 </script>
 
 <style scoped>
 .workspace-list {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--border);
-  padding: 8px 0;
-  max-height: 42%;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -251,6 +336,9 @@ onMounted(loadWorkspaces);
 
 .wl-footer {
   padding: 4px 12px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
 }
 
 .wl-refresh {
@@ -264,5 +352,40 @@ onMounted(loadWorkspaces);
 
 .wl-refresh:hover {
   color: var(--accent);
+}
+
+.wl-cleanup {
+  font-size: 10px;
+  color: var(--danger);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+.wl-cleanup:hover {
+  opacity: .8;
+}
+
+.wl-delete {
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity .15s, color .15s;
+}
+
+.wl-item:hover .wl-delete {
+  opacity: 1;
+}
+
+.wl-delete:hover {
+  color: var(--danger);
+  background: rgba(239, 68, 68, 0.1);
 }
 </style>
