@@ -371,6 +371,7 @@ export class AgentService extends EventEmitter {
 
     // Determine execution mode: plan-based or classic
     let plan: any = null;
+    let rawPlan: any = null;
     let useExecutePlan = false;
 
     const isKnowledgeQuestion = isPureKnowledgeQuery(message);
@@ -384,7 +385,7 @@ export class AgentService extends EventEmitter {
           riskLevel: intent.scope?.riskLevel || 'medium',
         });
         const planner = new TaskPlanner(provider);
-        const rawPlan = await planner.plan(intent);
+        rawPlan = await planner.plan(intent);
         if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
           // Convert planner TaskStep[] to PlanStep[] for AgentLoop
           plan = {
@@ -413,10 +414,36 @@ export class AgentService extends EventEmitter {
 
     try {
       if (useExecutePlan && plan) {
-        const hasDangerous = plan.steps.some((s: any) => s.safety === 'dangerous');
-        const needsConfirm = hasDangerous;
+        // Use AutoConfirmGate to determine which steps need user confirmation
+        let gateResult: { confirmed: any[]; pending: any[] };
+        try {
+          if (AutoConfirmGate) {
+            const gate = new AutoConfirmGate({
+              mode: 'direct',
+              autoConfirm: {
+                safeOperations: true,
+                destructiveOperations: false,
+                complexityThreshold: 5,
+              },
+              interrupt: { enabled: true, atAnyStep: true },
+              evaluate: { autoSuggest: false, maxIterations: 3 },
+            });
+            gateResult = gate.checkAll(rawPlan.steps);
+          } else {
+            gateResult = { confirmed: rawPlan.steps, pending: [] };
+          }
+        } catch {
+          gateResult = { confirmed: rawPlan.steps, pending: [] };
+        }
+
+        const needsConfirm = gateResult.pending.length > 0;
 
         if (needsConfirm) {
+          // Mark pending steps as requiring confirmation
+          for (const p of gateResult.pending) {
+            p.requiresConfirm = true;
+          }
+
           // Store promise BEFORE emitting to prevent theoretical race
           const confirmPromise = new Promise<boolean>((resolve) => {
             this.pendingPlanConfirmations.set(sessionId, { resolve });
@@ -426,6 +453,12 @@ export class AgentService extends EventEmitter {
             type: "task_plan_confirm",
             planId: plan.id,
             stepsCount: plan.steps.length,
+            pendingCount: gateResult.pending.length,
+            pendingSteps: gateResult.pending.map((s: any) => ({
+              index: s.index,
+              title: s.title || s.description || '',
+              reason: s.safety?.reason || s.safety || '',
+            })),
           } as any);
 
           const confirmed = await confirmPromise;
@@ -712,7 +745,7 @@ export class AgentService extends EventEmitter {
 
     if (event.type === "tool_end") {
       const toolName = event.toolName || "";
-      const fileTools = ["write_file", "write_files", "apply_patch", "edit_file"];
+      const fileTools = ["write_file", "write_files", "apply_patch", "edit_file", "bash", "exec"];
       if (fileTools.includes(toolName)) {
         this.emit("agentEvent", sessionId, {
           type: "file_changed",
