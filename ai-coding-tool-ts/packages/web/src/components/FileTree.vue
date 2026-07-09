@@ -4,6 +4,9 @@
       <span class="ft-title">项目文件</span>
       <button class="ft-refresh" title="刷新" @click="refreshFiles">R</button>
     </div>
+    <div v-if="sessionStore.switchError" class="ft-error">
+      {{ sessionStore.switchError }}
+    </div>
     <div class="ft-workspace" v-if="!projectStore.rootPath || projectStore.rootPath">
       <input
         class="ft-ws-input"
@@ -13,6 +16,7 @@
         @keyup.enter="setWorkspace"
       />
       <button class="ft-ws-btn" @click="setWorkspace" :disabled="!workspaceInput.trim()">确认</button>
+      <button class="ft-ws-refresh" title="刷新文件列表" @click="refreshFiles">R</button>
     </div>
     <div class="ft-list">
       <div v-if="!projectStore.rootPath" class="ft-empty">
@@ -43,7 +47,7 @@ const sessionStore = useSessionStore();
 const workspaceInput = ref(projectStore.rootPath || "");
 
 watch(() => projectStore.rootPath, (newPath) => {
-  if (newPath && !workspaceInput.value) {
+  if (newPath) {
     workspaceInput.value = newPath;
   }
 });
@@ -194,6 +198,26 @@ onMounted(() => {
   background: var(--accent-hover);
 }
 
+.ft-ws-refresh {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ft-ws-refresh:hover {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
 .ft-list {
   flex: 1;
   overflow-y: auto;
@@ -203,6 +227,17 @@ onMounted(() => {
 .ft-empty {
   padding: 24px 12px;
   text-align: center;
+}
+
+.ft-error {
+  padding: 8px 12px;
+  background: rgba(255, 0, 0, 0.08);
+  border: 1px solid rgba(255, 0, 0, 0.2);
+  border-radius: 4px;
+  margin: 8px;
+  color: #ff6b6b;
+  font-size: 11px;
+  word-break: break-all;
 }
 
 .ft-empty p {

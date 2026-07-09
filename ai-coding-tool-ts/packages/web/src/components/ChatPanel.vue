@@ -2,6 +2,9 @@
   <div class="chat-panel" :class="{ 'chat-panel--centered': !hasWorkspace }">
     <div v-if="hasWorkspace" class="chat-content-row">
       <div class="messages-container" ref="messagesEl">
+        <div v-if="sessionStore.switchError" class="error-banner">
+          {{ sessionStore.switchError }}
+        </div>
         <div v-if="chatStore.messages.length === 0" class="empty-state">
           <div class="empty-icon">+</div>
           <p class="empty-title">开始新的对话</p>
@@ -137,11 +140,13 @@ import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
 import { useSettingsStore } from "../stores/settings";
 import { useProjectStore } from "../stores/project";
+import { useSessionStore } from "../stores/session";
 
 const chatStore = useChatStore();
 const agent = useAgent();
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
+const sessionStore = useSessionStore();
 
 const inputText = ref("");
 const inputEl = ref<HTMLTextAreaElement>();
@@ -460,6 +465,17 @@ function scrollToBottom() {
   color: var(--text-muted);
   padding: 48px 24px;
   text-align: center;
+}
+
+.error-banner {
+  margin: 8px 16px;
+  padding: 8px 12px;
+  background: rgba(255, 0, 0, 0.1);
+  border: 1px solid rgba(255, 0, 0, 0.3);
+  border-radius: 6px;
+  color: #ff6b6b;
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .empty-icon {
@@ -783,12 +799,14 @@ function scrollToBottom() {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0 24px 8px;
+  margin: 0;
   padding: 10px 14px;
   background: var(--bg-secondary);
-  border: 1px solid var(--border);
+  border: 2px solid var(--warning);
   border-radius: var(--radius);
   animation: slideUp 0.2s ease;
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.3);
+  flex-shrink: 0;
 }
 
 .icb-icon {

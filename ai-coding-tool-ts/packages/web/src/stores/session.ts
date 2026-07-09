@@ -6,6 +6,7 @@ export const useSessionStore = defineStore("session", () => {
   const sessions = ref<SessionInfo[]>([]);
   const activeSessionId = ref<string | null>(null);
   const loading = ref(false);
+  const switchError = ref<string | null>(null);
 
   async function loadSessions() {
     loading.value = true;
@@ -27,16 +28,19 @@ export const useSessionStore = defineStore("session", () => {
 
   async function switchSession(id: string) {
     activeSessionId.value = id;
+    switchError.value = null;
     try {
       const { useChatStore } = await import("../stores/chat");
-      useChatStore().loadMessages(id);
+      const chatStore = useChatStore();
+      await chatStore.loadMessages(id);
+
       const { useProjectStore } = await import("../stores/project");
       const projectStore = useProjectStore();
       projectStore.setSessionId(id);
-      // 先获取 session meta（触发后端 workspaceMap 注册）
+
       const sessionMeta = await sessionApi.get(id);
-      // 如果 session 有 projectPath，自动初始化 workspace
-      if (sessionMeta.projectPath && !projectStore.rootPath) {
+
+      if (sessionMeta.projectPath && projectStore.rootPath !== sessionMeta.projectPath) {
         try {
           const initRes = await fetch("/api/project/init", {
             method: "POST",
@@ -49,14 +53,15 @@ export const useSessionStore = defineStore("session", () => {
             projectStore.setFiles(data.files || []);
             return;
           }
-        } catch { /* fall through to loadProjectInfo */ }
+        } catch (e) { switchError.value = "init failed: " + e; }
       }
+
       await projectStore.loadProjectInfo(id);
       if (projectStore.rootPath) {
         await projectStore.loadFileTree();
       }
-    } catch {
-      // ignore
+    } catch (e) {
+      switchError.value = "switch failed: " + (e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -91,6 +96,7 @@ export const useSessionStore = defineStore("session", () => {
     sessions,
     activeSessionId,
     loading,
+    switchError,
     loadSessions,
     createSession,
     switchSession,
