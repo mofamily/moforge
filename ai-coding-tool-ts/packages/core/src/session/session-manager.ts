@@ -177,6 +177,39 @@ export class SessionManager {
   }
 
   /**
+   * 按 project_path 去重列出工作空间。
+   * 同一目录保留最近更新的 session，作为该工作空间入口。
+   */
+  listWorkspaces(): SessionMeta[] {
+    const rows = this.db.prepare(`
+      SELECT c.*, COUNT(m.id) as message_count
+      FROM conversations c
+      LEFT JOIN messages m ON m.conversation_id = c.id
+      WHERE c.id = (
+        SELECT c2.id FROM conversations c2
+        WHERE c2.project_path = c.project_path
+        ORDER BY c2.updated_at DESC, c2.id DESC
+        LIMIT 1
+      )
+      GROUP BY c.id
+      ORDER BY c.updated_at DESC
+    `).all() as Array<{
+      id: string; name: string; project_path: string; model: string;
+      created_at: string; updated_at: string; message_count: number;
+    }>;
+
+    return rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      projectPath: r.project_path,
+      model: r.model,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      messageCount: r.message_count,
+    }));
+  }
+
+  /**
    * 保存会话（创建或更新）
    *
    * 使用 INSERT OR REPLACE 策略：
@@ -247,6 +280,8 @@ export class SessionManager {
       role: r.role as Message['role'],
       content: r.content,
       tool_calls: r.tool_calls ? JSON.parse(r.tool_calls) : undefined,
+      id: `${id}-msg${i}`,
+      timestamp: new Date(r.created_at).getTime(),
     }));
   }
 

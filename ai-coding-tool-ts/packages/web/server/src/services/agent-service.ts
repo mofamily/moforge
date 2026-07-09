@@ -109,10 +109,18 @@ export class AgentService extends EventEmitter {
     return this.sessionManager;
   }
 
-  getMessages(sessionId: string): StoredMessage[] {
+  async getMessages(sessionId: string): Promise<StoredMessage[]> {
+    await loadCore();
     const mgr = this.getSessionMgr();
     if (mgr) {
-      return mgr.loadSession(sessionId);
+      const raw = mgr.loadSession(sessionId);
+      return raw.map((m: any) => ({
+        id: m.id || crypto.randomUUID(),
+        role: m.role as StoredMessage['role'],
+        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''),
+        toolCalls: m.tool_calls || undefined,
+        timestamp: m.timestamp || Date.now(),
+      }));
     }
     return [];
   }
@@ -313,8 +321,8 @@ export class AgentService extends EventEmitter {
           const confirmId = crypto.randomUUID();
           this.pendingConfirmations.set(confirmId, { resolve, sessionId });
 
-          // 从确认消息中提取工具名，格式: "即将执行 <toolName>，参数: ..."
-          const toolMatch = confirmMessage.match(/即将执行\s+(\S+)[，,]/);
+          // 从确认消息中提取工具名，格式: "即将执行 <toolName> ..."
+          const toolMatch = confirmMessage.match(/即将执行\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
           const toolName = toolMatch ? toolMatch[1] : '';
           // 根据工具名推断风险等级
           const toolObj = registry.get(toolName);
