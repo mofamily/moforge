@@ -1,0 +1,191 @@
+<template>
+  <Teleport to="body">
+    <div v-if="visible" class="wsp-overlay" @click.self="$emit('close')">
+      <div class="wsp-dialog">
+        <div class="wsp-header">
+          <span>选择工作目录</span>
+          <button class="wsp-close" @click="$emit('close')">X</button>
+        </div>
+        <div class="wsp-input-row">
+          <input
+            v-model="path"
+            class="wsp-input"
+            placeholder="输入目录路径，例如 /workspace/my-project"
+            @keyup.enter="confirm"
+          />
+        </div>
+        <div class="wsp-default" @click="useDefault">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span>使用默认目录: {{ defaultPath }}</span>
+        </div>
+        <div class="wsp-actions">
+          <button class="wsp-btn wsp-btn-cancel" @click="$emit('close')">取消</button>
+          <button class="wsp-btn wsp-btn-confirm" @click="confirm" :disabled="!path.trim()">确认</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import { ref, watch } from "vue";
+
+const props = defineProps<{
+  visible: boolean;
+  defaultPath: string;
+}>();
+
+const emit = defineEmits<{
+  close: [];
+  confirm: [path: string];
+  useDefault: [];
+}>();
+
+const path = ref(props.defaultPath || "/workspace");
+
+watch(() => props.visible, (v) => {
+  if (v) path.value = props.defaultPath || "/workspace";
+});
+
+function confirm() {
+  const p = path.value.trim();
+  if (p) emit("confirm", p);
+}
+
+function useDefault() {
+  emit("useDefault");
+}
+</script>
+
+<style scoped>
+.wsp-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.wsp-dialog {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  width: 480px;
+  max-width: 90vw;
+  box-shadow: var(--shadow-card, 0 4px 24px rgba(0, 0, 0, 0.4));
+}
+
+.wsp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wsp-close {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.wsp-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.wsp-input-row {
+  padding: 16px;
+}
+
+.wsp-input {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.wsp-input:focus {
+  border-color: var(--accent);
+}
+
+.wsp-default {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 16px;
+  padding: 8px 12px;
+  border-radius: var(--radius, 8px);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.wsp-default:hover {
+  background: rgba(166, 227, 161, 0.08);
+  color: var(--accent);
+}
+
+.wsp-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.wsp-btn {
+  padding: 7px 16px;
+  border-radius: var(--radius, 6px);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s;
+  border: none;
+}
+
+.wsp-btn-cancel {
+  background: var(--bg-input);
+  color: var(--text-secondary);
+}
+
+.wsp-btn-cancel:hover {
+  background: var(--bg-hover);
+}
+
+.wsp-btn-confirm {
+  background: var(--accent);
+  color: #1e1e2e;
+  font-weight: 500;
+}
+
+.wsp-btn-confirm:hover {
+  opacity: 0.9;
+}
+
+.wsp-btn-confirm:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+</style>

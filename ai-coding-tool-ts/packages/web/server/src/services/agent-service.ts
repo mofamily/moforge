@@ -57,8 +57,12 @@ function makeConfigKey(config: {
   apiKey: string;
   model: string;
   baseURL: string;
+  execution?: {
+    autoConfirmSafe?: boolean;
+    autoConfirmDestructive?: boolean;
+  };
 }): string {
-  return `${config.providerId}|${config.model}|${config.baseURL}`;
+  return `${config.providerId}|${config.model}|${config.baseURL}|${config.execution?.autoConfirmSafe ? 1 : 0}|${config.execution?.autoConfirmDestructive ? 1 : 0}`;
 }
 
 function isPureKnowledgeQuery(message: string | any[]): boolean {
@@ -262,6 +266,10 @@ export class AgentService extends EventEmitter {
       maxTurns: number;
       toolTimeout: number;
       projectPath?: string;
+      execution?: {
+        autoConfirmSafe?: boolean;
+        autoConfirmDestructive?: boolean;
+      };
     }
   ): Promise<void> {
     await loadCore();
@@ -325,9 +333,31 @@ export class AgentService extends EventEmitter {
           // 从确认消息中提取工具名，格式: "即将执行 <toolName> ..."
           const toolMatch = confirmMessage.match(/即将执行\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
           const toolName = toolMatch ? toolMatch[1] : '';
-          // 根据工具名推断风险等级
           const toolObj = registry.get(toolName);
           const riskLevel = toolObj?.riskLevel || 'moderate';
+          const autoConfirmSafe = config.execution?.autoConfirmSafe !== false;
+          const autoConfirmDestructive = config.execution?.autoConfirmDestructive === true;
+
+          if ((riskLevel === 'safe' || riskLevel === 'moderate') && autoConfirmSafe) {
+            this.emit("agentEvent", sessionId, {
+              type: "text",
+              content: `已自动批准工具执行: ${toolName || '未知工具'}。`,
+            } as WSMessage);
+            resolve(true);
+            return;
+          }
+
+          if (riskLevel === 'dangerous' && autoConfirmDestructive) {
+            this.emit("agentEvent", sessionId, {
+              type: "text",
+              content: `已自动批准高风险工具执行: ${toolName || '未知工具'}。`,
+            } as WSMessage);
+            resolve(true);
+            return;
+          }
+
+          const confirmId = crypto.randomUUID();
+          this.pendingConfirmations.set(confirmId, { resolve, sessionId });
 
           this.emit("agentEvent", sessionId, {
             type: "confirm_required",
@@ -336,6 +366,11 @@ export class AgentService extends EventEmitter {
             toolName,
             riskLevel,
           } as any);
+
+          this.emit("agentEvent", sessionId, {
+            type: "text",
+            content: `需要你确认后继续执行: ${confirmMessage}`,
+          } as WSMessage);
         });
       };
 
@@ -344,7 +379,7 @@ export class AgentService extends EventEmitter {
         toolRegistry: registry,
         model: config.model,
         maxTurns: config.maxTurns || 30,
-        toolTimeout: config.toolTimeout || 120,
+        toolTimeout: (config.toolTimeout || 120) * 1000,
         workspacePath: projectPath,
         requestApproval: approvalFn,
         contextComposer: composer,
@@ -605,6 +640,16 @@ export class AgentService extends EventEmitter {
           })));
         }
       } catch (e) { /* persistence is best-effort */ }
+
+      // 发送 text 事件展示计划概要
+      const planSummary = event.steps && event.steps.length > 0
+        ? `任务计划 (共 ${event.steps.length} 步):\n${event.steps.map((s: any, i: number) => `  ${i + 1}. ${s.title || s.description}`).join("\n")}`
+        : "开始执行任务计划";
+      this.emit("agentEvent", sessionId, {
+        type: "text",
+        content: planSummary,
+      } as WSMessage);
+
       return;
     }
 
@@ -650,6 +695,7 @@ export class AgentService extends EventEmitter {
         status: event.status,
         detail: event.detail,
         result: event.result,
+        retryCount: event.retryCount,
       } as any);
       try {
         const mgr = this.getSessionMgr();
@@ -677,6 +723,13 @@ export class AgentService extends EventEmitter {
         reason: event.reason,
         message: event.message,
       } as any);
+
+      // 发送暂停文本
+      this.emit("agentEvent", sessionId, {
+        type: "text",
+        content: `任务暂停: ${event.message || event.reason || "等待处理"}`,
+      } as WSMessage);
+
       return;
     }
 
@@ -686,6 +739,15 @@ export class AgentService extends EventEmitter {
         planId: event.planId,
         status: event.status,
       } as any);
+
+      // 发送完成文本
+      const steps = this.sessionSteps.get(sessionId);
+      const completed = steps ? Array.from(steps.values()).filter((s: any) => s.status === "completed").length : 0;
+      const total = steps ? steps.size : 0;
+      this.emit("agentEvent", sessionId, {
+        type: "text",
+        content: `所有步骤已完成${total > 0 ? ` (${completed}/${total})` : ""}。`,
+      } as WSMessage);
 
       if (Evaluator) {
         const steps = this.sessionSteps.get(sessionId);

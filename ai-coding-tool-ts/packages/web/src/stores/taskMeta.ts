@@ -82,6 +82,14 @@ export const useTaskMetaStore = defineStore("taskMeta", () => {
     return tasks.value.find((x) => x.id === id);
   }
 
+  function setSessionId(taskId: string, sessionId: string): void {
+    const t = tasks.value.find((x) => x.id === taskId);
+    if (t) {
+      t.sessionId = sessionId;
+      t.updatedAt = Date.now();
+    }
+  }
+
   return {
     tasks,
     activeTasks,
@@ -95,5 +103,6 @@ export const useTaskMetaStore = defineStore("taskMeta", () => {
     archiveTask,
     deleteTask,
     getTask,
+    setSessionId,
   };
 });

@@ -87,6 +87,10 @@ export function useAgent() {
       error.value = "请先在设置中配置模型";
       return;
     }
+    if (!provider.apiKey) {
+      error.value = "请先在设置中配置 API Key";
+      return;
+    }
 
     const messageContent: string | VisionContent[] = images && images.length > 0
       ? [
@@ -261,8 +265,17 @@ export function useAgent() {
           break;
         case "task_pause":
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
+          // 暂停时停止 streaming，让 UI 恢复可交互
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          currentWS?.close();
+          currentWS = null;
           break;
         case "task_done":
+          taskStore.setDone();
+          // 计划执行完成，同步停止 streaming 状态
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           isRunning.value = false;
@@ -333,6 +346,7 @@ export function useAgent() {
             maxTurns: settingsStore.settings.maxTurns,
             toolTimeout: settingsStore.settings.toolTimeout,
             projectPath: projectStore.rootPath || "",
+            execution: settingsStore.settings.execution,
           },
         }),
       });

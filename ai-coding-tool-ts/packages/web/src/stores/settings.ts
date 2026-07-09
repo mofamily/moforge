@@ -110,10 +110,18 @@ export const useSettingsStore = defineStore("settings", () => {
     } catch {
       // use defaults
     }
+
+    applyTheme();
+    try {
+      localStorage.setItem("aitool-config", JSON.stringify(settings.value));
+    } catch { /* ignore */ }
     initialized.value = true;
   }
 
   async function saveToServer() {
+    try {
+      localStorage.setItem("aitool-config", JSON.stringify(settings.value));
+    } catch { /* ignore */ }
     try {
       await fetch("/api/config", {
         method: "PUT",

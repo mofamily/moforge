@@ -43,6 +43,7 @@ chatRouter.post("/send", async (req, res) => {
     maxTurns: config.maxTurns || 30,
     toolTimeout: config.toolTimeout || 120,
     projectPath: config.projectPath || "",
+    execution: config.execution,
   }).catch((err) => {
     agentService.emit("agentEvent", sessionId, {
       type: "error",

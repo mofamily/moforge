@@ -11,6 +11,7 @@ export interface TaskStepItem {
   dependencies?: string[];
   detail?: string;
   result?: string;
+  retryCount?: number;
 }
 
 export interface TaskPlanItem {
@@ -44,12 +45,13 @@ export const useTaskStore = defineStore("task", () => {
     planConfirming.value = false;
   }
 
-  function updateStep(stepId: string, status: string, detail?: string, result?: string) {
+  function updateStep(stepId: string, status: string, detail?: string, result?: string, retryCount?: number) {
     const s = steps.value.find((x) => x.id === stepId);
     if (s) {
       s.status = status as TaskStepItem["status"];
       if (detail != null) s.detail = detail;
       if (result != null) s.result = result;
+      if (retryCount != null) s.retryCount = retryCount;
     }
   }
 

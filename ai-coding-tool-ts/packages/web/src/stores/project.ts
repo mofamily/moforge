@@ -18,6 +18,7 @@ export const useProjectStore = defineStore("project", () => {
   const fileContent = ref<Record<string, string>>({});
 
   const fileTree = computed(() => files.value);
+  const currentWorkspace = computed(() => rootPath.value || projectName.value || "未设置");
 
   let currentSessionId: string | null = null;
 
@@ -120,6 +121,27 @@ export const useProjectStore = defineStore("project", () => {
     return false;
   }
 
+  async function setWorkspace(path: string): Promise<void> {
+    const sessionId = currentSessionId;
+    const res = await fetch("/api/project/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, workspaceId: sessionId }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      rootPath.value = data.rootPath || path;
+      projectName.value = data.name || path;
+      projectType.value = data.type || "unknown";
+      files.value = data.files || [];
+    }
+    // 即使 API 失败也设置路径，确保 UI 显示
+    if (!rootPath.value) {
+      rootPath.value = path;
+      projectName.value = path;
+    }
+  }
+
   return {
     rootPath,
     projectName,
@@ -128,12 +150,14 @@ export const useProjectStore = defineStore("project", () => {
     selectedFile,
     fileContent,
     fileTree,
+    currentWorkspace,
     setSessionId,
     loadProjectInfo,
     loadFileTree,
     loadFileContent,
     setProject,
     setFiles,
+    setWorkspace,
     toggleExpand,
     selectFile,
     setFileContent,
