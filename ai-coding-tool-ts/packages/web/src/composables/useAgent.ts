@@ -165,19 +165,30 @@ export function useAgent() {
           break;
         case "confirm_required":
           {
+            const toolName = msg.toolName || "";
             chatStore.setPendingConfirmation({
               confirmId: msg.confirmId || "",
               message: msg.message || "",
-              toolName: msg.toolName,
+              toolName,
               riskLevel: msg.riskLevel,
             });
-            // 兜底：确保对应工具状态同步为 awaiting_approval
-            if (msg.toolName) {
+            // 将正在运行的工具标记为等待确认
+            if (toolName) {
               const matchingTool = chatStore.activeToolCalls.find(
-                (t) => t.name === msg.toolName
+                (t) => t.name === toolName && t.status !== "success" && t.status !== "error"
               );
               if (matchingTool) {
                 chatStore.updateActiveToolCall(matchingTool.id, {
+                  status: "awaiting_approval",
+                });
+              }
+            } else {
+              // 兜底：如果 toolName 未提取到，将最近一个 running 的工具标记为等待确认
+              const lastRunning = [...chatStore.activeToolCalls].reverse().find(
+                (t) => t.status === "running"
+              );
+              if (lastRunning) {
+                chatStore.updateActiveToolCall(lastRunning.id, {
                   status: "awaiting_approval",
                 });
               }
@@ -222,9 +233,12 @@ export function useAgent() {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
 
             if (msg.status === "running") {
-              const step = taskStore.steps.find((s) => s.id === msg.stepId);
-              const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
-              chatStore.appendContent(assistantId, `\n\n**${stepTitle}**\n`);
+              // 仅在重试步骤时插入子步骤标记（用于对话区折叠面板）
+              if (msg.detail) {
+                const step = taskStore.steps.find((s) => s.id === msg.stepId);
+                const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
+                chatStore.appendContent(assistantId, `\n\n**${stepTitle}: ${msg.detail}**\n`);
+              }
             } else if (msg.status === "completed" && msg.result) {
               const resultText = typeof msg.result === "string" ? msg.result : JSON.stringify(msg.result);
               chatStore.appendContent(assistantId, resultText + "\n\n");
@@ -245,6 +259,7 @@ export function useAgent() {
           stopElapsedTimer();
           activeToolName.value = "";
           activeToolStatus.value = "";
+          chatStore.setPendingConfirmation(null);
           if (msg.status === "cancelled") {
             taskStore.clear();
           } else {
@@ -267,6 +282,7 @@ export function useAgent() {
           stopElapsedTimer();
           activeToolName.value = "";
           activeToolStatus.value = "";
+          chatStore.setPendingConfirmation(null);
           projectStore.loadFileTree();
           currentWS?.close();
           currentWS = null;
@@ -280,6 +296,7 @@ export function useAgent() {
             stopElapsedTimer();
             activeToolName.value = "";
             activeToolStatus.value = "";
+            chatStore.setPendingConfirmation(null);
             currentWS = null;
           }
           break;

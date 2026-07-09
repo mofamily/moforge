@@ -4,81 +4,98 @@
       <span class="role-badge">{{ roleLabel }}</span>
       <span class="message-time">{{ formatTime(message.timestamp) }}</span>
     </div>
-    <div class="message-content">
-      <CodeBlock v-if="hasCodeBlocks" :content="message.content" />
-      <div v-else class="message-text" v-html="renderText(message.content)"></div>
-    </div>
-    <div v-if="message.images && message.images.length > 0" class="message-images">
-      <img
-        v-for="(img, idx) in message.images"
-        :key="idx"
-        :src="img.dataUrl"
-        class="message-image"
-        loading="lazy"
-      />
-    </div>
-    <div v-if="message.toolCalls && message.toolCalls.length > 0" class="tool-calls">
-      <ToolCallCard
-        v-for="tc in message.toolCalls"
-        :key="tc.id"
-        :tool-call="tc"
-      />
-    </div>
-    <div v-if="toolResultGroups" class="tool-results">
-      <div v-for="(group, gIdx) in toolResultGroups" :key="gIdx" class="step-group">
-        <div v-if="group.stepTitle" class="step-group-header">
-          {{ group.stepTitle }}
+    <template v-if="stepSections && stepSections.length > 0">
+      <div
+        v-for="(section, si) in stepSections"
+        :key="si"
+        class="step-panel"
+        :class="{ 'step-expanded': isStepExpanded(section), 'step-running': section.status === 'running' }"
+      >
+        <div class="sp-header" @click="toggleStepCollapse(section.title)">
+          <span class="sp-icon" :class="'icon-' + section.status">{{ stepStatusIcon(section.status) }}</span>
+          <span class="sp-title">{{ section.title }}</span>
+          <span v-if="!isStepExpanded(section) && section.summary" class="sp-summary">{{ section.summary }}</span>
+          <span class="sp-toggle">{{ isStepExpanded(section) ? '收起' : '展开' }}</span>
         </div>
+        <div v-show="isStepExpanded(section)" class="sp-body">
+          <div v-if="section.text" class="message-content">
+            <CodeBlock v-if="hasCodeBlockInText(section.text)" :content="section.text" />
+            <div v-else class="message-text" v-html="renderText(section.text)"></div>
+          </div>
+          <div v-if="section.results && section.results.length > 0" class="tool-results">
+            <div v-for="tr in section.results" :key="tr._key" class="tool-result-item">
+              <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool(tr._key)">
+                <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
+                  {{ tr.result.success ? "OK" : "X" }}
+                </span>
+                <span class="tr-name">{{ tr.name }}</span>
+                <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has(tr._key) ? '收起' : '展开' }}</span>
+              </div>
+              <div v-if="tr.result.output && expandedTools.has(tr._key)" class="tr-output">
+                <pre>{{ formatResultOutput(tr.result.output) }}</pre>
+              </div>
+              <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+    <template v-else>
+      <div class="message-content">
+        <CodeBlock v-if="hasCodeBlocks" :content="message.content" />
+        <div v-else class="message-text" v-html="renderText(message.content)"></div>
+      </div>
+      <div v-if="message.images && message.images.length > 0" class="message-images">
+        <img
+          v-for="(img, idx) in message.images"
+          :key="idx"
+          :src="img.dataUrl"
+          class="message-image"
+          loading="lazy"
+        />
+      </div>
+      <div v-if="message.toolCalls && message.toolCalls.length > 0" class="tool-calls">
+        <ToolCallCard
+          v-for="tc in message.toolCalls"
+          :key="tc.id"
+          :tool-call="tc"
+        />
+      </div>
+      <div v-if="message.toolResults && message.toolResults.length > 0" class="tool-results">
         <div
-          v-for="(tr, idx) in group.results"
+          v-for="(tr, idx) in message.toolResults"
           :key="idx"
           class="tool-result-item"
         >
-          <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool((group.stepId || '') + '-' + idx)">
+          <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool('nogroup-' + idx)">
             <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
               {{ tr.result.success ? "OK" : "X" }}
             </span>
             <span class="tr-name">{{ tr.name }}</span>
-            <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has((group.stepId || '') + '-' + idx) ? '收起' : '展开' }}</span>
+            <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has('nogroup-' + idx) ? '收起' : '展开' }}</span>
           </div>
-          <div v-if="tr.result.output && expandedTools.has((group.stepId || '') + '-' + idx)" class="tr-output">
+          <div v-if="tr.result.output && expandedTools.has('nogroup-' + idx)" class="tr-output">
             <pre>{{ formatResultOutput(tr.result.output) }}</pre>
           </div>
           <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
         </div>
       </div>
-    </div>
-    <div v-else-if="message.toolResults && message.toolResults.length > 0" class="tool-results">
-      <div
-        v-for="(tr, idx) in message.toolResults"
-        :key="idx"
-        class="tool-result-item"
-      >
-        <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool('nogroup-' + idx)">
-          <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
-            {{ tr.result.success ? "OK" : "X" }}
-          </span>
-          <span class="tr-name">{{ tr.name }}</span>
-          <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has('nogroup-' + idx) ? '收起' : '展开' }}</span>
-        </div>
-        <div v-if="tr.result.output && expandedTools.has('nogroup-' + idx)" class="tr-output">
-          <pre>{{ formatResultOutput(tr.result.output) }}</pre>
-        </div>
-        <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
-      </div>
-    </div>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive } from "vue";
+import { computed, reactive, watch } from "vue";
 import CodeBlock from "./CodeBlock.vue";
 import ToolCallCard from "./ToolCallCard.vue";
+import { useTaskStore } from "../stores/task";
 import type { ChatMessage } from "../stores/chat";
 
 const props = defineProps<{ message: ChatMessage }>();
+const taskStore = useTaskStore();
 
 const expandedTools = reactive(new Set<string>());
+const manualCollapse = reactive(new Map<string, boolean>());
 
 function toggleTool(toolKey: string) {
   if (expandedTools.has(toolKey)) {
@@ -86,6 +103,33 @@ function toggleTool(toolKey: string) {
   } else {
     expandedTools.add(toolKey);
   }
+}
+
+function toggleStepCollapse(title: string) {
+  const current = isStepExpandedRaw(title);
+  manualCollapse.set(title, !current);
+}
+
+function isStepExpandedRaw(title: string): boolean {
+  const step = taskStore.steps.find((s) => s.title === title);
+  if (!step) return true;
+  if (manualCollapse.has(title)) return manualCollapse.get(title)!;
+  return step.status === "running";
+}
+
+function isStepExpanded(section: { title: string }) {
+  return isStepExpandedRaw(section.title);
+}
+
+function stepStatusIcon(status: string): string {
+  const icons: Record<string, string> = {
+    pending: "○",
+    running: "●",
+    completed: "✓",
+    failed: "✗",
+    skipped: "−",
+  };
+  return icons[status] || "○";
 }
 
 const roleLabel = computed(() => {
@@ -102,46 +146,75 @@ const hasCodeBlocks = computed(() => {
   return /```[\s\S]*?```/.test(props.message.content);
 });
 
-interface ToolResultGroup {
-  stepId?: string;
-  stepTitle: string;
-  results: ChatMessage["toolResults"];
+function hasCodeBlockInText(text: string): boolean {
+  return /```[\s\S]*?```/.test(text);
 }
 
-const toolResultGroups = computed((): ToolResultGroup[] | null => {
-  const results = props.message.toolResults;
-  if (!results || results.length === 0) return null;
+interface StepSection {
+  title: string;
+  text: string;
+  summary: string;
+  status: string;
+  results: Array<NonNullable<ChatMessage["toolResults"]>[number] & { _key: string }>;
+}
 
-  const groups: ToolResultGroup[] = [];
-  let currentGroup: ToolResultGroup | null = null;
-  let ungroupedResults: ChatMessage["toolResults"] = [];
+const stepSections = computed((): StepSection[] | null => {
+  const content = props.message.content || "";
+  const results = props.message.toolResults || [];
 
-  for (const tr of results) {
-    if (tr.stepId) {
-      if (!currentGroup || currentGroup.stepId !== tr.stepId) {
-        if (ungroupedResults.length > 0 && groups.length === 0) {
-          groups.push({ stepTitle: "", results: ungroupedResults });
-          ungroupedResults = [];
-        }
-        currentGroup = {
-          stepId: tr.stepId,
-          stepTitle: tr.stepTitle || `步骤 ${(tr.stepIndex || 0) + 1}`,
-          results: [],
-        };
-        groups.push(currentGroup);
-      }
-      currentGroup.results.push(tr);
-    } else {
-      ungroupedResults.push(tr);
+  const hasMarkers = /\*\*(.+?)\*\*/.test(content);
+  if (!hasMarkers) return null;
+
+  const markerRegex = /\*\*(.+?)\*\*/g;
+  const markers: { title: string; start: number; end: number }[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = markerRegex.exec(content)) !== null) {
+    markers.push({ title: match[1], start: match.index, end: match.index + match[0].length });
+  }
+  if (markers.length === 0) return null;
+
+  const resultsByTitle: Record<string, typeof results> = {};
+  for (const r of results) {
+    const key = r.stepTitle || r.stepId || "";
+    if (!resultsByTitle[key]) resultsByTitle[key] = [];
+    resultsByTitle[key].push(r);
+  }
+
+  const sections: StepSection[] = [];
+  for (let i = 0; i < markers.length; i++) {
+    const m = markers[i];
+    const textStart = m.end;
+    const textEnd = i < markers.length - 1 ? markers[i + 1].start : content.length;
+    const text = content.slice(textStart, textEnd).trim();
+
+    const step = taskStore.steps.find((s) => s.title === m.title);
+    const status = step?.status || "completed";
+
+    const firstLine = text.split("\n")[0]?.trim() || "";
+    const summary = firstLine.length > 60 ? firstLine.slice(0, 60) + "..." : firstLine;
+
+    const matched = resultsByTitle[m.title] || [];
+    sections.push({
+      title: m.title,
+      text,
+      summary,
+      status,
+      results: matched.map((r, j) => ({ ...r, _key: `${m.title}-${j}` })),
+    });
+  }
+
+  return sections.length > 0 ? sections : null;
+});
+
+// 消息停止流式输出后，清除手动折叠状态（让已完成步骤自动收起）
+watch(
+  () => props.message.streaming,
+  (val) => {
+    if (!val) {
+      manualCollapse.clear();
     }
   }
-
-  if (ungroupedResults.length > 0 && groups.length === 0) {
-    return null;
-  }
-
-  return groups.length > 0 ? groups : null;
-});
+);
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString("zh-CN", {
@@ -244,28 +317,88 @@ function formatResultOutput(output: string): string {
   gap: 6px;
 }
 
-.tool-results {
+.step-panel {
   margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--bg-secondary);
 }
 
-.step-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.step-panel.step-running {
+  border-color: var(--accent);
 }
 
-.step-group-header {
+.sp-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-tertiary);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--transition);
+}
+
+.sp-header:hover {
+  background: var(--bg-input);
+}
+
+.sp-icon {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--accent);
-  padding: 4px 8px;
-  background: rgba(137, 180, 250, 0.1);
+  font-weight: 700;
   border-radius: 4px;
-  border-left: 3px solid var(--accent);
+}
+
+.sp-icon.icon-pending { color: var(--text-muted); background: var(--bg-input); }
+.sp-icon.icon-running { color: var(--accent); background: rgba(137, 180, 250, 0.15); }
+.sp-icon.icon-completed { color: var(--success); background: rgba(166, 227, 161, 0.15); }
+.sp-icon.icon-failed { color: var(--danger); background: rgba(239, 68, 68, 0.12); }
+.sp-icon.icon-skipped { color: var(--text-muted); background: var(--bg-input); }
+
+.sp-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.sp-summary {
+  flex: 1;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sp-toggle {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--bg-input);
+}
+
+.sp-body {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+
+.tool-results {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .tool-result-item {

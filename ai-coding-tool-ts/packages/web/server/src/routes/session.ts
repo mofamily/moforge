@@ -21,7 +21,7 @@ function ensureWorkspaceDir(sessionId: string): string {
 }
 
 sessionRouter.get("/", (_req, res) => {
-  res.json(sessionManager.listSessions());
+  res.json(sessionManager.listWorkspaces());
 });
 
 sessionRouter.post("/", (req, res) => {
