@@ -1,6 +1,6 @@
 # 任务拆解与步骤执行 — 完整设计方案
 
-> 版本: 1.1 | 日期: 2026-07-02 | 状态: 待实施 | 已按用户反馈更新
+> 版本: 1.2 | 日期: 2026-07-09 | 状态: 已实施并持续迭代 | 已按用户反馈更新
 
 ---
 
@@ -307,13 +307,12 @@ async *executePlan(
         const stepResult = await this.runStepReAct(userMessage, step, maxStepTurns);
         success = true;
         yield { type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-          status: 'completed', detail: stepResult.summary, result: stepResult.output };
+          status: 'completed', detail: step.description, result: stepResult.output, retryCount: attempt };
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
         if (attempt < maxRetries - 1) {
           yield { type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-            status: 'running',
-            detail: `第 ${attempt + 1} 次重试: ${lastError}` };
+            status: 'running', detail: step.description, retryCount: attempt + 1 };
         }
       }
     }
@@ -327,13 +326,10 @@ async *executePlan(
           const stepResult = await this.runStepReAct(userMessage, step, maxStepTurns);
           success = true;
           yield { type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-            status: 'completed', detail: `(换方式后成功) ${stepResult.summary}`, result: stepResult.output };
+            status: 'completed', detail: step.description, result: stepResult.output, retryCount: maxRetries + altAttempt };
           break;
         } catch (err) {
           lastError = err instanceof Error ? err.message : String(err);
-          yield { type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-            status: 'running',
-            detail: `尝试替代方式: ${lastError}` };
         }
       }
     }
@@ -341,8 +337,7 @@ async *executePlan(
     // ===== 阶段3: 彻底失败 → 告知用户 =====
     if (!success) {
       yield { type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-        status: 'failed',
-        detail: `步骤失败: ${lastError}\n\n已尝试 ${maxRetries} 次同方式重试 + ${maxAlternativeRetries} 次替代方式。\n请用户判断: 跳过此步骤、修改参数重试、或终止任务。` };
+        status: 'failed', detail: step.description, result: lastError, retryCount: maxRetries + maxAlternativeRetries };
       yield { type: 'task_pause', planId: plan.id, stepId: step.id,
         reason: 'step_failed_exhausted', message: lastError };
       // 暂停，等待用户指令
@@ -560,11 +555,11 @@ function restartFailedStep(stepId: string): void;
 
 | 组件 | 现状 | 目标 |
 |------|------|------|
-| 进度条 | 无 | `overallProgress` 进度条 + "步骤 2/5" 文本 |
-| 步骤详情展开 | 不支持 | 点击步骤展开，显示子工具调用列表（请求+响应） |
+| 进度条 | 无 | `overallProgress` 进度条 |
+| 步骤展示 | 信息混杂 | 仅显示步骤标题、状态、重试次数 |
 | 当前步骤高亮 | 无 | `currentStepId` 匹配高亮 + 旋转 spinner |
-| 失败步骤 | 只显示红叉 | 加 retry / skip 按钮 |
-| 预估时间 | 无 | `estimatedDuration` 显示 |
+| 失败步骤 | 只显示红叉 | 显示失败状态和累计重试次数 |
+| 请求/响应详情 | 分散 | 中间对话区按步骤输出“请求/响应”文本 |
 | 历史记录列表 | 无 | 列出该会话所有历史 task_plan（时间倒序，可展开查看详情） |
 
 ### 6.3 Web useAgent 事件处理
@@ -578,7 +573,7 @@ case "task_plan":
   break;
 
 case "task_step":
-  taskStore.updateStep(msg.stepId, msg.status, msg.detail, msg.result);
+  taskStore.updateStep(msg.stepId, msg.status, msg.detail, msg.result, msg.retryCount);
   break;
 
 case "task_done":

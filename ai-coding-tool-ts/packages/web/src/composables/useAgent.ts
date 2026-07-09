@@ -61,7 +61,7 @@ export function useAgent() {
 
     if (!projectStore.rootPath) {
       try {
-        const metaRes = await fetch(`/api/sessions/${sessionId}`);
+        const metaRes = await fetch(`/api/workspaces/${sessionId}`);
         if (metaRes.ok) {
           const meta = await metaRes.json();
           const wsPath = meta.projectPath || "/workspace";
@@ -90,6 +90,10 @@ export function useAgent() {
     const provider = settingsStore.activeProvider;
     if (!provider) {
       error.value = "请先在设置中配置模型";
+      return;
+    }
+    if (!provider.apiKey) {
+      error.value = "请先在设置中配置 API Key";
       return;
     }
 
@@ -216,14 +220,30 @@ export function useAgent() {
           break;
         case "task_step":
           if (msg.stepId) {
-            taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
+            taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string, msg.retryCount);
           }
           break;
         case "task_pause":
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
+          // 暂停时停止 streaming，让 UI 恢复可交互
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          currentWS?.close();
+          currentWS = null;
           break;
         case "task_done":
           taskStore.setDone();
+          // 计划执行完成，同步停止 streaming 状态
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          activeToolName.value = "";
+          activeToolStatus.value = "";
+          currentWS?.close();
+          currentWS = null;
           break;
         case "file_changed":
           projectStore.loadFileTree();
@@ -264,6 +284,7 @@ export function useAgent() {
             maxTurns: settingsStore.settings.maxTurns,
             toolTimeout: settingsStore.settings.toolTimeout,
             projectPath: projectStore.rootPath || "",
+            execution: settingsStore.settings.execution,
           },
         }),
       });

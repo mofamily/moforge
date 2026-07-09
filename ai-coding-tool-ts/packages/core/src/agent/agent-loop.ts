@@ -622,6 +622,7 @@ export class AgentLoop {
       yield {
         type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
         status: 'running',
+        detail: step.description,
       };
 
       let success = false;
@@ -636,8 +637,9 @@ export class AgentLoop {
           yield {
             type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
             status: 'completed',
-            detail: `第 ${attempt + 1} 次重试: ${lastError}`,
+            detail: step.description,
             result: result.summary,
+            retryCount: attempt,
           };
         } catch (err) {
           lastError = err instanceof Error ? err.message : String(err);
@@ -645,7 +647,8 @@ export class AgentLoop {
             yield {
               type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
               status: 'running',
-              detail: `第 ${attempt + 1} 次重试: ${lastError}`,
+              detail: step.description,
+              retryCount: attempt + 1,
             };
           }
         }
@@ -661,8 +664,9 @@ export class AgentLoop {
             yield {
               type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
               status: 'completed',
-              detail: `(换方式后成功) ${result.summary}`,
+              detail: step.description,
               result: result.output,
+              retryCount: maxRetries + altAttempt,
             };
             break;
           } catch (err) {
@@ -677,7 +681,9 @@ export class AgentLoop {
         yield {
           type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
           status: 'failed',
-          detail: `步骤失败: ${lastError}\n\n已尝试 ${maxRetries} 次同方式重试 + ${maxAlternativeRetries} 次替代方式。`,
+          detail: step.description,
+          result: lastError,
+          retryCount: maxRetries + maxAlternativeRetries,
         };
         yield {
           type: 'task_pause', planId: plan.id, stepId: step.id,

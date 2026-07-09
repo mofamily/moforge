@@ -70,6 +70,11 @@
         />
       </div>
     </template>
+
+    <ConfirmDialog
+      @approve="handleConfirmApprove"
+      @cancel="handleConfirmCancel"
+    />
   </div>
 </template>
 
@@ -77,7 +82,10 @@
 import { ref, watch, nextTick, computed } from "vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import TaskInputCard from "./TaskInputCard.vue";
+import ConfirmDialog from "./ConfirmDialog.vue";
 import type { ChatMessage } from "../stores/chat";
+import { useChatStore } from "../stores/chat";
+import { useAgent } from "../composables/useAgent";
 import type { ActiveToolCall } from "../types";
 
 interface ModeOption { id: string; label: string; }
@@ -107,6 +115,9 @@ defineEmits<{
 const messagesRef = ref<HTMLDivElement>();
 const inputCardRef = ref();
 
+const chatStore = useChatStore();
+const agent = useAgent();
+
 const lastStreaming = computed(() => {
   const last = props.messages[props.messages.length - 1];
   return last?.streaming ?? false;
@@ -117,6 +128,20 @@ watch(() => props.messages.length, () => nextTick(scrollToBottom));
 function scrollToBottom() {
   if (messagesRef.value) {
     messagesRef.value.scrollTop = messagesRef.value.scrollHeight;
+  }
+}
+
+function handleConfirmApprove() {
+  const confirm = chatStore.pendingConfirmation;
+  if (confirm) {
+    agent.confirmResponse(confirm.confirmId, true);
+  }
+}
+
+function handleConfirmCancel() {
+  const confirm = chatStore.pendingConfirmation;
+  if (confirm) {
+    agent.confirmResponse(confirm.confirmId, false);
   }
 }
 
