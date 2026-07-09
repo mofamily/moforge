@@ -11,7 +11,7 @@
         class="step-panel"
         :class="{ 'step-expanded': isStepExpanded(section), 'step-running': section.status === 'running' }"
       >
-        <div class="sp-header" @click="toggleStepCollapse(section.title)">
+        <div class="sp-header" @click="toggleStepCollapse(section.stepId)">
           <span class="sp-icon" :class="'icon-' + section.status">{{ stepStatusIcon(section.status) }}</span>
           <span class="sp-title">{{ section.title }}</span>
           <span v-if="!isStepExpanded(section) && section.summary" class="sp-summary">{{ section.summary }}</span>
@@ -35,8 +35,27 @@
                 <pre>{{ formatResultOutput(tr.result.output) }}</pre>
               </div>
               <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
-            </div>
+        </div>
+      </div>
+      <div v-if="unmatchedResults && unmatchedResults.length > 0" class="tool-results" style="margin-top:8px">
+        <div
+          v-for="(tr, idx) in unmatchedResults"
+          :key="'unmatch-' + idx"
+          class="tool-result-item"
+        >
+          <div class="tr-header" :class="{ clickable: tr.result.output }" @click="tr.result.output && toggleTool('unmatch-' + idx)">
+            <span class="tr-status" :class="tr.result.success ? 'success' : 'error'">
+              {{ tr.result.success ? "OK" : "X" }}
+            </span>
+            <span class="tr-name">{{ tr.name }}</span>
+            <span v-if="tr.result.output" class="tr-expand-icon">{{ expandedTools.has('unmatch-' + idx) ? '收起' : '展开' }}</span>
           </div>
+          <div v-if="tr.result.output && expandedTools.has('unmatch-' + idx)" class="tr-output">
+            <pre>{{ formatResultOutput(tr.result.output) }}</pre>
+          </div>
+          <div v-if="tr.result.error" class="tr-error">{{ tr.result.error }}</div>
+        </div>
+      </div>
         </div>
       </div>
     </template>
@@ -105,20 +124,20 @@ function toggleTool(toolKey: string) {
   }
 }
 
-function toggleStepCollapse(title: string) {
-  const current = isStepExpandedRaw(title);
-  manualCollapse.set(title, !current);
+function toggleStepCollapse(stepId: string) {
+  const current = isStepExpandedRaw(stepId);
+  manualCollapse.set(stepId, !current);
 }
 
-function isStepExpandedRaw(title: string): boolean {
-  const step = taskStore.steps.find((s) => s.title === title);
+function isStepExpandedRaw(stepId: string): boolean {
+  const step = taskStore.steps.find((s) => s.id === stepId);
   if (!step) return true;
-  if (manualCollapse.has(title)) return manualCollapse.get(title)!;
+  if (manualCollapse.has(stepId)) return manualCollapse.get(stepId)!;
   return step.status === "running";
 }
 
-function isStepExpanded(section: { title: string }) {
-  return isStepExpandedRaw(section.title);
+function isStepExpanded(section: { stepId: string }) {
+  return isStepExpandedRaw(section.stepId);
 }
 
 function stepStatusIcon(status: string): string {
@@ -151,6 +170,7 @@ function hasCodeBlockInText(text: string): boolean {
 }
 
 interface StepSection {
+  stepId: string;
   title: string;
   text: string;
   summary: string;
@@ -159,51 +179,43 @@ interface StepSection {
 }
 
 const stepSections = computed((): StepSection[] | null => {
-  const content = props.message.content || "";
   const results = props.message.toolResults || [];
 
-  const hasMarkers = /\*\*(.+?)\*\*/.test(content);
-  if (!hasMarkers) return null;
-
-  const markerRegex = /\*\*(.+?)\*\*/g;
-  const markers: { title: string; start: number; end: number }[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = markerRegex.exec(content)) !== null) {
-    markers.push({ title: match[1], start: match.index, end: match.index + match[0].length });
-  }
-  if (markers.length === 0) return null;
-
-  const resultsByTitle: Record<string, typeof results> = {};
+  const groups: Record<string, typeof results> = {};
   for (const r of results) {
-    const key = r.stepTitle || r.stepId || "";
-    if (!resultsByTitle[key]) resultsByTitle[key] = [];
-    resultsByTitle[key].push(r);
+    const key = r.stepId;
+    if (!key) continue;
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(r);
   }
 
-  const sections: StepSection[] = [];
-  for (let i = 0; i < markers.length; i++) {
-    const m = markers[i];
-    const textStart = m.end;
-    const textEnd = i < markers.length - 1 ? markers[i + 1].start : content.length;
-    const text = content.slice(textStart, textEnd).trim();
+  const stepIds = Object.keys(groups);
+  if (stepIds.length === 0) return null;
 
-    const step = taskStore.steps.find((s) => s.title === m.title);
+  const content = props.message.content || "";
+
+  return stepIds.map((stepId, i) => {
+    const step = taskStore.steps.find((s) => s.id === stepId);
+    const firstResult = groups[stepId][0];
+    const title = step?.title || firstResult.stepTitle || `步骤 ${(firstResult.stepIndex ?? i) + 1}`;
     const status = step?.status || "completed";
+    const detail = step?.detail || content;
+    const summary = detail.length > 60 ? detail.slice(0, 60) + "..." : detail;
 
-    const firstLine = text.split("\n")[0]?.trim() || "";
-    const summary = firstLine.length > 60 ? firstLine.slice(0, 60) + "..." : firstLine;
-
-    const matched = resultsByTitle[m.title] || [];
-    sections.push({
-      title: m.title,
-      text,
+    return {
+      stepId,
+      title,
+      text: content,
       summary,
       status,
-      results: matched.map((r, j) => ({ ...r, _key: `${m.title}-${j}` })),
-    });
-  }
+      results: groups[stepId].map((r, j) => ({ ...r, _key: `${stepId}-${j}` })),
+    };
+  });
+});
 
-  return sections.length > 0 ? sections : null;
+const unmatchedResults = computed(() => {
+  const results = props.message.toolResults || [];
+  return results.filter((r) => !r.stepId);
 });
 
 // 消息停止流式输出后，清除手动折叠状态（让已完成步骤自动收起）

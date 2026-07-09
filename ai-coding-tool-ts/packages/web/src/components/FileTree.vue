@@ -2,7 +2,6 @@
   <div class="file-tree">
     <div class="ft-header">
       <span class="ft-title">项目文件</span>
-      <button class="ft-refresh" title="刷新" @click="refreshFiles">R</button>
     </div>
     <div v-if="sessionStore.switchError" class="ft-error">
       {{ sessionStore.switchError }}
