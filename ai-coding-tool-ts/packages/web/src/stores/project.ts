@@ -106,6 +106,20 @@ export const useProjectStore = defineStore("project", () => {
     fileContent.value[path] = content;
   }
 
+  async function saveFileContent(path: string, content: string) {
+    const q = currentSessionId ? `workspaceId=${encodeURIComponent(currentSessionId)}` : "";
+    const res = await fetch(`/api/project/file${q ? "?" + q : ""}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, content, workspaceId: currentSessionId }),
+    });
+    if (res.ok) {
+      setFileContent(path, content);
+      return true;
+    }
+    return false;
+  }
+
   return {
     rootPath,
     projectName,
@@ -123,5 +137,6 @@ export const useProjectStore = defineStore("project", () => {
     toggleExpand,
     selectFile,
     setFileContent,
+    saveFileContent,
   };
 });

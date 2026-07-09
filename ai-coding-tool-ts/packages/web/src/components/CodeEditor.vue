@@ -24,6 +24,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   close: [];
   change: [content: string];
+  save: [path: string, content: string];
 }>();
 
 const editorContainer = ref<HTMLElement>();
@@ -31,6 +32,8 @@ let editor: monaco.editor.IStandaloneCodeEditor | null = null;
 
 const fileName = ref("");
 const language = ref("plaintext");
+const isEditing = ref(false);
+const originalContent = ref("");
 
 const LANG_MAP: Record<string, string> = {
   ts: "typescript",
@@ -85,6 +88,7 @@ function extractFileName(path: string): string {
 onMounted(async () => {
   fileName.value = extractFileName(props.filePath);
   language.value = detectLanguage(props.filePath);
+  originalContent.value = props.content;
 
   await nextTick();
   if (!editorContainer.value) return;
@@ -94,7 +98,7 @@ onMounted(async () => {
     language: language.value,
     theme: "vs-dark",
     automaticLayout: true,
-    readOnly: false,
+    readOnly: props.compact && !isEditing.value,
     minimap: { enabled: true },
     fontSize: 13,
     lineNumbers: "on",
@@ -104,6 +108,10 @@ onMounted(async () => {
     renderWhitespace: "selection",
     bracketPairColorization: { enabled: true },
   });
+
+  if (editor.getValue() !== props.content) {
+    editor.setValue(props.content);
+  }
 
   editor.onDidChangeModelContent(() => {
     if (editor) {
@@ -137,15 +145,45 @@ watch(
   }
 );
 
+function startEdit() {
+  isEditing.value = true;
+  originalContent.value = props.content;
+  if (editor) {
+    editor.updateOptions({ readOnly: false });
+  }
+}
+
+function handleSave() {
+  if (editor) {
+    const content = editor.getValue();
+    emit("save", props.filePath, content);
+    originalContent.value = content;
+    isEditing.value = false;
+    editor.updateOptions({ readOnly: true });
+  }
+}
+
+function cancelEdit() {
+  isEditing.value = false;
+  if (editor) {
+    editor.setValue(originalContent.value);
+    editor.updateOptions({ readOnly: true });
+  }
+}
+
 onBeforeUnmount(() => {
   editor?.dispose();
 });
+
+defineExpose({ isEditing, startEdit, handleSave, cancelEdit });
 </script>
 
 <style scoped>
 .code-editor-panel {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   background: var(--bg-primary);
   border-left: 1px solid var(--border);
   overflow: hidden;
@@ -160,6 +198,8 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
   flex-shrink: 0;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .ce-title {
@@ -169,6 +209,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .ce-language {
@@ -177,6 +219,19 @@ onBeforeUnmount(() => {
   background: var(--bg-input);
   padding: 1px 6px;
   border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.ce-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.ce-header-compact .ce-close {
+  margin-left: 0;
 }
 
 .ce-close {
@@ -188,6 +243,7 @@ onBeforeUnmount(() => {
   font-size: 14px;
   padding: 2px 6px;
   border-radius: 3px;
+  flex-shrink: 0;
 }
 
 .ce-close:hover {

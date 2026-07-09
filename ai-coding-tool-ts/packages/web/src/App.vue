@@ -6,11 +6,8 @@
         <div class="sidebar-header">
           <h2 class="app-title">工作空间</h2>
         </div>
+        <WorkspaceList />
         <FileTree />
-        <div class="sidebar-section">
-          <div class="section-header">任务</div>
-          <TaskList />
-        </div>
       </div>
     </aside>
 
@@ -38,13 +35,24 @@
         >
           <div class="fpm-header" @mousedown="startModalDrag">
             <span class="fpm-title">{{ getFileName(projectStore.selectedFile) }}</span>
+            <div class="fpm-actions">
+              <template v-if="!codeEditing">
+                <button class="fpm-btn fpm-btn-edit" @click.stop="startCodeEdit">Edit</button>
+              </template>
+              <template v-else>
+                <button class="fpm-btn fpm-btn-save" @click.stop="saveCodeEdit">Save</button>
+                <button class="fpm-btn fpm-btn-cancel" @click.stop="cancelCodeEdit">Cancel</button>
+              </template>
+            </div>
             <button class="fpm-close" @click="projectStore.selectedFile = null">X</button>
           </div>
           <CodeEditor
+            ref="codeEditorRef"
             compact
             :file-path="projectStore.selectedFile"
             :content="projectStore.fileContent[projectStore.selectedFile] || ''"
             @close="projectStore.selectedFile = null"
+            @save="handleFileSave"
           />
           <div class="fpm-resize-handle" @mousedown="startModalResize" />
         </div>
@@ -74,11 +82,11 @@
 import { ref, watch, onMounted, onUnmounted } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import FileTree from "./components/FileTree.vue";
+import WorkspaceList from "./components/WorkspaceList.vue";
 import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TaskPanel from "./components/TaskPanel.vue";
-import TaskList from "./components/TaskList.vue";
 import AppV2 from "./AppV2.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
@@ -92,7 +100,7 @@ const sidebarCollapsed = ref(localStorage.getItem("sidebar-collapsed") === "true
 const rightCollapsed = ref(localStorage.getItem("right-collapsed") === "true");
 
 const modalPos = ref({ x: 100, y: 60 });
-const modalSize = ref({ w: 700, h: 500 });
+const modalSize = ref({ w: 900, h: 600 });
 
 let resizing: string | null = null;
 let resizeStartX = 0;
@@ -113,6 +121,28 @@ let resizeStartMH = 0;
 function getFileName(path: string): string {
   const parts = path.replace(/\\/g, "/").split("/");
   return parts[parts.length - 1] || path;
+}
+
+const codeEditorRef = ref<InstanceType<typeof CodeEditor>>();
+const codeEditing = ref(false);
+
+function startCodeEdit() {
+  codeEditing.value = true;
+  codeEditorRef.value?.startEdit();
+}
+
+function saveCodeEdit() {
+  codeEditing.value = false;
+  codeEditorRef.value?.handleSave();
+}
+
+function cancelCodeEdit() {
+  codeEditing.value = false;
+  codeEditorRef.value?.cancelEdit();
+}
+
+async function handleFileSave(path: string, content: string) {
+  await projectStore.saveFileContent(path, content);
 }
 
 function startModalDrag(e: MouseEvent) {
@@ -449,10 +479,47 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.fpm-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.fpm-btn {
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.fpm-btn:hover {
+  background: var(--bg-secondary);
+}
+
+.fpm-btn-edit {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.fpm-btn-save {
+  border-color: #4caf50;
+  color: #4caf50;
+}
+
+.fpm-btn-cancel {
+  border-color: #ef5350;
+  color: #ef5350;
 }
 
 .fpm-close {
-  margin-left: auto;
   background: none;
   border: none;
   color: var(--text-muted);
@@ -460,6 +527,7 @@ onUnmounted(() => {
   font-size: 14px;
   padding: 2px 6px;
   border-radius: 3px;
+  flex-shrink: 0;
 }
 
 .fpm-close:hover {
