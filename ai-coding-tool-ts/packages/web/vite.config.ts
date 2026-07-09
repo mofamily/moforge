@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: { alias: { "@": resolve(__dirname, "src") } },
   optimizeDeps: { include: ["monaco-editor"] },
   worker: { format: "es" },
+  root: __dirname,
   server: {
     port: 1421,
     strictPort: true,
@@ -17,5 +18,14 @@ export default defineConfig({
       "/ws":  { target: "ws://localhost:3001", ws: true },
     },
   },
-  build: { target: "esnext", outDir: "dist", emptyOutDir: true },
+  build: {
+    target: "esnext",
+    outDir: "dist",
+    emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, "index-v2.html"),
+      },
+    },
+  },
 });

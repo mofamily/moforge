@@ -1,29 +1,35 @@
 <template>
   <aside class="right-panel-v2" :style="{ width: collapsed ? '0px' : width + 'px', minWidth: collapsed ? '0' : '200px' }">
     <div v-show="!collapsed" class="right-panel-inner">
-      <div class="right-tabs">
-        <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          class="right-tab"
-          :class="{ active: modelValue === tab.id }"
-          @click="$emit('update:modelValue', tab.id)"
-        >
-          {{ tab.label }}
-        </button>
+      <div class="rp-header">
+        <div class="rp-workspace-info">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span class="rp-ws-name">{{ taskName || "工作目录" }}</span>
+        </div>
+        <div class="rp-path">{{ workspacePath || "未设置" }}</div>
       </div>
-      <div class="right-content">
-        <slot :name="modelValue" />
+      <div class="rp-body">
+        <FileTree @file-click="$emit('fileClick', $event)" />
       </div>
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
-interface Tab { id: string; label: string; }
+import FileTree from "./FileTree.vue";
 
-defineProps<{ width: number; collapsed: boolean; tabs: Tab[]; modelValue: string }>();
-defineEmits<{ "update:modelValue": [value: string] }>();
+defineProps<{
+  width: number;
+  collapsed: boolean;
+  taskName?: string;
+  workspacePath?: string;
+}>();
+
+defineEmits<{
+  fileClick: [filePath: string];
+}>();
 </script>
 
 <style scoped>
@@ -45,35 +51,38 @@ defineEmits<{ "update:modelValue": [value: string] }>();
   width: 100%;
 }
 
-.right-tabs {
-  display: flex;
+.rp-header {
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
-.right-tab {
-  flex: 1;
-  padding: 8px 0;
-  font-size: 12px;
+.rp-workspace-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.rp-ws-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp-path {
+  font-size: 11px;
   color: var(--text-muted);
-  background: none;
-  border: none;
-  cursor: pointer;
-  text-align: center;
-  border-bottom: 2px solid transparent;
-  transition: color 0.15s, border-color 0.15s;
+  font-family: "JetBrains Mono", monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.right-tab.active {
-  color: var(--text-primary);
-  border-bottom-color: var(--accent);
-}
-
-.right-tab:hover {
-  color: var(--text-primary);
-}
-
-.right-content {
+.rp-body {
   flex: 1;
   overflow: hidden;
 }

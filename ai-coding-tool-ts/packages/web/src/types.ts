@@ -30,6 +30,7 @@ export interface WSMessage {
   status?: string;
   detail?: string;
   filePath?: string;
+  retryCount?: number;
 }
 
 export interface ActiveToolCall {
@@ -51,6 +52,8 @@ export interface ChatInputImage {
 export type VisionContent =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } };
+
+export interface PendingConfirmation {
   confirmId: string;
   message: string;
   toolName?: string;

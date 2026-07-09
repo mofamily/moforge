@@ -1,31 +1,46 @@
 <template>
   <div class="app-v2-container">
+    <!-- 左侧栏：任务列表 + 计划监控 -->
     <SidebarV2
-      :width="sidebarWidth"
-      :collapsed="sidebarCollapsed"
+      :width="leftWidth"
+      :collapsed="leftCollapsed"
       :task-groups="taskGroups"
       :selected-task-id="selectedTaskId"
-      :workspace-path="projectStore.currentWorkspace"
       @new-task="handleNewTask"
-      @select-task="(id: string) => selectedTaskId = id"
-      @rename-task="(id: string) => handleRenameTask(id)"
-      @pin-task="(id: string) => taskMetaStore.pinTask(id)"
-      @group-task="(id: string, gid?: string) => handleGroupTask(id, gid)"
-      @export-task="(id: string) => handleExportTask(id)"
-      @archive-task="(id: string) => taskMetaStore.archiveTask(id)"
-    >
-      <template #sessions>
-        <SessionList />
-      </template>
-    </SidebarV2>
+      @select-task="handleSelectTask"
+      @context-menu="handleTaskContextMenu"
+    />
 
-    <div class="resize-handle" v-if="!sidebarCollapsed" @mousedown="startResize('sidebar', $event)" />
-    <div class="sidebar-toggle sidebar-toggle-left" @click="sidebarCollapsed = !sidebarCollapsed">
-      {{ sidebarCollapsed ? '>' : '<' }}
+    <div class="resize-handle" v-if="!leftCollapsed" @mousedown="startResize('left', $event)" />
+    <div class="sidebar-toggle sidebar-toggle-left" @click="leftCollapsed = !leftCollapsed">
+      {{ leftCollapsed ? '>' : '<' }}
     </div>
 
+    <!-- 中间对话区 -->
     <main class="main-area">
-      <StatusBar />
+      <div class="main-header">
+        <button
+          class="panel-toggle panel-toggle-left"
+          :title="leftCollapsed ? '展开左侧面板' : '收起左侧面板'"
+          @click="leftCollapsed = !leftCollapsed"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <polyline v-if="leftCollapsed" points="15 18 9 12 15 6" />
+            <polyline v-else points="9 18 15 12 9 6" />
+          </svg>
+        </button>
+        <StatusBar />
+        <button
+          class="panel-toggle panel-toggle-right"
+          :title="rightCollapsed ? '展开右侧面板' : '收起右侧面板'"
+          @click="rightCollapsed = !rightCollapsed"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <polyline v-if="rightCollapsed" points="9 18 15 12 9 6" />
+            <polyline v-else points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+      </div>
       <div class="main-content">
         <ChatPanelV2
           ref="chatPanelRef"
@@ -45,7 +60,7 @@
           @pick-workspace="handlePickWorkspace"
         />
         <CodeEditor
-          v-if="projectStore.selectedFile"
+          v-if="projectStore.selectedFile && !showFilePreview"
           :file-path="projectStore.selectedFile"
           :content="projectStore.fileContent[projectStore.selectedFile] || ''"
           @close="projectStore.selectedFile = null"
@@ -58,27 +73,32 @@
       {{ rightCollapsed ? '<' : '>' }}
     </div>
 
+    <!-- 右侧栏：工作目录 -->
     <RightPanelV2
       :width="rightWidth"
       :collapsed="rightCollapsed"
-      :tabs="rightTabs"
-      :model-value="rightTab"
-      @update:model-value="(tab: string) => rightTab = tab"
-    >
-      <template #task>
-        <TaskPanel />
-      </template>
-      <template #preview>
-        <FilePreviewPanel ref="previewPanelRef" />
-      </template>
-      <template #activities>
-        <ActivityFeed
-          :items="activityItems"
-          @dismiss="(id: string) => dismissActivity(id)"
-        />
-      </template>
-    </RightPanelV2>
+      :task-name="currentTask?.name"
+      :workspace-path="projectStore.currentWorkspace"
+      @file-click="handleFilePreview"
+    />
 
+    <!-- 工作目录选择弹窗 -->
+    <WorkspacePicker
+      :visible="showWorkspacePicker"
+      :default-path="'/workspace'"
+      @close="showWorkspacePicker = false"
+      @confirm="handleWorkspaceConfirmed"
+      @use-default="handleWorkspaceConfirmed('/workspace')"
+    />
+
+    <!-- 文件预览弹窗 -->
+    <FilePreviewModal
+      :visible="showFilePreview"
+      :file-path="previewFilePath"
+      @close="showFilePreview = false"
+    />
+
+    <!-- 设置面板 -->
     <SettingsPanel
       v-if="settingsStore.isOpen"
       @close="settingsStore.closeSettings"
@@ -94,14 +114,13 @@ import RightPanelV2 from "./components/RightPanelV2.vue";
 import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
-import SessionList from "./components/SessionList.vue";
-import TaskPanel from "./components/TaskPanel.vue";
-import FilePreviewPanel from "./components/FilePreviewPanel.vue";
-import ActivityFeed from "./components/ActivityFeed.vue";
+import WorkspacePicker from "./components/WorkspacePicker.vue";
+import FilePreviewModal from "./components/FilePreviewModal.vue";
 import { useChatStore } from "./stores/chat";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
 import { useTaskMetaStore, type TaskMeta } from "./stores/taskMeta";
+import { useSessionStore } from "./stores/session";
 import { useAgent } from "./composables/useAgent";
 
 interface TaskGroup {
@@ -114,13 +133,15 @@ const chatStore = useChatStore();
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
 const taskMetaStore = useTaskMetaStore();
+const sessionStore = useSessionStore();
 const agent = useAgent();
 
 const chatPanelRef = ref();
-const previewPanelRef = ref();
 const selectedTaskId = ref<string>();
-const rightTab = ref("task");
 const currentMode = ref("code");
+const showWorkspacePicker = ref(false);
+const showFilePreview = ref(false);
+const previewFilePath = ref("");
 
 const modes = [
   { id: "office", label: "日常办公" },
@@ -136,23 +157,17 @@ const quickActions = [
   { id: "docs", label: "生成文档" },
 ];
 
-const rightTabs = [
-  { id: "task", label: "任务" },
-  { id: "preview", label: "预览" },
-  { id: "activities", label: "通知" },
-];
-
-const activityItems = ref<Array<{
-  id: string; type: "info" | "success" | "warning";
-  title: string; description: string; timestamp: number;
-}>>([]);
-
 const modelOptions = computed(() => {
   const providers = settingsStore.settings?.providers || [];
   return providers.map((p: { id: string; name: string }) => ({
     id: p.id,
     name: p.name,
   }));
+});
+
+const currentTask = computed<TaskMeta | undefined>(() => {
+  if (!selectedTaskId.value) return undefined;
+  return taskMetaStore.getTask(selectedTaskId.value);
 });
 
 const taskGroups = computed<TaskGroup[]>(() => {
@@ -173,10 +188,11 @@ function serialize(t: TaskMeta) {
   return { id: t.id, name: t.name, pinned: t.pinned, groupId: t.groupId };
 }
 
-const sidebarWidth = ref(loadWidth("sidebar-width-v2", 260));
+// 面板宽度管理
+const leftWidth = ref(loadWidth("left-width-v2", 280));
 const rightWidth = ref(loadWidth("right-width-v2", 320));
-const sidebarCollapsed = ref(localStorage.getItem("sidebar-collapsed-v2") === "true");
-const rightCollapsed = ref(localStorage.getItem("right-collapsed-v2") !== "false");
+const leftCollapsed = ref(localStorage.getItem("left-collapsed-v2") === "true");
+const rightCollapsed = ref(localStorage.getItem("right-collapsed-v2") === "true");
 
 let resizing: string | null = null;
 let resizeStartX = 0;
@@ -190,7 +206,7 @@ function loadWidth(key: string, fallback: number): number {
 function startResize(target: string, e: MouseEvent) {
   resizing = target;
   resizeStartX = e.clientX;
-  resizeStartWidth = target === "sidebar" ? sidebarWidth.value : rightWidth.value;
+  resizeStartWidth = target === "left" ? leftWidth.value : rightWidth.value;
   document.addEventListener("mousemove", onResize);
   document.addEventListener("mouseup", stopResize);
   document.body.style.cursor = "col-resize";
@@ -201,17 +217,17 @@ function startResize(target: string, e: MouseEvent) {
 function onResize(e: MouseEvent) {
   if (!resizing) return;
   const delta = e.clientX - resizeStartX;
-  if (resizing === "sidebar") {
-    sidebarWidth.value = Math.max(160, Math.min(500, resizeStartWidth + delta));
-    sidebarCollapsed.value = false;
+  if (resizing === "left") {
+    leftWidth.value = Math.max(200, Math.min(500, resizeStartWidth + delta));
+    leftCollapsed.value = false;
   } else if (resizing === "right") {
-    rightWidth.value = Math.max(160, Math.min(600, resizeStartWidth - delta));
+    rightWidth.value = Math.max(200, Math.min(600, resizeStartWidth - delta));
     rightCollapsed.value = false;
   }
 }
 
 function stopResize() {
-  if (resizing === "sidebar") localStorage.setItem("sidebar-width-v2", String(sidebarWidth.value));
+  if (resizing === "left") localStorage.setItem("left-width-v2", String(leftWidth.value));
   else if (resizing === "right") localStorage.setItem("right-width-v2", String(rightWidth.value));
   resizing = null;
   document.removeEventListener("mousemove", onResize);
@@ -220,49 +236,118 @@ function stopResize() {
   document.body.style.userSelect = "";
 }
 
-watch(sidebarCollapsed, (v) => localStorage.setItem("sidebar-collapsed-v2", String(v)));
+watch(leftCollapsed, (v) => localStorage.setItem("left-collapsed-v2", String(v)));
 watch(rightCollapsed, (v) => localStorage.setItem("right-collapsed-v2", String(v)));
+
+// 文件树点击 → 弹窗预览
 watch(() => projectStore.selectedFile, (fp) => {
-  if (fp && previewPanelRef.value) {
-    previewPanelRef.value.openFile(fp);
-    rightTab.value = "preview";
+  if (fp && projectStore.fileContent[fp]) {
+    previewFilePath.value = fp;
+    showFilePreview.value = true;
   }
 });
 
+// 任务与会话绑定
+async function handleSelectTask(taskId: string) {
+  if (selectedTaskId.value === taskId) return;
+  selectedTaskId.value = taskId;
+  const task = taskMetaStore.getTask(taskId);
+  if (task?.sessionId) {
+    await sessionStore.switchSession(task.sessionId);
+    projectStore.setSessionId(task.sessionId);
+    projectStore.loadFileTree();
+  }
+}
+
+async function handleNewTask() {
+  showWorkspacePicker.value = true;
+}
+
+async function handleWorkspaceConfirmed(dirPath: string) {
+  showWorkspacePicker.value = false;
+
+  // 检查是否已有任务绑定同一工作空间，避免重复创建
+  for (const task of taskMetaStore.tasks) {
+    if (task.status === "active" || task.status === "draft") {
+      const session = sessionStore.sessions.find((s: any) => s.id === task.sessionId);
+      if (session?.projectPath === dirPath) {
+        // 已存在同目录任务，直接切换
+        selectedTaskId.value = task.id;
+        await sessionStore.switchSession(task.sessionId);
+        projectStore.setSessionId(task.sessionId);
+        projectStore.loadFileTree();
+        return;
+      }
+    }
+  }
+
+  const name = dirPath.split("/").filter(Boolean).pop() || "新任务";
+  // 先创建 session
+  const session = await sessionStore.createSession(name, dirPath);
+  // 再创建 task 并绑定 session
+  const task = taskMetaStore.createTask(name, session.id);
+  // 设置工作目录
+  await projectStore.setWorkspace(dirPath);
+  projectStore.setSessionId(session.id);
+  // 选中新任务
+  selectedTaskId.value = task.id;
+}
+
+function handleTaskContextMenu(id: string, event: MouseEvent) {
+  // 上下文菜单：这里简单实现重命名和删除
+  const task = taskMetaStore.getTask(id);
+  if (!task) return;
+  const actions = [
+    { label: "重命名", action: () => handleRenameTask(id) },
+    { label: "置顶", action: () => taskMetaStore.pinTask(id) },
+    { label: "存档", action: () => taskMetaStore.archiveTask(id) },
+    { label: "删除", action: () => taskMetaStore.deleteTask(id) },
+  ];
+  // 简单 prompt 实现
+  const choice = prompt(`操作「${task.name}」:\n1.重命名 2.置顶 3.存档 4.删除`);
+  if (!choice) return;
+  const idx = parseInt(choice) - 1;
+  if (idx >= 0 && idx < actions.length) actions[idx].action();
+}
+
+function handleRenameTask(id: string) {
+  const name = prompt("新名称");
+  if (name) taskMetaStore.renameTask(id, name);
+}
+
+// 文件预览
+function handleFilePreview(filePath: string) {
+  previewFilePath.value = filePath;
+  showFilePreview.value = true;
+}
+
+// 工作目录选择
+function handlePickWorkspace() {
+  showWorkspacePicker.value = true;
+}
+
+// 发送与停止
 async function handleSend(content: string) {
+  if (!selectedTaskId.value) {
+    // 如果没有选中任务，自动创建
+    const defaultName = "默认任务";
+    const session = await sessionStore.createSession(defaultName, "/workspace");
+    const task = taskMetaStore.createTask(defaultName, session.id);
+    selectedTaskId.value = task.id;
+    await projectStore.setWorkspace("/workspace");
+  }
+  // 确保 task 有 sessionId
+  const task = taskMetaStore.getTask(selectedTaskId.value!);
+  if (task && !task.sessionId) {
+    const session = await sessionStore.createSession(task.name, projectStore.rootPath);
+    taskMetaStore.setSessionId(task.id, session.id);
+    await sessionStore.switchSession(session.id);
+  }
   await agent.sendMessage(content);
 }
 
 function handleStop() {
   agent.cancelRequest();
-}
-
-function handleNewTask() {
-  const task = taskMetaStore.createTask("未命名任务", "");
-  selectedTaskId.value = task.id;
-}
-
-function handleRenameTask(id: string) {
-  const name = prompt("重命名任务");
-  if (name) taskMetaStore.renameTask(id, name);
-}
-
-function handleGroupTask(id: string, groupId?: string) {
-  const name = prompt("新建分组名称");
-  if (name) taskMetaStore.groupTask(id, name);
-}
-
-function handleExportTask(id: string) {
-  const task = taskMetaStore.getTask(id);
-  if (!task) return;
-  const msgs = chatStore.messages.map((m) => `[${m.role}] ${m.content}`).join("\n\n");
-  const blob = new Blob([msgs], { type: "text/markdown" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${task.name}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function handleQuickAction(id: string) {
@@ -274,14 +359,6 @@ function handleQuickAction(id: string) {
     docs: "请为以下代码生成文档",
   };
   if (prompts[id]) handleSend(prompts[id]);
-}
-
-function handlePickWorkspace() {
-  projectStore.loadFileTree();
-}
-
-function dismissActivity(id: string) {
-  activityItems.value = activityItems.value.filter((a) => a.id !== id);
 }
 
 onMounted(async () => {
@@ -353,6 +430,42 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   min-width: 300px;
+}
+
+.main-header {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+
+.panel-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  background: var(--bg-secondary);
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color 0.15s, background 0.15s;
+}
+
+.panel-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.panel-toggle-left {
+  border-right: 1px solid var(--border);
+}
+
+.panel-toggle-right {
+  border-left: 1px solid var(--border);
+}
+
+.main-header > :nth-child(2) {
+  flex: 1;
 }
 
 .main-content {

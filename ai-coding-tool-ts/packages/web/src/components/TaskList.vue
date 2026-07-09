@@ -1,128 +1,170 @@
 <template>
   <div class="task-list">
-    <div v-if="groups.length" class="task-groups">
-      <div v-for="group in groups" :key="group.key" class="task-group">
-        <div class="group-header" :class="{ collapsed: collapsedGroups.has(group.key) }" @click="toggleGroup(group.key)">
-          <svg class="group-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
-          <span class="group-title">{{ group.label }}</span>
-          <span class="group-count">{{ group.items.length }}</span>
-        </div>
-        <div v-show="!collapsedGroups.has(group.key)" class="group-items">
-          <TaskItem
+    <div class="tl-header">
+      <span class="tl-title">任务</span>
+      <button class="tl-new-btn" @click="$emit('newTask')" title="新建任务">+</button>
+    </div>
+    <div class="tl-groups">
+      <template v-if="taskGroups.length">
+        <div v-for="group in taskGroups" :key="group.key" class="tl-group">
+          <div class="tl-group-label">{{ group.label }} <span class="tl-count">{{ group.items.length }}</span></div>
+          <div
             v-for="task in group.items"
             :key="task.id"
-            :task="task"
-            :selected="selectedId === task.id"
-            @select="$emit('select', task.id)"
-            @rename="(id: string) => $emit('rename', id)"
-            @pin="(id: string) => $emit('pin', id)"
-            @group="(id: string, gid?: string) => $emit('group', id, gid)"
-            @export="(id: string) => $emit('export', id)"
-            @archive="(id: string) => $emit('archive', id)"
-            @dragstart="(id: string, e: DragEvent) => $emit('dragstart', id, e)"
-            @drop="(id: string, e: DragEvent) => $emit('drop', id, e)"
-          />
+            class="tl-item"
+            :class="{ active: selectedTaskId === task.id }"
+            @click="$emit('selectTask', task.id)"
+            @contextmenu.prevent="$emit('contextMenu', task.id, $event)"
+          >
+            <div class="tl-item-icon">
+              <template v-if="task.pinned">P</template>
+              <template v-else-if="group.key === 'completed'">C</template>
+              <template v-else-if="group.key === 'draft'">D</template>
+              <template v-else>A</template>
+            </div>
+            <div class="tl-item-name">{{ task.name }}</div>
+          </div>
         </div>
-      </div>
-    </div>
-    <div v-else class="empty-tasks">
-      <span class="empty-text">暂无任务</span>
+      </template>
+      <div v-else class="tl-empty">暂无任务，点击 + 创建</div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
-import TaskItem, { type TaskEntry } from "./TaskItem.vue";
+interface TaskEntry { id: string; name: string; pinned: boolean; groupId?: string; }
 
-interface TaskGroup {
-  key: string;
-  label: string;
-  items: TaskEntry[];
-}
+interface TaskGroup { key: string; label: string; items: TaskEntry[]; }
 
 defineProps<{
-  groups: TaskGroup[];
-  selectedId?: string;
+  taskGroups: TaskGroup[];
+  selectedTaskId?: string;
 }>();
 
 defineEmits<{
-  select: [id: string];
-  rename: [id: string];
-  pin: [id: string];
-  group: [id: string, groupId?: string];
-  export: [id: string];
-  archive: [id: string];
-  dragstart: [id: string, e: DragEvent];
-  drop: [id: string, e: DragEvent];
+  newTask: [];
+  selectTask: [id: string];
+  contextMenu: [id: string, event: MouseEvent];
 }>();
-
-const collapsedGroups = ref(new Set<string>());
-
-function toggleGroup(key: string) {
-  if (collapsedGroups.value.has(key)) {
-    collapsedGroups.value.delete(key);
-  } else {
-    collapsedGroups.value.add(key);
-  }
-}
 </script>
 
 <style scoped>
 .task-list {
-  flex: 1;
-  overflow-y: auto;
-  padding-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
 }
 
-.task-group {
-  margin-bottom: 2px;
-}
-
-.group-header {
+.tl-header {
   display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
   padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tl-title {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.tl-new-btn {
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 14px;
   cursor: pointer;
-  user-select: none;
+  transition: color 0.15s, border-color 0.15s;
 }
 
-.group-header:hover {
-  color: var(--text-secondary);
+.tl-new-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
-.group-chevron {
-  transition: transform 0.15s;
+.tl-groups {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.tl-group {
+  margin-top: 2px;
+}
+
+.tl-group-label {
+  padding: 6px 12px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.tl-count {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.tl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: background 0.1s;
+  border-radius: 0;
+}
+
+.tl-item:hover {
+  background: var(--bg-hover);
+}
+
+.tl-item.active {
+  background: rgba(166, 227, 161, 0.1);
+  border-right: 2px solid var(--accent);
+}
+
+.tl-item-icon {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: var(--bg-input);
+  font-size: 10px;
+  color: var(--text-muted);
   flex-shrink: 0;
 }
 
-.group-header.collapsed .group-chevron {
-  transform: rotate(-90deg);
+.tl-item.active .tl-item-icon {
+  background: var(--accent);
+  color: #1e1e2e;
 }
 
-.group-title {
-  flex: 1;
+.tl-item-name {
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.group-count {
-  font-size: 10px;
-  background: var(--bg-input);
-  padding: 1px 6px;
-  border-radius: 8px;
-}
-
-.empty-tasks {
-  padding: 24px 12px;
-  text-align: center;
-}
-
-.empty-text {
-  font-size: 13px;
+.tl-empty {
+  padding: 16px 12px;
+  font-size: 12px;
   color: var(--text-muted);
+  text-align: center;
 }
 </style>

@@ -84,10 +84,10 @@ projectRouter.post("/init", (req, res) => {
 projectRouter.get("/files", (req, res) => {
   const sessionId = req.query.workspaceId as string;
   const ws = getWorkspace(sessionId);
-  const queryPath = (req.query.path as string) || ws.rootPath;
-  if (!queryPath || !existsSync(queryPath)) return res.json([]);
+  const rootPath = ws.rootPath;
+  if (!rootPath || !existsSync(rootPath)) return res.json([]);
   try {
-    const files = buildFileTree(queryPath, queryPath);
+    const files = buildFileTree(rootPath, rootPath);
     res.json(files);
   } catch {
     res.json([]);
@@ -95,10 +95,11 @@ projectRouter.get("/files", (req, res) => {
 });
 
 projectRouter.get("/file", (req, res) => {
-  const { path: filePath, projectPath, workspaceId } = req.query;
+  const { path: filePath, workspaceId } = req.query;
   if (!filePath) return res.status(400).json({ error: "path is required" });
   const ws = getWorkspace(workspaceId as string);
-  const basePath = (projectPath as string) || ws.rootPath || "/";
+  const basePath = ws.rootPath;
+  if (!basePath) return res.json({ path: filePath, content: "" });
   const fullPath = join(basePath, filePath as string);
   try {
     const content = readFileSync(fullPath, "utf-8");

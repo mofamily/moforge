@@ -2,25 +2,19 @@
   <div class="file-tree">
     <div class="ft-header">
       <span class="ft-title">项目文件</span>
-      <button class="ft-refresh" title="刷新" @click="refreshFiles">R</button>
+      <button class="ft-refresh" title="刷新" @click="refreshFiles">刷新</button>
     </div>
-    <div class="ft-workspace" v-if="!projectStore.rootPath || projectStore.rootPath">
-      <input
-        class="ft-ws-input"
-        v-model="workspaceInput"
-        type="text"
-        placeholder="输入工作空间目录路径..."
-        @keyup.enter="setWorkspace"
-      />
-      <button class="ft-ws-btn" @click="setWorkspace" :disabled="!workspaceInput.trim()">确认</button>
+
+    <div class="ft-workspace-display" v-if="projectStore.rootPath">
+      <span class="ft-workspace-path">{{ projectStore.rootPath }}</span>
     </div>
+
     <div class="ft-list">
       <div v-if="!projectStore.rootPath" class="ft-empty">
-        <p>请在上方输入或选择工作空间目录</p>
-        <button class="ft-default-btn" @click="createDefaultWorkspace">使用默认工作区</button>
+        <p>请先选择工作空间</p>
       </div>
       <div v-else-if="projectStore.files.length === 0" class="ft-empty">
-        <p>该目录下暂无项目文件</p>
+        <p>该工作空间下暂无项目文件</p>
       </div>
       <FileTreeNode
         v-for="file in projectStore.fileTree"
@@ -33,67 +27,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { onMounted } from "vue";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 import FileTreeNode from "./FileTreeNode.vue";
 
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
-const workspaceInput = ref(projectStore.rootPath || "");
 
 function refreshFiles() {
   projectStore.loadFileTree();
-}
-
-async function setWorkspace() {
-  const path = workspaceInput.value.trim();
-  if (!path) return;
-  const sessionId = sessionStore.activeSessionId;
-  try {
-    const res = await fetch("/api/project/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, workspaceId: sessionId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      projectStore.setProject(data.rootPath, data.name, data.type);
-      projectStore.setFiles(data.files || []);
-    }
-  } catch {
-    // ignore
-  }
-}
-
-async function createDefaultWorkspace() {
-  const defaultPath = "/workspace";
-  const sessionId = sessionStore.activeSessionId;
-  try {
-    const res = await fetch("/api/project/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: defaultPath, workspaceId: sessionId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      projectStore.setProject(data.rootPath, data.name, data.type);
-      projectStore.setFiles(data.files || []);
-      workspaceInput.value = data.rootPath;
-    }
-  } catch {
-    // ignore
-  }
 }
 
 onMounted(() => {
   const sid = sessionStore.activeSessionId;
   projectStore.loadProjectInfo(sid || undefined).then(() => {
     if (projectStore.rootPath) {
-      workspaceInput.value = projectStore.rootPath;
       projectStore.loadFileTree();
-    } else {
-      createDefaultWorkspace();
     }
   });
 });
@@ -128,13 +78,9 @@ onMounted(() => {
   border: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 11px;
-  width: 22px;
-  height: 22px;
+  padding: 4px 8px;
   border-radius: 4px;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .ft-refresh:hover {
@@ -142,50 +88,20 @@ onMounted(() => {
   color: var(--text-primary);
 }
 
-.ft-workspace {
-  display: flex;
-  gap: 6px;
+.ft-workspace-display {
   padding: 0 12px 8px;
 }
 
-.ft-ws-input {
-  flex: 1;
+.ft-workspace-path {
+  display: block;
   padding: 6px 10px;
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   color: var(--text-primary);
   font-size: 12px;
-  outline: none;
   font-family: var(--font-sans);
-}
-
-.ft-ws-input:focus {
-  border-color: var(--accent);
-}
-
-.ft-ws-input::placeholder {
-  color: var(--text-muted);
-}
-
-.ft-ws-btn {
-  background: var(--accent);
-  color: var(--bg-tertiary);
-  border: none;
-  padding: 6px 12px;
-  border-radius: var(--radius);
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ft-ws-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.ft-ws-btn:hover:not(:disabled) {
-  background: var(--accent-hover);
+  word-break: break-all;
 }
 
 .ft-list {
@@ -203,20 +119,5 @@ onMounted(() => {
   font-size: 13px;
   color: var(--text-muted);
   margin-bottom: 12px;
-}
-
-.ft-default-btn {
-  background: var(--bg-input);
-  color: var(--text-primary);
-  border: 1px solid var(--border);
-  padding: 6px 16px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.ft-default-btn:hover {
-  background: var(--bg-secondary);
-  border-color: var(--accent);
 }
 </style>
