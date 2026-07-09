@@ -181,6 +181,7 @@ export function useAgent() {
               toolName,
               riskLevel: msg.riskLevel,
             });
+            activeToolStatus.value = "awaiting_approval";
             // 将正在运行的工具标记为等待确认
             if (toolName) {
               const matchingTool = chatStore.activeToolCalls.find(
@@ -384,6 +385,7 @@ export function useAgent() {
         }
       }
     }
+    activeToolStatus.value = approved ? "running" : "";
     chatStore.setPendingConfirmation(null);
   }
 
@@ -401,6 +403,18 @@ export function useAgent() {
     error.value = null;
   }
 
+  function cleanupWS() {
+    if (currentWS) {
+      currentWS.close();
+      currentWS = null;
+    }
+    isRunning.value = false;
+    stopElapsedTimer();
+    activeToolName.value = "";
+    activeToolStatus.value = "";
+    chatStore.setStreaming(false);
+  }
+
   return {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
@@ -414,6 +428,7 @@ export function useAgent() {
     confirmResponse,
     planConfirmResponse,
     clearError,
+    cleanupWS,
   };
 }
 

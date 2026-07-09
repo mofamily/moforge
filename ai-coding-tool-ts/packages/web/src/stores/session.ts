@@ -30,6 +30,11 @@ export const useSessionStore = defineStore("session", () => {
     activeSessionId.value = id;
     switchError.value = null;
     try {
+      // 关闭旧会话的 WebSocket 连接，防止旧会话事件污染当前消息
+      const { useAgent } = await import("../composables/useAgent");
+      const agent = useAgent();
+      agent.cleanupWS();
+      
       const { useChatStore } = await import("../stores/chat");
       const chatStore = useChatStore();
       await chatStore.loadMessages(id);

@@ -231,25 +231,66 @@ const stepSections = computed((): StepSection[] | null => {
   if (stepIds.length === 0) return null;
 
   const content = props.message.content || "";
+  const stepTexts = splitContentBySteps(content, stepIds);
 
   return stepIds.map((stepId, i) => {
     const step = taskStore.steps.find((s) => s.id === stepId);
     const firstResult = groups[stepId][0];
     const title = step?.title || firstResult.stepTitle || `步骤 ${(firstResult.stepIndex ?? i) + 1}`;
     const status = step?.status || "completed";
-    const detail = step?.detail || content;
-    const summary = detail.length > 60 ? detail.slice(0, 60) + "..." : detail;
+    const text = stepTexts[i] || "";
+    const summary = text.length > 60 ? text.slice(0, 60) + "..." : (text || title);
 
     return {
       stepId,
       title,
-      text: content,
+      text,
       summary,
       status,
       results: groups[stepId].map((r, j) => ({ ...r, _key: `${stepId}-${j}` })),
     };
   });
 });
+
+function splitContentBySteps(content: string, stepIds: string[]): string[] {
+  if (stepIds.length <= 1) return [content];
+
+  const titles = stepIds.map((id) => {
+    const step = taskStore.steps.find((s) => s.id === id);
+    return step?.title || "";
+  }).filter(Boolean);
+
+  if (titles.length === 0) return [content];
+
+  const parts: string[] = [];
+  let remaining = content;
+
+  for (let i = 0; i < titles.length; i++) {
+    const title = titles[i];
+    const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 匹配 **标题: 详情** 或 **标题**
+    const marker = new RegExp(`\\*\\*${escaped}(?:\\s*:\\s*[^*]+)?\\*\\*`);
+
+    const match = remaining.match(marker);
+    if (match && match.index !== undefined) {
+      parts.push(remaining.slice(0, match.index).trim());
+      remaining = remaining.slice(match.index + match[0].length);
+    } else if (i === 0) {
+      parts.push(remaining.trim());
+      remaining = "";
+    }
+  }
+
+  if (remaining.trim()) {
+    parts.push(remaining.trim());
+  }
+
+  while (parts.length < stepIds.length) {
+    parts.push("");
+  }
+
+  return parts;
+}
 
 const unmatchedResults = computed(() => {
   const results = props.message.toolResults || [];

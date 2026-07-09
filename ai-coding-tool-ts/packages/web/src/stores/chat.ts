@@ -69,8 +69,14 @@ export const useChatStore = defineStore("chat", () => {
     const { chatApi } = await import("../api/chat");
     try {
       const msgs = await chatApi.getMessages(sessionId);
+      activeToolCalls.value = [];
+      pendingConfirmation.value = null;
+      isStreaming.value = false;
       messages.value = msgs;
     } catch {
+      activeToolCalls.value = [];
+      pendingConfirmation.value = null;
+      isStreaming.value = false;
       messages.value = [];
     }
   }

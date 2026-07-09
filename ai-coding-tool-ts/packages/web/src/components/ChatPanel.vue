@@ -118,11 +118,23 @@
 
 
 
+    <div v-if="taskStore.planConfirming" class="inline-confirm-bar plan-confirm">
+      <span class="icb-icon risk-moderate">?</span>
+      <div class="icb-body">
+        <span class="icb-tool">计划确认</span>
+        <span class="icb-msg">AI 已生成执行计划，共 {{ taskStore.steps.length }} 个步骤。是否开始执行？</span>
+      </div>
+      <div class="icb-actions">
+        <button class="icb-deny" @click="handlePlanReject">拒绝</button>
+        <button class="icb-approve" @click="handlePlanApprove">确认执行</button>
+      </div>
+    </div>
+
     <div v-if="chatStore.pendingConfirmation" class="inline-confirm-bar">
       <span class="icb-icon" :class="`risk-${chatStore.pendingConfirmation.riskLevel}`">!</span>
       <div class="icb-body">
         <span class="icb-tool">{{ chatStore.pendingConfirmation.toolName }}</span>
-        <span class="icb-msg">{{ chatStore.pendingConfirmation.message.slice(0, 120) }}</span>
+        <span class="icb-msg">等待确认: {{ chatStore.pendingConfirmation.message.slice(0, 120) }}</span>
       </div>
       <div class="icb-actions">
         <button class="icb-deny" @click="handleConfirmCancel">拒绝</button>
@@ -141,12 +153,14 @@ import { useAgent } from "../composables/useAgent";
 import { useSettingsStore } from "../stores/settings";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
+import { useTaskStore } from "../stores/task";
 
 const chatStore = useChatStore();
 const agent = useAgent();
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
+const taskStore = useTaskStore();
 
 const inputText = ref("");
 const inputEl = ref<HTMLTextAreaElement>();
@@ -303,6 +317,14 @@ function handleConfirmCancel() {
   if (confirm) {
     agent.confirmResponse(confirm.confirmId, false);
   }
+}
+
+function handlePlanApprove() {
+  agent.planConfirmResponse(true);
+}
+
+function handlePlanReject() {
+  agent.planConfirmResponse(false);
 }
 
 function scrollToBottom() {
@@ -807,6 +829,11 @@ function scrollToBottom() {
   animation: slideUp 0.2s ease;
   box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.3);
   flex-shrink: 0;
+}
+
+.inline-confirm-bar.plan-confirm {
+  border-color: var(--accent);
+  background: rgba(99, 102, 241, 0.08);
 }
 
 .icb-icon {
