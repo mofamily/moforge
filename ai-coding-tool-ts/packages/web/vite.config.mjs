@@ -4,14 +4,14 @@ import { resolve } from "path";
 
 export default defineConfig({
   plugins: [vue()],
-  resolve: { alias: { "@": resolve(__dirname, "src") } },
+  resolve: { alias: { "@": resolve(import.meta.dirname, "src") } },
   optimizeDeps: { include: ["monaco-editor"] },
   worker: { format: "es" },
   server: {
     port: 1421,
     strictPort: true,
     host: "0.0.0.0",
-    allowedHosts: ["localhost", "127.0.0.1", ".monkeycode-ai.online"],
+    allowedHosts: true,
     proxy: {
       "/api": { target: "http://localhost:3001", changeOrigin: true },
       "/ws":  { target: "ws://localhost:3001", ws: true },
