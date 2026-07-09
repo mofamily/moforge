@@ -239,6 +239,7 @@ export class RagService {
         turnId: doc.turnId,
         role: doc.role,
         timestamp: doc.timestamp,
+        content: turns[i].content,
       } as Record<string, string | number>,
     }));
 
@@ -271,7 +272,7 @@ export class RagService {
       .sort((a, b) => (b.score || 0) - (a.score || 0))
       .slice(0, topK)
       .map((r) => ({
-        summary: r.id || "",
+        summary: (r.fields.content as string) || r.id || "",
         score: r.score || 0,
         turnId: (r.fields.turnId as number) || 0,
         role: (r.fields.role as string) || "unknown",

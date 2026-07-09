@@ -40,6 +40,7 @@ const SESSION_FIELDS: FieldDef[] = [
   { name: "turnId", dataType: ZVecDataType.INT32 },
   { name: "role", dataType: ZVecDataType.STRING },
   { name: "timestamp", dataType: ZVecDataType.INT64 },
+  { name: "content", dataType: ZVecDataType.STRING },
 ];
 
 export { CODE_FIELDS, SESSION_FIELDS };
