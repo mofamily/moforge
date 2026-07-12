@@ -16,7 +16,7 @@ export const useTaskMetaStore = defineStore("taskMeta", () => {
   const tasks = ref<TaskMeta[]>([]);
 
   const activeTasks = computed(() =>
-    tasks.value.filter((t) => t.status === "active" && !t.archived)
+    tasks.value.filter((t) => t.status === "active")
   );
   const draftTasks = computed(() =>
     tasks.value.filter((t) => t.status === "draft")

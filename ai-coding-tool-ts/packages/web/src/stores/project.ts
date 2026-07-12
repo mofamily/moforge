@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import { sessionApi } from "../api/session";
 
 export interface ProjectFile {
   path: string;
@@ -134,8 +135,14 @@ export const useProjectStore = defineStore("project", () => {
       projectName.value = data.name || path;
       projectType.value = data.type || "unknown";
       files.value = data.files || [];
+      if (sessionId) {
+        try {
+          await sessionApi.get(sessionId);
+        } catch {
+          // ignore
+        }
+      }
     }
-    // 即使 API 失败也设置路径，确保 UI 显示
     if (!rootPath.value) {
       rootPath.value = path;
       projectName.value = path;

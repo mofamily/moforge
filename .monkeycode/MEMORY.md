@@ -89,3 +89,10 @@
   - `loadFromServer()` 方法定义在 `settings.ts` store，需要在 `App.vue` onMounted 显式调用才会加载服务端配置
   - 加载优先级：localStorage 恢复 → 服务端 `/api/config` 接口覆盖
   - API key 测试方法：`curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer <KEY>" <BASE_URL>/models`
+
+### AI 编程工具 - 验证执行偏好
+- Date: 2026-07-12
+- Context: 用户要求修复完成后由 Agent 优先自行验证
+- Instructions:
+  - 完成修改后，若当前环境可执行验证命令，则由 Agent 先自行运行验证
+  - 若当前环境缺少验证条件或无法完成验证，再由用户接手验证

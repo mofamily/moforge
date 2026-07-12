@@ -23,7 +23,8 @@
         <button class="ft-default-btn" @click="createDefaultWorkspace">使用默认工作区</button>
       </div>
       <div v-else-if="projectStore.files.length === 0" class="ft-empty">
-        <p>该目录下暂无项目文件</p>
+        <p>当前展示为空</p>
+        <p class="ft-empty-tip">文件树会隐藏 .git、node_modules、tmp 等目录，且只展示有限层级。请先确认当前目录路径是否正确。</p>
       </div>
       <FileTreeNode
         v-for="file in projectStore.fileTree"
@@ -58,41 +59,14 @@ function refreshFiles() {
 async function setWorkspace() {
   const path = workspaceInput.value.trim();
   if (!path) return;
-  const sessionId = sessionStore.activeSessionId;
-  try {
-    const res = await fetch("/api/project/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, workspaceId: sessionId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      projectStore.setProject(data.rootPath, data.name, data.type);
-      projectStore.setFiles(data.files || []);
-    }
-  } catch {
-    // ignore
-  }
+  await projectStore.setWorkspace(path);
+  workspaceInput.value = projectStore.rootPath || path;
 }
 
 async function createDefaultWorkspace() {
   const defaultPath = "/workspace";
-  const sessionId = sessionStore.activeSessionId;
-  try {
-    const res = await fetch("/api/project/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: defaultPath, workspaceId: sessionId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      projectStore.setProject(data.rootPath, data.name, data.type);
-      projectStore.setFiles(data.files || []);
-      workspaceInput.value = data.rootPath;
-    }
-  } catch {
-    // ignore
-  }
+  await projectStore.setWorkspace(defaultPath);
+  workspaceInput.value = projectStore.rootPath || defaultPath;
 }
 
 onMounted(() => {
@@ -224,28 +198,19 @@ onMounted(() => {
 }
 
 .ft-empty {
-  padding: 24px 12px;
+  padding: 32px 20px;
   text-align: center;
-}
-
-.ft-error {
-  padding: 8px 12px;
-  background: rgba(255, 0, 0, 0.08);
-  border: 1px solid rgba(255, 0, 0, 0.2);
-  border-radius: 4px;
-  margin: 8px;
-  color: #ff6b6b;
-  font-size: 11px;
-  word-break: break-all;
-}
-
-.ft-empty p {
-  font-size: 13px;
   color: var(--text-muted);
-  margin-bottom: 12px;
+}
+
+.ft-empty-tip {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .ft-default-btn {
+
   background: var(--bg-input);
   color: var(--text-primary);
   border: 1px solid var(--border);

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { mkdirSync, readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join, basename, dirname } from "path";
+import { getSessionManager } from "@ai-tool/core";
 
 export const projectRouter = Router();
 
@@ -40,6 +41,7 @@ interface WorkspaceEntry {
 }
 
 const workspaceMap = new Map<string, WorkspaceEntry>();
+const sessionManager = getSessionManager();
 
 export function setWorkspaceForSession(sessionId: string, rootPath: string, name: string, type: string = "default") {
   workspaceMap.set(sessionId, { rootPath, name, type });
@@ -73,6 +75,17 @@ projectRouter.post("/init", (req, res) => {
     };
     if (workspaceId) {
       workspaceMap.set(workspaceId, entry);
+      const meta = sessionManager.getSessionMeta(workspaceId);
+      if (meta) {
+        const messages = sessionManager.loadSession(workspaceId);
+        sessionManager.saveSession(
+          workspaceId,
+          meta.name,
+          messages,
+          path,
+          meta.model,
+        );
+      }
     }
     const files = buildFileTree(path, path);
     res.json({ ...entry, files });
