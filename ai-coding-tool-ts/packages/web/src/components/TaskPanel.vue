@@ -6,13 +6,19 @@
       <div class="progress-fill" :style="{ width: `${Math.round(taskStore.progress * 100)}%` }"></div>
     </div>
 
+    <div class="task-summary">
+      <span>总计 {{ taskStore.steps.length }} 步</span>
+      <span>完成 {{ completedCount }} 步</span>
+      <span v-if="taskStore.runningStep">当前 {{ taskStore.runningStep.title }}</span>
+    </div>
+
     <div v-if="taskStore.paused" class="pause-banner">
       <span class="pause-icon">PAUSED</span>
       <span v-if="taskStore.pauseMessage" class="pause-msg">{{ taskStore.pauseMessage }}</span>
     </div>
 
     <div v-if="taskStore.planConfirming" class="confirm-banner">
-      <span class="confirm-label">确认执行此计划？</span>
+      <span class="confirm-label">确认执行此计划？(共 {{ taskStore.planConfirmStepsCount }} 步)</span>
       <div class="confirm-actions">
         <button class="btn-confirm" @click="handleConfirmPlan">确认执行</button>
         <button class="btn-reject" @click="handleRejectPlan">取消</button>
@@ -26,32 +32,14 @@
         class="task-item"
         :class="`status-${step.status}`"
       >
-        <div class="task-row" @click="toggle(step.id)">
+        <div class="task-row">
           <span class="step-index">{{ idx + 1 }}</span>
           <span class="task-icon" :class="`icon-${step.status}`">{{ statusIcon(step.status) }}</span>
           <div class="task-body">
             <span class="task-title">{{ step.title }}</span>
-            <span v-if="step.detail" class="task-detail-line">{{ step.detail }}</span>
+            <span class="task-status-label">{{ statusLabel(step.status) }}</span>
           </div>
-          <span class="expand-arrow">{{ expandedId === step.id ? '▼' : '▶' }}</span>
-        </div>
-        <div v-if="expandedId === step.id" class="task-detail">
-          <div v-if="step.description" class="detail-row">
-            <span class="detail-label">描述</span>
-            <span class="detail-value">{{ step.description }}</span>
-          </div>
-          <div v-if="step.safety" class="detail-row">
-            <span class="detail-label">安全等级</span>
-            <span class="detail-value safety-tag" :class="`safety-${step.safety}`">{{ step.safety }}</span>
-          </div>
-          <div v-if="step.complexity" class="detail-row">
-            <span class="detail-label">复杂度</span>
-            <span class="detail-value complexity-tag" :class="`complexity-${step.complexity}`">{{ step.complexity }}</span>
-          </div>
-          <div v-if="step.dependencies && step.dependencies.length > 0" class="detail-row">
-            <span class="detail-label">依赖步骤</span>
-            <span class="detail-value">{{ step.dependencies.join(', ') }}</span>
-          </div>
+          <span v-if="typeof step.retryCount === 'number' && step.retryCount > 0" class="retry-badge">重试 {{ step.retryCount }}</span>
         </div>
       </div>
     </div>
@@ -59,16 +47,13 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 
 const taskStore = useTaskStore();
 const { planConfirmResponse } = useAgent();
-const expandedId = ref<string | null>(null);
-
-function toggle(id: string) {
-  expandedId.value = expandedId.value === id ? null : id;
-}
+const completedCount = computed(() => taskStore.steps.filter((step) => step.status === "completed").length);
 
 function statusIcon(status: string): string {
     switch (status) {
@@ -208,17 +193,114 @@ function statusLabel(status: string): string {
   background: #f3f4f6;
 }
 
+.task-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid rgba(255,255,255,0.04);
+}
+
 .task-list {
   flex: 1;
   overflow-y: auto;
 }
 
 .task-item {
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(255,255,255,0.04);
+}
+
+.task-row {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid rgba(255,255,255,0.04);
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.step-index {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-primary);
+  border-radius: 4px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.task-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+  width: 16px;
+  text-align: center;
+  margin-top: 1px;
+}
+
+.task-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.task-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.task-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.task-status-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.retry-badge {
+  font-size: 10px;
+  color: var(--warning);
+  background: rgba(249, 226, 175, 0.12);
+  border: 1px solid rgba(249, 226, 175, 0.25);
+  border-radius: 999px;
+  padding: 2px 6px;
+}
+
+.task-detail-line {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+
+.expand-arrow {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.task-detail {
+  padding: 6px 0 6px 26px;
+  border-top: 1px solid rgba(255,255,255,0.03);
 }
 
 .step-index {

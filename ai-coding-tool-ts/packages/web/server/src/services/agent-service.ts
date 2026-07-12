@@ -48,7 +48,14 @@ export interface StoredMessage {
   role: "user" | "assistant" | "system" | "tool";
   content: string;
   toolCalls?: { id: string; function: { name: string; arguments: string } }[];
-  toolResults?: { name: string; result: { success: boolean; output?: string; error?: string } }[];
+  toolResults?: {
+    toolCallId?: string;
+    name: string;
+    result: { success: boolean; output?: string; error?: string };
+    stepId?: string;
+    stepTitle?: string;
+    stepIndex?: number;
+  }[];
   timestamp: number;
 }
 
@@ -103,7 +110,7 @@ export class AgentService extends EventEmitter {
   private sessionManager: any = null;
   private sessionSteps = new Map<string, Map<string, { status: string; detail?: string; result?: string }>>();
   private sessionIntents = new Map<string, { goal: string; riskLevel: string }>();
-  private sessionCurrentStep = new Map<string, { stepId: string; stepIndex: number; stepTitle: string }>();
+  private sessionCurrentStep = new Map<string, { planId?: string; stepId: string; stepIndex: number; stepTitle: string }>();
   private sessionStepTitles = new Map<string, Map<string, string>>();
 
   private getSessionMgr(): any {
@@ -327,9 +334,6 @@ export class AgentService extends EventEmitter {
 
       const approvalFn = (confirmMessage: string): Promise<boolean> => {
         return new Promise((resolve) => {
-          const confirmId = crypto.randomUUID();
-          this.pendingConfirmations.set(confirmId, { resolve, sessionId });
-
           // 从确认消息中提取工具名，格式: "即将执行 <toolName> ..."
           const toolMatch = confirmMessage.match(/即将执行\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
           const toolName = toolMatch ? toolMatch[1] : '';
@@ -386,6 +390,47 @@ export class AgentService extends EventEmitter {
         postProcessor,
         sessionId,
       });
+
+      // 加载历史对话消息到 Agent 上下文中
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr) {
+          const rawMessages = mgr.loadSession(sessionId);
+          if (rawMessages && rawMessages.length > 0) {
+            const history: any[] = [];
+            for (const m of rawMessages) {
+              if (m.role === 'system') continue;
+              const msg: any = {
+                role: m.role,
+                content: typeof m.content === 'string' ? m.content : m.content,
+              };
+              if (m.tool_calls) msg.tool_calls = m.tool_calls;
+              history.push(msg);
+              // 将工具结果转换为 context 中的 tool 消息
+              if (m.role === 'assistant' && m.toolResults && m.toolResults.length > 0) {
+                for (const tr of m.toolResults) {
+                  if (tr.toolCallId) {
+                    history.push({
+                      role: 'tool' as const,
+                      content: typeof tr.result?.output === 'string' ? tr.result.output : tr.result?.error || '',
+                      tool_call_id: tr.toolCallId,
+                    });
+                  }
+                }
+              }
+            }
+            // 排除最后一条 user 消息（当前消息即将发送）
+            while (history.length > 0 && history[history.length - 1].role === 'user') {
+              history.pop();
+            }
+            if (history.length > 0) {
+              agent.loadHistory(history);
+            }
+          }
+        }
+      } catch (err) {
+        console.error(`[AgentService] 加载会话 ${sessionId} 历史消息失败:`, err);
+      }
 
       this.sessionAgents.set(sessionId, agent);
       this.sessionConfigKeys.set(sessionId, configKey);
@@ -452,6 +497,36 @@ export class AgentService extends EventEmitter {
             })),
           };
           useExecutePlan = true;
+
+          // 立即保存计划到数据库（确认前已持久化，历史对话可展示）
+          try {
+            const mgr = this.getSessionMgr();
+            if (mgr) {
+              mgr.saveTaskPlan({
+                id: rawPlan.id,
+                sessionId,
+                userMessage: messageText,
+                goal: this.sessionIntents.get(sessionId)?.goal || messageText,
+                scope: 'auto',
+                constraints: [],
+                stepsCount: rawPlan.steps.length,
+                status: 'pending',
+                startedAt: new Date().toISOString(),
+              });
+              mgr.saveTaskSteps(rawPlan.id, rawPlan.steps.map((s: any) => ({
+                id: s.id,
+                index: s.index,
+                title: s.description,
+                description: s.expectedOutcome || s.description,
+                status: 'pending',
+                safety: (s.safety?.level || 'safe'),
+                complexity: (s.complexity && s.complexity <= 3 ? 'simple' : s.complexity <= 7 ? 'moderate' : 'complex'),
+                dependencies: (s.dependencies || []).map((d: number) => `step-${d}`),
+              })));
+            }
+          } catch (e) {
+            console.error('[AgentService] 保存计划到数据库失败:', e);
+          }
         }
       } catch { /* task planning is optional */ }
     }
@@ -508,6 +583,16 @@ export class AgentService extends EventEmitter {
           const confirmed = await confirmPromise;
 
           if (!confirmed) {
+            // 先发送文本消息让用户看到反馈
+            this.emit("agentEvent", sessionId, {
+              type: "text",
+              content: "计划已被取消。您可以重新描述需求或提出其他问题，我会重新为您规划。",
+            } as WSMessage);
+            // 更新计划状态为已取消
+            try {
+              const mgr2 = this.getSessionMgr();
+              if (mgr2) mgr2.updateTaskPlan(plan.id, { status: 'cancelled' });
+            } catch {}
             this.emit("agentEvent", sessionId, {
               type: "task_done",
               planId: plan.id,
@@ -585,19 +670,57 @@ export class AgentService extends EventEmitter {
 
     if (event.type === "text") {
       assistantMsg.content += event.content || "";
-    } else if (event.type === "tool_start") {
-      this.addMessage(sessionId, {
-        id: crypto.randomUUID(),
-        role: "tool",
-        content: `Tool: ${event.toolName || ""}`,
-        timestamp: Date.now(),
-      });
     } else if (event.type === "tool_end") {
       if (!assistantMsg.toolResults) assistantMsg.toolResults = [];
+      const currentStep = this.sessionCurrentStep.get(sessionId);
+      const result = event.result as any;
+      const success = result?.success !== false;
+      const output = typeof result?.output === "string"
+        ? result.output
+        : typeof result === "string"
+          ? result
+          : JSON.stringify(result);
+      const errorText = typeof result?.error === "string" ? result.error : undefined;
       assistantMsg.toolResults.push({
+        toolCallId: event.toolCallId,
         name: event.toolName || "",
-        result: { success: true, output: JSON.stringify(event.result) },
+        result: {
+          success,
+          output: success ? output : undefined,
+          error: success ? undefined : (errorText || output),
+        },
+        stepId: currentStep?.stepId,
+        stepTitle: currentStep?.stepTitle,
+        stepIndex: currentStep?.stepIndex,
       });
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && currentStep?.stepId && currentStep?.planId) {
+          const persistedToolCallId = event.toolCallId || crypto.randomUUID();
+          mgr.batchInsertToolCalls([{
+            id: persistedToolCallId,
+            stepId: currentStep.stepId,
+            planId: currentStep.planId,
+            toolName: event.toolName || "",
+            requestJson: JSON.stringify(event.params || {}),
+            responseJson: JSON.stringify(event.result || {}),
+            status: success ? "success" : "error",
+            durationMs: 0,
+          }]);
+
+          const existingStep = (mgr.getTaskSteps(currentStep.planId) as any[]).find((s: any) => s.id === currentStep.stepId);
+          const existingCalls = existingStep?.tool_calls_json ? JSON.parse(existingStep.tool_calls_json) : [];
+          existingCalls.push({
+            toolName: event.toolName || "",
+            request: event.params || {},
+            response: event.result || {},
+            createdAt: new Date().toISOString(),
+          });
+          mgr.updateTaskStep(currentStep.stepId, {
+            toolCallsJson: JSON.stringify(existingCalls),
+          });
+        }
+      } catch { /* persistence is best-effort */ }
     }
 
     // Forward task events with full fidelity to the client
@@ -617,27 +740,15 @@ export class AgentService extends EventEmitter {
       try {
         const mgr = this.getSessionMgr();
         if (mgr && event.planId && event.steps) {
-          mgr.saveTaskPlan({
-            id: event.planId,
-            sessionId,
-            userMessage: this.sessionIntents.get(sessionId)?.goal || '',
-            goal: this.sessionIntents.get(sessionId)?.goal || '',
-            scope: 'auto',
-            constraints: [],
-            stepsCount: event.steps.length,
+          // 计划已在生成时入库，此处仅更新为 running 状态
+          mgr.updateTaskPlan(event.planId, {
             status: 'running',
             startedAt: new Date().toISOString(),
           });
-          mgr.saveTaskSteps(event.planId, event.steps.map((s: any, i: number) => ({
-            id: s.id || `step-${i}`,
-            index: s.index || i,
-            title: s.title || '',
-            description: s.description || '',
-            safety: s.safety || 'safe',
-            complexity: s.complexity || 'simple',
-            dependencies: s.dependencies || [],
-            status: 'pending',
-          })));
+          // 更新步骤状态
+          for (const s of event.steps) {
+            mgr.updateTaskStep(s.id, { status: 'pending' });
+          }
         }
       } catch (e) { /* persistence is best-effort */ }
 
@@ -675,15 +786,16 @@ export class AgentService extends EventEmitter {
         result: event.result,
       });
 
-      if (event.status === 'running') {
-        const titles = this.sessionStepTitles.get(sessionId);
-        const stepTitle = titles?.get(event.stepId) || event.detail || `步骤 ${(event.stepIndex || 0) + 1}`;
-        this.sessionCurrentStep.set(sessionId, {
-          stepId: event.stepId,
-          stepIndex: event.stepIndex,
-          stepTitle,
-        });
-      } else {
+        if (event.status === 'running') {
+          const titles = this.sessionStepTitles.get(sessionId);
+          const stepTitle = titles?.get(event.stepId) || event.detail || `步骤 ${(event.stepIndex || 0) + 1}`;
+          this.sessionCurrentStep.set(sessionId, {
+            planId: event.planId,
+            stepId: event.stepId,
+            stepIndex: event.stepIndex,
+            stepTitle,
+          });
+        } else {
         this.sessionCurrentStep.delete(sessionId);
       }
 
@@ -734,20 +846,24 @@ export class AgentService extends EventEmitter {
     }
 
     if (event.type === "task_done") {
+      // 先发送完成总结文本，再发 task_done（避免前端提前关 WS 导致丢包）
+      const steps = this.sessionSteps.get(sessionId);
+      const completed = steps ? Array.from(steps.values()).filter((s: any) => s.status === "completed").length : 0;
+      const total = steps ? steps.size : 0;
+      const summaryText = typeof event.summary === 'string' && event.summary.trim()
+        ? event.summary.trim()
+        : `任务执行已结束${total > 0 ? `，共完成 ${completed}/${total} 个步骤` : ''}。`;
+      this.emit("agentEvent", sessionId, {
+        type: "text",
+        content: `\n\u2063SUMMARY\u2063\n${summaryText}`,
+      } as WSMessage);
+
       this.emit("agentEvent", sessionId, {
         type: "task_done",
         planId: event.planId,
         status: event.status,
+        summary: event.summary,
       } as any);
-
-      // 发送完成文本
-      const steps = this.sessionSteps.get(sessionId);
-      const completed = steps ? Array.from(steps.values()).filter((s: any) => s.status === "completed").length : 0;
-      const total = steps ? steps.size : 0;
-      this.emit("agentEvent", sessionId, {
-        type: "text",
-        content: `所有步骤已完成${total > 0 ? ` (${completed}/${total})` : ""}。`,
-      } as WSMessage);
 
       if (Evaluator) {
         const steps = this.sessionSteps.get(sessionId);
@@ -799,7 +915,8 @@ export class AgentService extends EventEmitter {
         const mgr = this.getSessionMgr();
         if (mgr && event.planId) {
           mgr.updateTaskPlan(event.planId, {
-            status: event.status === 'completed' ? 'completed' : 'failed',
+            status: event.status === 'completed' ? 'completed' :
+                    event.status === 'cancelled' ? 'cancelled' : 'failed',
             completedAt: new Date().toISOString(),
           } as any);
         }
@@ -807,7 +924,7 @@ export class AgentService extends EventEmitter {
       return;
     }
 
-    if (event.type === "tool_end") {
+    if (event.type === "tool_start" || event.type === "tool_end") {
       const currentStep = this.sessionCurrentStep.get(sessionId);
       if (currentStep) {
         wsMsg.stepId = currentStep.stepId;

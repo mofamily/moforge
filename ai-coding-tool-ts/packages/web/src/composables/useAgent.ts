@@ -10,25 +10,33 @@ import { useSettingsStore } from "../stores/settings";
 import { useSessionStore } from "../stores/session";
 import { useProjectStore } from "../stores/project";
 import { useTaskStore } from "../stores/task";
+import { useTimelineStore } from "../stores/timeline";
 import { createChatWS } from "../api/chat";
 import type { WSMessage, ChatInputImage, VisionContent } from "../types";
 
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+const sharedIsReady = ref(true);
+const sharedIsRunning = ref(false);
+const sharedElapsed = ref(0);
+const sharedActiveToolName = ref("");
+const sharedActiveToolStatus = ref("");
+const sharedError = ref<string | null>(null);
 
 export function useAgent() {
-  const isReady = ref(true);
-  const isRunning = ref(false);
-  const elapsed = ref(0);
-  const activeToolName = ref("");
-  const activeToolStatus = ref("");
-  const error = ref<string | null>(null);
+  const isReady = sharedIsReady;
+  const isRunning = sharedIsRunning;
+  const elapsed = sharedElapsed;
+  const activeToolName = sharedActiveToolName;
+  const activeToolStatus = sharedActiveToolStatus;
+  const error = sharedError;
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
   const sessionStore = useSessionStore();
   const projectStore = useProjectStore();
   const taskStore = useTaskStore();
+  const timelineStore = useTimelineStore();
 
   function startElapsedTimer() {
     elapsed.value = 0;
@@ -118,6 +126,11 @@ export function useAgent() {
       content,
       images: images?.map((img) => ({ dataUrl: img.dataUrl })),
     });
+    const userMessage = chatStore.messages[chatStore.messages.length - 1];
+    if (userMessage) {
+      timelineStore.setSession(sessionId);
+      timelineStore.upsertMessage(userMessage);
+    }
     chatStore.setStreaming(true);
     isRunning.value = true;
     startElapsedTimer();
@@ -130,6 +143,11 @@ export function useAgent() {
       content: "",
       streaming: true,
     });
+    const assistantMessage = chatStore.messages.find((message) => message.id === assistantId);
+    if (assistantMessage) {
+      timelineStore.upsertMessage(assistantMessage);
+      timelineStore.setMessageStreaming(assistantId, true);
+    }
 
     currentWS = createChatWS(sessionId);
 
@@ -140,6 +158,9 @@ export function useAgent() {
           break;
         case "text":
           chatStore.appendContent(assistantId, msg.content || "");
+          if (msg.content) {
+            timelineStore.appendAssistantText(assistantId, msg.content);
+          }
           break;
         case "tool_start":
           {
@@ -156,25 +177,51 @@ export function useAgent() {
               requiresApproval: needsApproval,
               status: needsApproval ? "awaiting_approval" : "running",
             });
+            const stepId = msg.stepId || timelineStore.getRunningStepId();
+            if (stepId) {
+              timelineStore.startToolCall(stepId, tcId, tName, msg.params);
+            }
           }
           break;
         case "tool_end":
           if (msg.toolCallId) {
             const result = msg.result as any;
+            const success = result?.success === false ? false : true;
             chatStore.updateActiveToolCall(msg.toolCallId, {
-              status: result?.success === false ? "error" : "success",
+              status: success ? "success" : "error",
               result: msg.result,
+            });
+            timelineStore.finishToolCall(msg.toolCallId, {
+              success,
+              output: typeof result?.output === "string"
+                ? result.output
+                : typeof result === "string"
+                  ? result
+                  : JSON.stringify(result),
+              error: typeof result?.error === "string" ? result.error : undefined,
             });
             setTimeout(() => chatStore.removeActiveToolCall(msg.toolCallId!), 3000);
           }
-          chatStore.addToolResult(assistantId, msg.toolName || "", {
-            success: true,
-            output: JSON.stringify(msg.result),
-          }, msg.stepId ? {
-            stepId: msg.stepId,
-            stepTitle: msg.stepDescription,
-            stepIndex: msg.stepIndex,
-          } : undefined);
+          {
+            const result = msg.result as any;
+            const success = result?.success !== false;
+            const output = typeof result?.output === "string"
+              ? result.output
+              : typeof result === "string"
+                ? result
+                : JSON.stringify(result);
+            const errorText = typeof result?.error === "string" ? result.error : undefined;
+            chatStore.addToolResult(assistantId, msg.toolName || "", {
+              success,
+              output: success ? output : undefined,
+              error: success ? undefined : (errorText || output),
+            }, msg.stepId ? {
+              stepId: msg.stepId,
+              stepTitle: msg.stepDescription,
+              stepIndex: msg.stepIndex,
+              toolCallId: msg.toolCallId,
+            } : { toolCallId: msg.toolCallId });
+          }
           break;
         case "confirm_required":
           {
@@ -218,9 +265,10 @@ export function useAgent() {
               content: friendlyMsg,
             });
             chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
             chatStore.setStreaming(false);
             isRunning.value = false;
-            if (!taskStore.planId) {
+            if (!taskStore.plan?.planId) {
               currentWS?.close();
               currentWS = null;
             }
@@ -237,29 +285,50 @@ export function useAgent() {
               complexity: s.complexity,
               dependencies: s.dependencies,
             })));
+            timelineStore.ensurePlanSteps(msg.planId || "", msg.steps.map((s: any) => ({
+              id: s.id,
+              index: s.index,
+              title: s.title,
+              status: s.status,
+            })));
           }
           break;
         case "task_plan_confirm":
-          taskStore.setPlanConfirming();
+          taskStore.setPlanConfirming(true, {
+            stepsCount: (msg as any).stepsCount || 0,
+            pendingCount: (msg as any).pendingCount || 0,
+            pendingSteps: (msg as any).pendingSteps || [],
+          });
           break;
         case "task_step":
           if (msg.stepId) {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
+            timelineStore.updateStep(msg.stepId, {
+              status: (msg.status as any) || "running",
+              finalSummary: typeof msg.result === "string" ? msg.result : undefined,
+              expanded: msg.status === "running",
+            });
 
             if (msg.status === "running") {
-              // 仅在重试步骤时插入子步骤标记（用于对话区折叠面板）
-              if (msg.detail) {
-                const step = taskStore.steps.find((s) => s.id === msg.stepId);
-                const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
-                chatStore.appendContent(assistantId, `\n\n**${stepTitle}: ${msg.detail}**\n`);
-              }
-            } else if (msg.status === "completed" && msg.result) {
-              const resultText = typeof msg.result === "string" ? msg.result : JSON.stringify(msg.result);
-              chatStore.appendContent(assistantId, resultText + "\n\n");
-            } else if (msg.status === "failed") {
               const step = taskStore.steps.find((s) => s.id === msg.stepId);
               const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
-              chatStore.appendContent(assistantId, `*${stepTitle}* 失败: ${msg.detail || "未知错误"}\n\n`);
+              timelineStore.revealStep(msg.stepId, true);
+              chatStore.appendContent(assistantId, `\n${"\u2063STEP\u2063"}:id:${msg.stepId}:title:${stepTitle.replace(/\u2063/g, "")}${"\u2063"}\n`);
+              if (msg.detail) {
+                timelineStore.appendStepText(msg.stepId, `${msg.detail}\n\n`);
+                chatStore.appendContent(assistantId, `${msg.detail}\n\n`);
+              }
+            } else if (msg.status === "completed") {
+              timelineStore.revealStep(msg.stepId, false);
+              if (msg.detail) {
+                timelineStore.appendStepText(msg.stepId, `${msg.detail}\n\n`);
+                chatStore.appendContent(assistantId, `${msg.detail}\n\n`);
+              }
+            } else if (msg.status === "failed") {
+              const failedText = `${msg.detail || "未知错误"}\n\n`;
+              timelineStore.revealStep(msg.stepId, true);
+              chatStore.appendContent(assistantId, failedText);
+              timelineStore.appendStepText(msg.stepId, failedText);
             }
           }
           break;
@@ -267,6 +336,7 @@ export function useAgent() {
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
           // 暂停时停止 streaming，让 UI 恢复可交互
           chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
           isRunning.value = false;
           stopElapsedTimer();
@@ -275,8 +345,8 @@ export function useAgent() {
           break;
         case "task_done":
           taskStore.setDone();
-          // 计划执行完成，同步停止 streaming 状态
           chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
           isRunning.value = false;
           stopElapsedTimer();
@@ -285,12 +355,12 @@ export function useAgent() {
           chatStore.setPendingConfirmation(null);
           if (msg.status === "cancelled") {
             taskStore.clear();
+            // 计划被取消时不关闭 WS，允许用户继续对话
           } else {
-            taskStore.setDone();
+            currentWS?.close();
+            currentWS = null;
           }
           projectStore.loadFileTree();
-          currentWS?.close();
-          currentWS = null;
           break;
         case "file_changed":
           projectStore.loadFileTree();
@@ -300,6 +370,7 @@ export function useAgent() {
           break;
         case "done":
           chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
           isRunning.value = false;
           stopElapsedTimer();
@@ -314,6 +385,7 @@ export function useAgent() {
           // WebSocket 意外关闭时的兜底清理
           if (isRunning.value) {
             chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
             chatStore.setStreaming(false);
             isRunning.value = false;
             stopElapsedTimer();
@@ -368,7 +440,17 @@ export function useAgent() {
     }
   }
 
-  function cancelRequest() {
+  async function cancelSession(sessionId?: string) {
+    const targetSessionId = sessionId || sessionStore.activeSessionId || undefined;
+    if (targetSessionId) {
+      try {
+        await fetch("/api/chat/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: targetSessionId }),
+        });
+      } catch { /* ignore */ }
+    }
     if (currentWS) {
       currentWS.sendCancel();
       currentWS.close();
@@ -380,6 +462,11 @@ export function useAgent() {
     activeToolName.value = "";
     activeToolStatus.value = "";
     chatStore.setStreaming(false);
+    chatStore.setPendingConfirmation(null);
+  }
+
+  function cancelRequest() {
+    void cancelSession();
   }
 
   function confirmResponse(confirmId: string, approved: boolean) {
@@ -427,6 +514,7 @@ export function useAgent() {
     activeToolName.value = "";
     activeToolStatus.value = "";
     chatStore.setStreaming(false);
+    chatStore.setPendingConfirmation(null);
   }
 
   return {
@@ -443,6 +531,7 @@ export function useAgent() {
     planConfirmResponse,
     clearError,
     cleanupWS,
+    cancelSession,
   };
 }
 

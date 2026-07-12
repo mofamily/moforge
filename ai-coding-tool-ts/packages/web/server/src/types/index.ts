@@ -64,5 +64,6 @@ export interface WSMessage {
   status?: string;
   detail?: string;
   reason?: string;
+  summary?: string;
   filePath?: string;
 }

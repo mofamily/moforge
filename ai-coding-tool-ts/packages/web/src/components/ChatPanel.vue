@@ -5,21 +5,21 @@
         <div v-if="sessionStore.switchError" class="error-banner">
           {{ sessionStore.switchError }}
         </div>
-        <div v-if="chatStore.messages.length === 0" class="empty-state">
+        <div v-if="renderItems.length === 0" class="empty-state">
           <div class="empty-icon">+</div>
           <p class="empty-title">开始新的对话</p>
           <p class="empty-desc">输入你的编程需求，AI 助手将帮你完成代码操作</p>
         </div>
         <MessageBubble
-          v-for="msg in chatStore.messages"
-          :key="msg.id"
-          :message="msg"
+          v-for="entry in renderItems"
+          :key="entry.kind === 'step' ? `step-${entry.stepId}` : entry.id"
+          :item="entry"
         />
         <div v-if="chatStore.isStreaming" class="streaming-indicator">
           正在生成...
         </div>
       </div>
-      <div v-if="chatStore.messages.length > 0" class="chat-history-panel">
+      <div v-if="renderItems.length > 0" class="chat-history-panel">
         <div class="chp-header">对话记录</div>
         <div class="chp-items" ref="historyEl">
           <div
@@ -122,7 +122,7 @@
       <span class="icb-icon risk-moderate">?</span>
       <div class="icb-body">
         <span class="icb-tool">计划确认</span>
-        <span class="icb-msg">AI 已生成执行计划，共 {{ taskStore.steps.length }} 个步骤。是否开始执行？</span>
+        <span class="icb-msg">AI 已生成执行计划，共 {{ taskStore.planConfirmStepsCount || '?' }} 个步骤。{{ taskStore.planConfirmPendingCount > 0 ? `其中 ${taskStore.planConfirmPendingCount} 个有风险需确认。` : '' }}是否开始执行？</span>
       </div>
       <div class="icb-actions">
         <button class="icb-deny" @click="handlePlanReject">拒绝</button>
@@ -154,6 +154,7 @@ import { useSettingsStore } from "../stores/settings";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 import { useTaskStore } from "../stores/task";
+import { useTimelineStore } from "../stores/timeline";
 
 const chatStore = useChatStore();
 const agent = useAgent();
@@ -161,6 +162,7 @@ const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
+const timelineStore = useTimelineStore();
 
 const inputText = ref("");
 const inputEl = ref<HTMLTextAreaElement>();
@@ -177,13 +179,21 @@ interface ConversationEntry {
 }
 
 const conversationEntries = computed<ConversationEntry[]>(() => {
-  return chatStore.messages
-    .filter(m => m.role === 'user' || (m.role === 'assistant' && m.content))
-    .map(m => ({
-      msgId: m.id,
-      role: m.role,
-      preview: m.content.slice(0, 40).replace(/\n/g, ' ') + (m.content.length > 40 ? '...' : '') || (m.role === 'user' ? '(图片)' : ''),
+  return renderItems.value
+    .filter((entry: any) => entry.kind === 'message' && (entry.role === 'user' || entry.role === 'assistant'))
+    .map((entry: any) => ({
+      msgId: entry.id,
+      role: entry.role,
+      preview: entry.content.slice(0, 40).replace(/\n/g, ' ') + (entry.content.length > 40 ? '...' : '') || (entry.role === 'user' ? '(图片)' : ''),
     }));
+});
+
+const visibleMessages = computed(() => chatStore.messages.filter((m) => m.role !== 'tool'));
+const renderItems = computed(() => {
+  if (timelineStore.items.length > 0) {
+    return timelineStore.items.filter((entry: any) => entry.kind !== 'step' || entry.visible !== false);
+  }
+  return visibleMessages.value.map((message) => ({ kind: 'message' as const, ...message }));
 });
 
 function scrollToMessage(msgId: string) {

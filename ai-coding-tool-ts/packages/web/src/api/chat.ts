@@ -7,10 +7,52 @@ export interface ChatSendResponse {
   message: string;
 }
 
+export interface TaskStateSnapshot {
+  plan: {
+    id: string;
+    sessionId: string;
+    status: string;
+    currentStepIndex: number;
+    stepsCount: number;
+    startedAt?: string;
+    completedAt?: string;
+  } | null;
+  steps: Array<{
+    id: string;
+    plan_id: string;
+    step_index: number;
+    title: string;
+    description: string;
+    status: "pending" | "running" | "completed" | "failed" | "skipped";
+    safety: "safe" | "risky" | "dangerous";
+    complexity: "simple" | "moderate" | "complex";
+    dependencies_json: string;
+    tool_calls_json: string;
+    result_summary: string;
+    error_message?: string;
+  }>;
+  toolCalls: Array<{
+    id: string;
+    step_id: string;
+    plan_id: string;
+    tool_name: string;
+    request_json: string;
+    response_json: string;
+    status: string;
+    duration_ms?: number;
+    created_at: string;
+  }>;
+}
+
 export const chatApi = {
   getMessages: async (sessionId: string): Promise<ChatMessage[]> => {
     const res = await fetch(`/api/chat/messages?sessionId=${encodeURIComponent(sessionId)}`);
     if (!res.ok) throw new Error("Failed to load messages");
+    return res.json();
+  },
+  getTaskState: async (sessionId: string): Promise<TaskStateSnapshot> => {
+    const res = await fetch(`/api/chat/task-state?sessionId=${encodeURIComponent(sessionId)}`);
+    if (!res.ok) throw new Error("Failed to load task state");
     return res.json();
   },
 };

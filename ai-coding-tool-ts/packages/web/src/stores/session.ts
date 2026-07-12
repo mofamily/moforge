@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { sessionApi, type SessionInfo } from "../api/session";
+import { useTimelineStore } from "./timeline";
 
 export const useSessionStore = defineStore("session", () => {
   const sessions = ref<SessionInfo[]>([]);
@@ -27,17 +28,51 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   async function switchSession(id: string) {
-    activeSessionId.value = id;
+    const previousSessionId = activeSessionId.value;
     switchError.value = null;
     try {
-      // 关闭旧会话的 WebSocket 连接，防止旧会话事件污染当前消息
       const { useAgent } = await import("../composables/useAgent");
       const agent = useAgent();
-      agent.cleanupWS();
-      
+      if (previousSessionId && previousSessionId !== id) {
+        await agent.cancelSession(previousSessionId);
+      } else {
+        agent.cleanupWS();
+      }
+
+      activeSessionId.value = id;
       const { useChatStore } = await import("../stores/chat");
       const chatStore = useChatStore();
+      const timelineStore = useTimelineStore();
       await chatStore.loadMessages(id);
+
+      const { useTaskStore } = await import("../stores/task");
+      const { chatApi } = await import("../api/chat");
+      const taskStore = useTaskStore();
+      try {
+        const snapshot = await chatApi.getTaskState(id);
+        if (snapshot.plan) {
+          taskStore.hydratePlan(
+            { planId: snapshot.plan.id, status: snapshot.plan.status },
+            snapshot.steps.map((s) => ({
+              id: s.id,
+              title: s.title,
+              description: s.description || "",
+              status: s.status,
+              safety: s.safety,
+              complexity: s.complexity,
+              dependencies: s.dependencies_json ? JSON.parse(s.dependencies_json) : [],
+              detail: s.result_summary || undefined,
+              result: s.result_summary || undefined,
+            }))
+          );
+        } else {
+          taskStore.clear();
+        }
+        timelineStore.hydrateFromHistory(id, chatStore.messages, snapshot);
+      } catch {
+        taskStore.clear();
+        timelineStore.hydrateFromHistory(id, chatStore.messages, { plan: null, steps: [], toolCalls: [] });
+      }
 
       const { useProjectStore } = await import("../stores/project");
       const projectStore = useProjectStore();

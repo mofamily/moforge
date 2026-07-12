@@ -84,6 +84,7 @@ export class AgentLoop {
   private contextComposer: ContextComposer | null = null;
   private postProcessor: PostProcessor | null = null;
   private turnCounter: number = 0;
+  private historyMessages: Message[] = [];
 
   /** Filter API keys/tokens from LLM output text */
   private filterCredentials(text: string): string {
@@ -111,6 +112,15 @@ export class AgentLoop {
     this.sessionId = config.sessionId || 'default';
     this.contextComposer = config.contextComposer || null;
     this.postProcessor = config.postProcessor || null;
+  }
+
+  /**
+   * 加载历史对话消息到内部上下文（用于会话恢复）
+   * 消息将在首次 run() 初始化 system prompt 后注入
+   */
+  loadHistory(messages: Message[]): void {
+    this.historyMessages = messages.filter((m) => m.role !== 'system');
+    this.turnCounter = Math.floor(this.historyMessages.length / 2);
   }
 
   /**
@@ -262,6 +272,14 @@ export class AgentLoop {
       await this.projectContext.detectProject();
       const rules = this.projectRules || undefined;
       this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+
+      // 注入历史对话上下文（如果通过 loadHistory 预加载了）
+      if (this.historyMessages.length > 0) {
+        for (const m of this.historyMessages) {
+          this.messages.push(m);
+        }
+        this.historyMessages = [];
+      }
     }
 
     const userText = typeof userMessage === 'string' ? userMessage : userMessage.find((b) => b.type === 'text')?.text || '';
@@ -551,6 +569,7 @@ export class AgentLoop {
     const maxStepTurns = 8;
     const maxRetries = 3;
     const maxAlternativeRetries = 1;
+    const completedStepSummaries: Array<{ title: string; summary: string }> = [];
 
     // 1. 确保初始化
     if (this.messages.length === 0) {
@@ -591,6 +610,14 @@ export class AgentLoop {
       await this.projectContext.detectProject();
       const rules = this.projectRules || undefined;
       this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+
+      // 注入历史对话上下文
+      if (this.historyMessages.length > 0) {
+        for (const m of this.historyMessages) {
+          this.messages.push(m);
+        }
+        this.historyMessages = [];
+      }
     }
 
     this.lastUserMessage = userMessage;
@@ -648,10 +675,12 @@ export class AgentLoop {
           success = true;
           step.status = 'completed';
           const runResult = iterResult.value as { summary: string; output: string };
+          completedStepSummaries.push({ title: step.description, summary: runResult.summary });
           yield {
             type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
             status: 'completed',
-            detail: attempt > 0 ? `第 ${attempt + 1} 次重试: ${lastError}` : runResult.summary,
+            detail: attempt > 0 ? `第 ${attempt + 1} 次重试后成功` : undefined,
+            result: runResult.summary,
           };
         } catch (err) {
           this.messages = this.messages.slice(0, msgCountBefore);
@@ -680,10 +709,12 @@ export class AgentLoop {
             success = true;
             step.status = 'completed';
             const runResult = iterResult.value as { summary: string; output: string };
+            completedStepSummaries.push({ title: step.description, summary: runResult.summary });
             yield {
               type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
               status: 'completed',
-              detail: `(换方式后成功) ${runResult.summary}`,
+              detail: '(换方式后成功)',
+              result: runResult.summary,
             };
             break;
           } catch (err) {
@@ -721,8 +752,34 @@ export class AgentLoop {
     }
 
     // 3. 全部完成
-    yield { type: 'task_done', planId: plan.id };
+    yield {
+      type: 'task_done',
+      planId: plan.id,
+      status: 'completed',
+      summary: this.buildTaskCompletionSummary(userMessage, completedStepSummaries),
+    };
     this.state = { ...this.state, status: 'done' };
+  }
+
+  private buildTaskCompletionSummary(
+    userMessage: string,
+    completedStepSummaries: Array<{ title: string; summary: string }>,
+  ): string {
+    const trimmedUserMessage = userMessage.trim().replace(/\s+/g, ' ');
+    const goalLine = trimmedUserMessage ? `目标: ${trimmedUserMessage.slice(0, 80)}` : '目标: 已按计划完成本次任务';
+    const keyResults = completedStepSummaries
+      .map((step, index) => `- 结果 ${index + 1}: ${step.summary.trim() || step.title}`)
+      .slice(0, 3)
+      .join('\n');
+    const extraCount = Math.max(completedStepSummaries.length - 3, 0);
+    const extraLine = extraCount > 0 ? `\n- 其余 ${extraCount} 个步骤已完成并记录在步骤面板中` : '';
+
+    return [
+      '任务已按拆分计划执行完成。',
+      goalLine,
+      completedStepSummaries.length > 0 ? `\n关键结果:\n${keyResults}${extraLine}` : '',
+      '\n你可以直接验证当前结果，若需要我可以继续处理后续调整。',
+    ].filter(Boolean).join('\n');
   }
 
   /**
@@ -747,6 +804,11 @@ export class AgentLoop {
         `你正在执行任务步骤 ${stepIndex + 1}/${totalSteps}: "${step.description}"`,
         `预期成果: ${step.expectedOutcome || '完成此步骤'}`,
         `请专注完成此步骤，不要做与该步骤无关的操作。`,
+        ``,
+        `执行规范:`,
+        `- 如果该步骤需要拆分为多个子任务，请使用 **步骤: 子任务描述** 格式标注每个子任务的开始（例如："**步骤: 查看项目结构**"）`,
+        `- 每个子任务完成后，输出该子任务的简要结果`,
+        `- 该步骤全部完成后，输出步骤完成摘要，格式为: "步骤 ${stepIndex + 1} 完成。摘要: ..."`,
         altHint,
       ].filter(Boolean).join('\n'),
     };
@@ -783,6 +845,17 @@ export class AgentLoop {
           this.messages.push({ role: 'assistant', content: '无法继续，请检查步骤描述。' });
           continue;
         }
+
+        const shouldRetryWithTools = detectManualInstruction(fullContent, this.lastUserMessage);
+        if (shouldRetryWithTools) {
+          this.messages.push({ role: 'assistant', content: fullContent });
+          this.messages.push({
+            role: 'user',
+            content: '请直接使用 write_file/edit_file 工具完成当前步骤，不要停留在口头说明。请立即执行工具调用并产出结果。',
+          });
+          continue;
+        }
+
         this.messages.push({ role: 'assistant', content: fullContent });
         finalOutput = fullContent;
         return {
@@ -884,6 +957,8 @@ function detectManualInstruction(content: string, userMessage: string | null): b
     /请\s*(你|您)?\s*(创建|编写|添加|修改|新建|删除|写入)\s*(一个|这个)?\s*文件/,
     /可以\s*(创建|编写|添加)\s*(一个|这个)?\s*文件/,
     /需要\s*(创建|编写|添加)\s*(一个|这个)?\s*文件/,
+    /让\s*我\s*(创建|编写|添加|修改|新建|删除|写入)\s*.*文件/,
+    /我来\s*(创建|编写|添加|修改|新建|删除|写入)\s*.*文件/,
     /下面是\s*(代码|文件)\s*[，,]\s*(请\s*)?(你|您)?/,
     /如下\s*(代码|文件|内容)[：:]/,
     /copy\s+(and\s+)?paste\s+the\s+(following|code|content)/i,

@@ -111,6 +111,9 @@ export class SessionManager {
       CREATE TABLE IF NOT EXISTS task_steps (
         id TEXT PRIMARY KEY,
         plan_id TEXT NOT NULL REFERENCES task_plans(id) ON DELETE CASCADE,
+        parent_step_id TEXT,
+        depth INTEGER NOT NULL DEFAULT 0,
+        path TEXT NOT NULL DEFAULT '',
         step_index INTEGER NOT NULL,
         title TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
@@ -154,6 +157,11 @@ export class SessionManager {
       CREATE INDEX IF NOT EXISTS idx_task_tool_calls_name
         ON task_tool_calls(tool_name, created_at);
     `);
+
+    // 迁移: 为已有表添加嵌套步骤字段（如果不存在）
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`); } catch {}
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`); } catch {}
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN path TEXT NOT NULL DEFAULT ''`); } catch {}
   }
 
   /**
@@ -433,7 +441,7 @@ export class SessionManager {
     totalComplexity?: number; estimatedDuration?: string;
   }): void {
     this.db.prepare(`
-      INSERT INTO task_plans (id, session_id, user_message, goal, scope, constraints_json,
+      INSERT OR REPLACE INTO task_plans (id, session_id, user_message, goal, scope, constraints_json,
         steps_count, status, total_complexity, estimated_duration, started_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
@@ -450,15 +458,20 @@ export class SessionManager {
     safety: string; complexity: string; dependencies: string[];
   }>): void {
     const stmt = this.db.prepare(`
-      INSERT INTO task_steps (id, plan_id, step_index, title, description,
+      INSERT OR REPLACE INTO task_steps (id, plan_id, parent_step_id, depth, path,
+        step_index, title, description,
         safety, complexity, dependencies_json, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
     `);
     const now = new Date().toISOString();
     const insertAll = this.db.transaction(() => {
       for (const step of steps) {
         stmt.run(
-          step.id, planId, step.index, step.title, step.description,
+          step.id, planId,
+          (step as any).parentStepId || null,
+          (step as any).depth || 0,
+          (step as any).path || '',
+          step.index, step.title, step.description,
           step.safety, step.complexity, JSON.stringify(step.dependencies), now,
         );
       }
@@ -566,6 +579,27 @@ export class SessionManager {
       startedAt: row.started_at as string | undefined,
       completedAt: row.completed_at as string | undefined,
     };
+  }
+
+  getTaskToolCalls(planId: string): unknown[] {
+    return this.db.prepare(
+      `SELECT * FROM task_tool_calls WHERE plan_id = ? ORDER BY created_at ASC`
+    ).all(planId) as unknown[];
+  }
+
+  getLatestTaskSnapshot(sessionId: string): {
+    plan: {
+      id: string; sessionId: string; status: string; currentStepIndex: number;
+      stepsCount: number; startedAt?: string; completedAt?: string;
+    } | null;
+    steps: unknown[];
+    toolCalls: unknown[];
+  } {
+    const plan = this.getLatestTaskPlan(sessionId);
+    if (!plan) return { plan: null, steps: [], toolCalls: [] };
+    const steps = this.getTaskSteps(plan.id);
+    const toolCalls = this.getTaskToolCalls(plan.id);
+    return { plan, steps, toolCalls };
   }
 
   /**

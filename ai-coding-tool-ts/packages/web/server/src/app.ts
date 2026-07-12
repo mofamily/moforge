@@ -31,7 +31,7 @@ export function createApp() {
   app.use(express.static(distPath));
 
   app.get("*", (_req, res) => {
-    res.sendFile(join(distPath, "index-v2.html"));
+    res.sendFile(join(distPath, "index.html"));
   });
 
   setupWebSocket(httpServer);

@@ -12,11 +12,20 @@ export interface TaskStepItem {
   detail?: string;
   result?: string;
   retryCount?: number;
+  parentStepId?: string;
+  depth?: number;
+  path?: string;
 }
 
 export interface TaskPlanItem {
   planId: string;
   status: string;
+}
+
+export interface PlanConfirmData {
+  stepsCount: number;
+  pendingCount: number;
+  pendingSteps: Array<{ index: number; title: string; reason: string }>;
 }
 
 export const useTaskStore = defineStore("task", () => {
@@ -26,6 +35,9 @@ export const useTaskStore = defineStore("task", () => {
   const pauseReason = ref("");
   const pauseMessage = ref("");
   const planConfirming = ref(false);
+  const planConfirmStepsCount = ref(0);
+  const planConfirmPendingCount = ref(0);
+  const planConfirmPendingSteps = ref<Array<{ index: number; title: string; reason: string }>>([]);
 
   const pendingSteps = computed(() => steps.value.filter((s) => s.status === "pending" || s.status === "running"));
   const completedSteps = computed(() => steps.value.filter((s) => s.status === "completed" || s.status === "failed"));
@@ -38,6 +50,15 @@ export const useTaskStore = defineStore("task", () => {
 
   function setPlan(planId: string, stepsList: TaskStepItem[]) {
     plan.value = { planId, status: "running" };
+    steps.value = stepsList;
+    paused.value = false;
+    pauseReason.value = "";
+    pauseMessage.value = "";
+    planConfirming.value = false;
+  }
+
+  function hydratePlan(planInfo: { planId: string; status: string } | null, stepsList: TaskStepItem[] = []) {
+    plan.value = planInfo ? { planId: planInfo.planId, status: planInfo.status } : null;
     steps.value = stepsList;
     paused.value = false;
     pauseReason.value = "";
@@ -67,8 +88,13 @@ export const useTaskStore = defineStore("task", () => {
     planConfirming.value = false;
   }
 
-  function setPlanConfirming(confirming = true) {
+  function setPlanConfirming(confirming = true, confirmData?: PlanConfirmData) {
     planConfirming.value = confirming;
+    if (confirmData) {
+      planConfirmStepsCount.value = confirmData.stepsCount;
+      planConfirmPendingCount.value = confirmData.pendingCount;
+      planConfirmPendingSteps.value = confirmData.pendingSteps;
+    }
   }
 
   function resetRunning() {
@@ -88,7 +114,8 @@ export const useTaskStore = defineStore("task", () => {
 
   return {
     plan, steps, paused, pauseReason, pauseMessage, planConfirming,
+    planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
     pendingSteps, completedSteps, progress, runningStep,
-    setPlan, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear,
+    setPlan, hydratePlan, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear,
   };
 });

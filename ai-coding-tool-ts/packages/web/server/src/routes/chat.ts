@@ -1,13 +1,22 @@
 import { Router } from "express";
 import { agentService } from "../services/agent-service.js";
+import { getSessionManager } from "@ai-tool/core";
 
 export const chatRouter = Router();
+const sessionManager = getSessionManager();
 
 chatRouter.get("/messages", async (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
   const messages = await agentService.getMessages(sessionId);
   res.json(messages);
+});
+
+chatRouter.get("/task-state", (req, res) => {
+  const sessionId = req.query.sessionId as string;
+  if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
+  const snapshot = sessionManager.getLatestTaskSnapshot(sessionId);
+  res.json(snapshot);
 });
 
 chatRouter.post("/send", async (req, res) => {
