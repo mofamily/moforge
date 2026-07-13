@@ -22,15 +22,27 @@
 <script setup lang="ts">
 import { useProjectStore } from "../stores/project";
 import FileTreeNode from "./FileTreeNode.vue";
+import { open } from "@tauri-apps/plugin-dialog";
 
 const projectStore = useProjectStore();
 
-function refreshFiles() {
-  // TODO: trigger file re-scan via Agent Core
+// 触发后端重新扫描项目文件（Agent Core 侧的文件树刷新）
+async function refreshFiles() {
+  await projectStore.loadFileTree();
 }
 
-function openProject() {
-  // TODO: use Tauri dialog to select project folder
+// 用 Tauri 原生对话框选择项目目录
+async function openProject() {
+  try {
+    const selected = await open({ directory: true, multiple: false });
+    if (selected && typeof selected === "string") {
+      const name = selected.split(/[\\/]/).filter(Boolean).pop() || selected;
+      projectStore.setProject(selected, name, "unknown");
+      await projectStore.loadFileTree();
+    }
+  } catch (e) {
+    console.error("打开项目失败:", e);
+  }
 }
 </script>
 
