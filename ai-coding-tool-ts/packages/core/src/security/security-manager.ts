@@ -469,6 +469,7 @@ export function validatePath(
       ".env.local",
       ".env.production",
       ".git-credentials",
+      ".secret",
       "credentials.json",
       "service-account.json",
     ];

@@ -67,6 +67,8 @@ const PROTECTED_PATTERNS = [
   /\/\.docker\/config\.json$/,
   /\/credentials\.json$/,
   /\/secrets\//,
+  /\/\.secret$/,
+  /\/service-account\.json$/,
 ];
 
 function checkProtectedPath(absolutePath: string): void {

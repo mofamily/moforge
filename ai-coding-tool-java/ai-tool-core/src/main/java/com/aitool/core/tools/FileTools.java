@@ -298,7 +298,9 @@ public class FileTools {
         java.util.regex.Pattern.compile("/\\.kube/config$"),
         java.util.regex.Pattern.compile("/\\.docker/config\\.json$"),
         java.util.regex.Pattern.compile("/credentials\\.json$"),
-        java.util.regex.Pattern.compile("/secrets/")
+        java.util.regex.Pattern.compile("/secrets/"),
+        java.util.regex.Pattern.compile("/\\.secret$"),
+        java.util.regex.Pattern.compile("/service-account\\.json$")
     );
 
     static Path resolveSafePath(String filePath, String workspacePath) {
