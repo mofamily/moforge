@@ -9,6 +9,7 @@ import com.aitool.core.context.ContextComposer;
 import com.aitool.core.mcp.McpManager;
 import com.aitool.core.security.SecurityManager;
 import com.aitool.core.rag.RagService;
+import com.aitool.core.memory.MemoryRetriever;
 import com.aitool.core.planning.ExecutionPlan;
 import com.aitool.core.planning.PlanStep;
 
@@ -55,6 +56,7 @@ public class AgentLoopImpl {
     private final ProjectContextManager projectContext;
     private McpManager mcpManager = null;
     private RagService ragService = null;
+    private MemoryRetriever memoryRetriever = null;
     private final ContextComposer contextComposer = new ContextComposer();
     private PlanRecorder planRecorder = null;
     private String sessionId = null;
@@ -107,6 +109,7 @@ public class AgentLoopImpl {
      */
     public void setRagService(RagService ragService) {
         this.ragService = ragService;
+        this.memoryRetriever = ragService != null ? new MemoryRetriever(ragService) : null;
     }
 
     /** 设置计划记录器（可选，用于任务持久化） */
@@ -213,7 +216,22 @@ public class AgentLoopImpl {
             messages.add(new Message("system", buildSystemPrompt(projectRules), null, null));
         }
 
+        // 主题相关记忆（先检索历史，再记录当前消息，避免把当前消息也算进记忆）
+        String topicMemory = "";
+        if (memoryRetriever != null) {
+            List<String> topicMem = memoryRetriever.retrieveByTopic(userMessage, 3);
+            if (!topicMem.isEmpty()) {
+                StringBuilder memSb = new StringBuilder();
+                memSb.append("【相关主题记忆】\n");
+                for (String m : topicMem) memSb.append("- ").append(m).append("\n");
+                topicMemory = memSb.toString();
+            }
+            memoryRetriever.remember(UUID.randomUUID().toString(), userMessage);
+        }
         String augmentedMessage = augmentWithRag(userMessage);
+        if (!topicMemory.isEmpty()) {
+            augmentedMessage = topicMemory + "\n" + augmentedMessage;
+        }
         messages.add(new Message("user", augmentedMessage, null, null));
 
         // 准备工具列表
