@@ -15,14 +15,30 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 
+/**
+ * Agent WebSocket 处理器：作为前端与后端 Agent 之间的实时事件桥。
+ *
+ * <p>接收客户端的连接与取消指令；将 {@link AgentWebService} 产生的
+ * 文本/工具/任务计划等事件推送到对应 sessionId 下的所有客户端连接。</p>
+ */
 @Component
 public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(AgentWebSocketHandler.class);
     private static final ObjectMapper mapper = new ObjectMapper();
 
+    /** sessionId → 该会话下所有 WebSocket 客户端连接（写时复制集合，支持并发遍历）。 */
     private final Map<String, Set<WebSocketSession>> sessionClients = new ConcurrentHashMap<>();
 
+    /**
+     * 连接建立回调：解析会话 ID、登记客户端并回送 connected 事件。
+     *
+     * <p>从连接 URL 的 query 参数中提取 {@code sessionId}（缺省为 {@code default}），
+     * 将当前连接加入对应会话的客户端集合，随后向前端确认连接成功。</p>
+     *
+     * @param session 新建立的 WebSocket 会话
+     * @throws Exception 发送确认消息失败时抛出
+     */
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         URI uri = session.getUri();
@@ -48,6 +64,16 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         log.info("[WS] Client connected: sessionId={}, clientId={}", sessionId, session.getId());
     }
 
+    /**
+     * 收到客户端文本消息：目前仅识别 {@code cancel} 类型并记录日志。
+     *
+     * <p>真正的取消动作由前端另走 REST 接口 {@code /api/chat/cancel} 触发，
+     * 此处只做日志追踪，便于排查客户端主动中断。</p>
+     *
+     * @param session 发送方会话
+     * @param message 文本消息负载
+     * @throws Exception 解析消息失败时抛出
+     */
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
         String payload = message.getPayload();
@@ -58,6 +84,12 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * 连接关闭回调：从所有会话的客户端集合中移除该连接并清理空会话。
+     *
+     * @param session 已关闭的会话
+     * @param status  关闭状态
+     */
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         sessionClients.forEach((sid, clients) -> {
@@ -69,15 +101,38 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         log.info("[WS] Client disconnected: {}, status={}", session.getId(), status);
     }
 
+    /**
+     * 传输异常回调：记录 WS 链路错误日志。
+     *
+     * @param session    出错的会话
+     * @param exception  异常原因
+     */
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
         log.error("[WS] Transport error: {}", session.getId(), exception);
     }
 
+    /**
+     * 向指定会话推送一条事件（不带工具名）。
+     *
+     * @param sessionId 目标会话 ID
+     * @param type      事件类型，如 text / done / error
+     * @param content   事件内容（可为 null）
+     */
     public void sendEvent(String sessionId, String type, String content) {
         sendEvent(sessionId, type, content, null);
     }
 
+    /**
+     * 向指定会话推送一条事件，可携带工具名。
+     *
+     * <p>会话无客户端时直接返回；逐客户端发送并对离线/异常连接仅告警、不中断。</p>
+     *
+     * @param sessionId 目标会话 ID
+     * @param type      事件类型
+     * @param content   事件内容（可为 null）
+     * @param toolName  关联工具名（可为 null）
+     */
     public void sendEvent(String sessionId, String type, String content, String toolName) {
         Set<WebSocketSession> clients = sessionClients.get(sessionId);
         if (clients == null) return;
@@ -104,6 +159,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * 推送任务计划事件（task_plan），含步骤列表。
+     *
+     * @param sessionId 目标会话 ID
+     * @param planId    计划 ID
+     * @param steps     计划步骤列表
+     */
     public void sendTaskPlanEvent(String sessionId, String planId, List<?> steps) {
         sendJsonEvent(sessionId, Map.of(
             "type", "task_plan",
@@ -112,6 +174,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         ));
     }
 
+    /**
+     * 推送任务计划确认事件（task_plan_confirm），等待前端确认。
+     *
+     * @param sessionId  目标会话 ID
+     * @param planId     计划 ID
+     * @param stepsCount 计划步骤数
+     */
     public void sendTaskPlanConfirmEvent(String sessionId, String planId, int stepsCount) {
         sendJsonEvent(sessionId, Map.of(
             "type", "task_plan_confirm",
@@ -120,6 +189,17 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         ));
     }
 
+    /**
+     * 推送单步执行事件（task_step），反映计划某步骤的状态变化。
+     *
+     * @param sessionId  目标会话 ID
+     * @param planId     计划 ID
+     * @param stepId     步骤 ID
+     * @param stepIndex  步骤序号（从 0 起）
+     * @param status     步骤状态，如 running / done / failed
+     * @param detail     步骤详情（可为 null）
+     * @param result     步骤结果（可为 null）
+     */
     public void sendTaskStepEvent(String sessionId, String planId, String stepId,
                                    int stepIndex, String status, String detail, String result) {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
@@ -133,6 +213,15 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         sendJsonEvent(sessionId, data);
     }
 
+    /**
+     * 推送任务暂停事件（task_pause），说明暂停原因。
+     *
+     * @param sessionId 目标会话 ID
+     * @param planId    计划 ID
+     * @param stepId    暂停所在步骤 ID
+     * @param reason    暂停原因
+     * @param message   给前端的提示信息
+     */
     public void sendTaskPauseEvent(String sessionId, String planId, String stepId,
                                     String reason, String message) {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
@@ -144,6 +233,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         sendJsonEvent(sessionId, data);
     }
 
+    /**
+     * 推送任务完成事件（task_done）。
+     *
+     * @param sessionId 目标会话 ID
+     * @param planId    计划 ID
+     * @param status    完成状态（可为 null）
+     */
     public void sendTaskDoneEvent(String sessionId, String planId, String status) {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("type", "task_done");
@@ -152,6 +248,12 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         sendJsonEvent(sessionId, data);
     }
 
+    /**
+     * 内部工具：将任意事件 Map 序列化并广播给该会话的在线客户端。
+     *
+     * @param sessionId 目标会话 ID
+     * @param data      事件数据（已含 type 字段）
+     */
     private void sendJsonEvent(String sessionId, Map<String, Object> data) {
         Set<WebSocketSession> clients = sessionClients.get(sessionId);
         if (clients == null) return;

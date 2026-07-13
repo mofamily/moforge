@@ -5,10 +5,17 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
+/**
+ * 配置接口：提供前端可用的模型供应商与运行参数。
+ *
+ * <p>当前以内存 {@link Map} 保存配置（{@code LinkedHashMap} 保证展示顺序），
+ * 未做持久化；{@code deepseek}/{@code qwen} 为内置可选供应商，apiKey 为空时由前端填写。</p>
+ */
 @RestController
 @RequestMapping("/api/config")
 public class ConfigController {
 
+    /** 内存配置表（有序 Map 保证前端展示顺序），包含供应商列表与运行参数。 */
     private final Map<String, Object> config = new LinkedHashMap<>();
 
     public ConfigController() {
@@ -25,11 +32,22 @@ public class ConfigController {
         config.put("theme", "dark");
     }
 
+    /**
+     * GET /api/config — 返回当前所有配置（供应商列表与运行参数）。
+     *
+     * @return 配置键值对
+     */
     @GetMapping
     public Map<String, Object> getConfig() {
         return config;
     }
 
+    /**
+     * PUT /api/config — 合并更新配置项并返回最新配置。
+     *
+     * @param updates 需要覆盖的配置键值对
+     * @return 更新后的完整配置
+     */
     @PutMapping
     public Map<String, Object> updateConfig(@RequestBody Map<String, Object> updates) {
         config.putAll(updates);

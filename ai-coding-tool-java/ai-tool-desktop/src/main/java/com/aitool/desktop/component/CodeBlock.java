@@ -18,10 +18,19 @@ import javafx.scene.web.WebView;
 
 public class CodeBlock {
 
+    /** 代码块根容器（头部 + WebView） */
     private final VBox root;
+    /** 代码语言标识（为空时回退显示为 "code"） */
     private final String language;
+    /** 原始代码内容（未转义） */
     private final String code;
 
+    /**
+     * 构建代码块：顶部显示语言标签与复制按钮，主体用 WebView 渲染高亮代码。
+     *
+     * @param language 代码语言（可为空）
+     * @param code 原始代码文本
+     */
     public CodeBlock(String language, String code) {
         this.language = language;
         this.code = code;
@@ -46,13 +55,22 @@ public class CodeBlock {
         header.getChildren().addAll(langLabel, spacer, copyBtn);
 
         WebView webView = new WebView();
+        // 按代码行数估算高度（封顶 400），避免超长代码撑爆布局
         webView.setPrefHeight(Math.min(code.lines().count() * 20 + 24, 400));
         webView.getEngine().loadContent(buildHtml(code, language));
 
         root.getChildren().addAll(header, webView);
     }
 
+    /**
+     * 将代码转义为安全 HTML 并套入含基础高亮样式的模板，供 WebView 渲染。
+     *
+     * @param code 原始代码
+     * @param lang 语言标识（当前模板内联样式，未做语法级着色）
+     * @return 完整 HTML 字符串
+     */
     private String buildHtml(String code, String lang) {
+        // 先转义特殊字符，防止代码中的 HTML 标签被浏览器误解析
         String escaped = code
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -86,12 +104,14 @@ public class CodeBlock {
             """.formatted(escaped);
     }
 
+    /** 将当前代码复制到系统剪贴板 */
     private void copyToClipboard() {
         ClipboardContent content = new ClipboardContent();
         content.putString(code);
         Clipboard.getSystemClipboard().setContent(content);
     }
 
+    /** @return 代码块根容器，供消息气泡嵌入 */
     public VBox getRoot() {
         return root;
     }

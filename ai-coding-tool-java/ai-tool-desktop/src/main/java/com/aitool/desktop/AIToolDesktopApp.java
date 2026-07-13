@@ -15,6 +15,11 @@ public class AIToolDesktopApp extends Application {
 
     private static final Logger log = LoggerFactory.getLogger(AIToolDesktopApp.class);
 
+    /**
+     * JavaFX 应用入口：创建主窗口并展示。
+     *
+     * @param primaryStage JavaFX 启动器传入的主舞台
+     */
     @Override
     public void start(Stage primaryStage) {
         log.info("AI 编程助手桌面应用启动中...");
@@ -25,6 +30,11 @@ public class AIToolDesktopApp extends Application {
         log.info("桌面应用启动完成");
     }
 
+    /**
+     * 程序主入口：委托给 JavaFX 的 {@code launch} 启动应用。
+     *
+     * @param args 命令行参数（透传给 JavaFX）
+     */
     public static void main(String[] args) {
         launch(args);
     }

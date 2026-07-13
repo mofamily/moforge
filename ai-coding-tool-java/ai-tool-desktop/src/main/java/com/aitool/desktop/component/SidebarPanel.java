@@ -14,8 +14,13 @@ import javafx.scene.layout.VBox;
 
 public class SidebarPanel {
 
+    /** 侧边栏根容器（顶部标题 + 中部文件树/会话列表分栏） */
     private final BorderPane root;
 
+    /**
+     * 构建侧边栏：顶部应用标题/版本，中部用纵向 SplitPane 分隔文件树与会话列表。
+     * 文件树与会话列表当前为占位展示，刷新/新建按钮事件尚未接线。
+     */
     public SidebarPanel() {
         root = new BorderPane();
         root.getStyleClass().add("sidebar");
@@ -51,6 +56,7 @@ public class SidebarPanel {
         root.setCenter(contentBox);
     }
 
+    /** 构建文件树分区：标题 + 刷新按钮（占位）+ 可展开的 TreeView */
     private VBox buildFileTreeSection() {
         VBox section = new VBox(4);
         section.getStyleClass().add("sidebar-section");
@@ -80,6 +86,7 @@ public class SidebarPanel {
         return section;
     }
 
+    /** 构建会话列表分区：标题 + 新建按钮（占位）+ 会话 ListView */
     private VBox buildSessionSection() {
         VBox section = new VBox(4);
         section.getStyleClass().add("sidebar-section");
@@ -105,6 +112,7 @@ public class SidebarPanel {
         return section;
     }
 
+    /** @return 侧边栏根容器，供 MainWindow 加入分栏 */
     public BorderPane getRoot() {
         return root;
     }

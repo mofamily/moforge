@@ -17,11 +17,21 @@ import javafx.scene.layout.HBox;
 
 public class StatusBar {
 
+    /** 状态栏根容器（左状态 / 右操作） */
     private final BorderPane root;
+    /** 左侧状态文本（Agent 就绪 / 运行中 等） */
     private final Label statusLabel;
+    /** 右侧「设置」按钮 */
     private final Button settingsBtn;
+    /** 设置按钮点击回调（由 MainWindow 注入） */
     private Runnable onSettingsClick;
 
+    /**
+     * 构建状态栏：左侧状态文本，右侧「设置」按钮与版本号，
+     * 并绑定设置按钮的点击事件回调。
+     *
+     * @param agentService 共享的 Agent 服务（预留参数，当前未直接用于状态栏渲染）
+     */
     public StatusBar(AgentService agentService) {
         root = new BorderPane();
         root.setPadding(new Insets(4, 12, 4, 12));
@@ -56,14 +66,17 @@ public class StatusBar {
         root.setRight(rightBox);
     }
 
+    /** 设置「设置」按钮的点击回调 */
     public void setOnSettingsClick(Runnable callback) {
         this.onSettingsClick = callback;
     }
 
+    /** 更新左侧状态文本（如 Agent 就绪 / 运行中） */
     public void setStatus(String text) {
         statusLabel.setText(text);
     }
 
+    /** @return 状态栏根容器，供 MainWindow 置于底部 */
     public BorderPane getRoot() {
         return root;
     }

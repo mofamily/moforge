@@ -33,21 +33,36 @@ import java.util.concurrent.Callable;
 )
 public class AIToolCLI implements Callable<Integer> {
 
+    /** 服务商名称（命令行选项，覆盖配置文件） */
     @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama, anthropic")
     private String providerName;
 
+    /** 模型名称（不传则使用服务商默认值） */
     @Option(names = {"-m", "--model"}, description = "模型名称（不传则使用服务商默认模型）")
     private String model;
 
+    /** API Key（命令行传入优先级最高） */
     @Option(names = {"-k", "--key"}, description = "API Key（也可通过环境变量设置）")
     private String apiKey;
 
+    /** 项目根路径（默认当前目录） */
     @Option(names = {"--project"}, description = "项目路径（Phase 2 使用）", defaultValue = ".")
     private String projectPath;
 
+    /** 自定义 API 端点（覆盖服务商预设 baseURL） */
     @Option(names = {"-b", "--base-url"}, description = "自定义 API 端点（覆盖预设 baseURL）")
     private String baseURL;
 
+    /**
+     * picocli 入口：解析配置与命令行参数，构造 LLM 服务商并启动交互式对话循环。
+     *
+     * <p>按优先级合并 API Key 与模型：命令行参数 > 环境变量/配置文件；Ollama 模式下
+     * 无需真实 Key。服务商无法识别时打印提示并返回退出码 1。解析完成后创建
+     * {@link ChatLoop} 并进入主循环。</p>
+     *
+     * @return 退出码：0 成功启动并完成对话，1 服务商解析失败
+     * @throws IOException 读取配置文件或启动终端失败时抛出
+     */
     @Override
     public Integer call() throws IOException {
         ConfigPersistence configPersistence = new ConfigPersistence();
@@ -156,6 +171,12 @@ public class AIToolCLI implements Callable<Integer> {
         };
     }
 
+    /**
+     * 返回指定服务商的默认模型名称（当命令行与配置文件均未显式指定模型时使用）。
+     *
+     * @param provider 服务商标识（不区分大小写）
+     * @return 该服务商对应的默认模型字符串
+     */
     private String getDefaultModel(String provider) {
         return switch (provider.toLowerCase()) {
             case "qwen" -> "qwen-plus";
@@ -169,6 +190,11 @@ public class AIToolCLI implements Callable<Integer> {
         };
     }
 
+    /**
+     * 程序主入口：交由 picocli 解析参数并执行 {@link #call()}，再以返回的退出码结束 JVM。
+     *
+     * @param args 命令行参数
+     */
     public static void main(String[] args) {
         int exitCode = new CommandLine(new AIToolCLI()).execute(args);
         System.exit(exitCode);

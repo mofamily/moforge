@@ -34,17 +34,34 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * Agent 业务服务：Web 层与 core 智能体核心之间的桥接。
+ *
+ * <p>职责：构造 LLM 供应商与工具集、按需接入 RAG 记忆与任务持久化、
+ * 在独立线程池中异步运行 {@code AgentLoop}，并把核心产生的事件经
+ * {@link AgentWebSocketHandler} 转发给前端。维护各会话的“是否在运行”标志以做并发互斥。</p>
+ */
 @Service
 public class AgentWebService {
 
     private static final Logger log = LoggerFactory.getLogger(AgentWebService.class);
 
+    /** WebSocket 事件桥，用于把 Agent 事件推送到前端。 */
     private final AgentWebSocketHandler wsHandler;
+    /** 异步线程池：每个 Agent 运行在独立任务中，避免阻塞 Web 请求线程。 */
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    /** 会话运行标志表：sessionId → 是否正在运行，用于防止同一会话并发执行。 */
     private final Map<String, AtomicBoolean> activeAgents = new ConcurrentHashMap<>();
+    /** 配置持久化组件（当前构造时新建实例）。 */
     private final ConfigPersistence config;
+    /** 全局工具注册表，注册了文件/命令/搜索/Git/Web/任务等全部可用工具。 */
     private final ToolRegistry toolRegistry;
 
+    /**
+     * 构造器注入 WS 处理器，并初始化配置、工具注册表。
+     *
+     * @param wsHandler WebSocket 事件桥
+     */
     public AgentWebService(AgentWebSocketHandler wsHandler) {
         this.wsHandler = wsHandler;
         this.config = new ConfigPersistence();
@@ -61,6 +78,14 @@ public class AgentWebService {
         this.toolRegistry.registerAll(UtilityTools.createAll());
     }
 
+    /**
+     * 依据前端配置构造 OpenAI 兼容的 LLM 供应商，缺失字段回退默认值。
+     *
+     * <p>任何构造异常均降级为使用内置 deepseek 默认配置，保证流程不中断。</p>
+     *
+     * @param agentConfig 前端传入的模型配置（可为 null）
+     * @return LLM 供应商实例
+     */
     @SuppressWarnings("unchecked")
     private LLMProvider createProvider(ChatRequest.AgentConfig agentConfig) {
         try {
@@ -80,10 +105,21 @@ public class AgentWebService {
         }
     }
 
+    /**
+     * 启动指定会话的 Agent：异步执行意图分析→任务规划→循环运行。
+     *
+     * <p>若该会话已有 Agent 在运行则发送 error 并直接返回（并发互斥）。
+     * 成功后：尝试意图分析与任务规划，有 plan 则按计划执行，否则走常规 AgentLoop。</p>
+     *
+     * @param sessionId   目标会话 ID
+     * @param message     用户消息
+     * @param agentConfig 模型运行配置（可为 null）
+     */
     public void runAgent(String sessionId, String message, ChatRequest.AgentConfig agentConfig) {
         AtomicBoolean running = activeAgents.computeIfAbsent(sessionId,
                 k -> new AtomicBoolean(false));
 
+        // 并发互斥：同一会话不允许同时运行多个 Agent
         if (running.get()) {
             wsHandler.sendEvent(sessionId, "error", "Agent is already running for this session");
             return;
@@ -152,6 +188,15 @@ public class AgentWebService {
         }, executor);
     }
 
+    /**
+     * 构造事件处理器：将 core 的 {@code AgentEvent} 映射为 WebSocket 事件类型并转发。
+     *
+     * <p>覆盖文本、工具起止、错误、完成以及任务计划/步骤/暂停/完成等事件，
+     * 另有确认请求与上下文信息事件的适配。</p>
+     *
+     * @param sessionId 目标会话 ID
+     * @return 事件回调
+     */
     private AgentEventHandler createEventHandler(String sessionId) {
         return event -> {
             if (event instanceof TextEvent) {
@@ -189,6 +234,11 @@ public class AgentWebService {
         };
     }
 
+    /**
+     * 取消指定会话的 Agent：移除运行标志并置为 false，推送 done 事件。
+     *
+     * @param sessionId 目标会话 ID
+     */
     public void cancelAgent(String sessionId) {
         AtomicBoolean running = activeAgents.remove(sessionId);
         if (running != null) {

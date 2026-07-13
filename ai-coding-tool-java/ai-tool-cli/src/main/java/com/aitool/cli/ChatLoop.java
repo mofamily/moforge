@@ -35,18 +35,29 @@ import java.util.*;
  */
 public class ChatLoop {
 
+    /** 当前 Agent 循环实例（切换模型 / 会话时会被重建） */
     private AgentLoopImpl agent;
+    /** Agent 操作的文件根目录（来自 --project，默认当前目录） */
     private final String workspacePath;
+    /** 配置持久化，用于 /model 切换后落盘 activeProvider */
     private final ConfigPersistence configPersistence;
+    /** 会话管理器，负责会话的保存、加载与列表 */
     private final SessionManager sessionManager;
+    /** JLine3 行读取器：提供命令历史、Tab 补全与终端控制 */
     private final LineReader reader;
 
+    /** 当前服务商名称（如 qwen / deepseek，用于重建 Agent 与列表高亮） */
     private String currentProviderName;
+    /** 当前模型名称 */
     private String currentModel;
+    /** 当前 API Key（Ollama 模式下为占位 "ollama"） */
     private String currentApiKey;
+    /** 自定义 API 端点（可为空，空则回退服务商预设 baseURL） */
     private String currentBaseURL;
 
+    /** 当前会话的唯一 ID（保存/切换会话时使用） */
     private String currentSessionId;
+    /** 当前会话的展示名（如 "Session <时间>"） */
     private String currentSessionName;
 
     /** SIGINT 中断标记 */
@@ -72,6 +83,19 @@ public class ChatLoop {
     private static final Path HISTORY_FILE = Path.of(
             System.getProperty("user.home"), ".ai-coding-tool", "history");
 
+    /**
+     * 构建对话循环：初始化会话状态、构建 Agent、配置 JLine3 终端与补全器，
+     * 注册 Ctrl+C 中断处理器并加载历史记录。
+     *
+     * @param provider 已解析的 LLM 服务商封装
+     * @param model 当前模型名称
+     * @param workspacePath 工作区根路径
+     * @param providerName 服务商标识（用于 embedding/RAG 与列表高亮）
+     * @param apiKey 当前 API Key
+     * @param baseURL 自定义端点（可为空）
+     * @param configPersistence 配置持久化实例
+     * @throws IOException 终端或历史文件初始化失败时抛出
+     */
     public ChatLoop(LLMProvider provider, String model, String workspacePath,
                     String providerName, String apiKey, String baseURL,
                     ConfigPersistence configPersistence) throws IOException {
@@ -148,6 +172,17 @@ public class ChatLoop {
         } catch (IOException ignored) { }
     }
 
+    /**
+     * 构建 AgentLoopImpl 并接线工具集、RAG（G5）与任务持久化（G7），
+     * 以及交互式确认回调。
+     *
+     * <p>确认回调会阻塞等待用户在终端输入 y/yes 以批准工具调用；Ollama 无 embedding
+     * 端点时 embedder 工厂返回 null，自动跳过 RAG。</p>
+     *
+     * @param provider LLM 服务商封装
+     * @param model 模型名称
+     * @return 配置完成的 AgentLoopImpl 实例
+     */
     private AgentLoopImpl buildAgent(LLMProvider provider, String model) {
         ToolRegistry toolRegistry = new ToolRegistry();
         toolRegistry.registerAll(FileTools.createAll());
@@ -183,6 +218,15 @@ public class ChatLoop {
         return a;
     }
 
+    /**
+     * 按服务商标识构造对应的 LLM 服务商封装（CLI 内部切换模型/会话时复用）。
+     *
+     * @param pn 服务商标识（不区分大小写）
+     * @param key API Key
+     * @param model 模型名称
+     * @param baseURL 自定义端点（非空时优先走 OpenAI 兼容自定义端点）
+     * @return 构造好的 LLMProvider；未知服务商回退到 qwen
+     */
     private LLMProvider createProvider(String pn, String key, String model, String baseURL) {
         if (baseURL != null && !baseURL.isEmpty()) {
             return OpenAICompatibleProvider.custom(key, baseURL, model);
@@ -199,6 +243,15 @@ public class ChatLoop {
         };
     }
 
+    /**
+     * 进入交互式对话主循环：打印欢迎信息后逐行读取用户输入。
+     *
+     * <p>每行输入先按斜杠命令（/exit、/help、/clear、/models、/model、/session、/rules）
+     * 分发；非命令则作为用户消息交给 Agent 运行，并实时把文本/工具/错误事件渲染到终端。
+     * 一轮结束后自动保存会话。Ctrl+D 退出循环，Ctrl+C 触发中断（见构造器注册的处理器）。</p>
+     *
+     * @throws IOException 终端读取失败时抛出
+     */
     public void start() throws IOException {
         var writer = reader.getTerminal().writer();
 
@@ -250,6 +303,7 @@ public class ChatLoop {
                 continue;
             }
 
+            // 一轮开始时清除中断标记，使本次 Agent 运行可被 Ctrl+C 打断
             agentAborted = false;
 
             writer.print(ANSI_BOLD + "\nAI  > " + ANSI_RESET);
@@ -257,6 +311,7 @@ public class ChatLoop {
 
             agent.run(input, event -> {
                 try {
+                    // 收到中断信号后直接丢弃后续事件，避免向已取消的轮次继续渲染
                     if (agentAborted) return;
 
                     if (event instanceof TextEvent te) {
@@ -294,7 +349,10 @@ public class ChatLoop {
         reader.getTerminal().close();
     }
 
-    // ---- 自动保存 ----
+    /**
+     * 自动保存：把当前 Agent 的消息列表写入会话存储（退出/切换前调用，避免丢失对话）。
+     * 读取或写入失败仅静默忽略。
+     */
     private void autoSave() {
         try {
             List<Message> messages = agent.getMessages();
@@ -305,7 +363,9 @@ public class ChatLoop {
         } catch (Exception ignored) { }
     }
 
-    // ---- 帮助 ----
+    /**
+     * 打印帮助信息：列出全部斜杠命令及 Ctrl+C / Tab / Ctrl+R 等终端快捷键。
+     */
     private void showHelp() {
         var writer = reader.getTerminal().writer();
         writer.println(ANSI_BOLD + "\n可用命令:" + ANSI_RESET);
@@ -331,7 +391,9 @@ public class ChatLoop {
         writer.flush();
     }
 
-    // ---- 模型列表 ----
+    /**
+     * 打印模型列表：枚举各 OpenAI 兼容服务商及 Anthropic，并高亮当前使用的服务商。
+     */
     private void showModels() {
         var writer = reader.getTerminal().writer();
         writer.println(ANSI_BOLD + "\n可用模型列表:" + ANSI_RESET);
@@ -352,7 +414,14 @@ public class ChatLoop {
         writer.flush();
     }
 
-    // ---- 模型切换 ----
+    /**
+     * 处理 {@code /model} 命令：解析服务商/模型/API Key，重建 Agent 并持久化配置。
+     *
+     * <p>参数中通过启发式（长度 > 50 或以 sk-/fp_/glm-/anthropic- 前缀）识别 API Key，
+     * 其余视为模型名；Ollama 模式以占位 "ollama" 作为 Key。切换前会先自动保存当前会话。</p>
+     *
+     * @param input 原始命令行（含 "/model" 前缀）
+     */
     @SuppressWarnings("unchecked")
     private void handleModelSwitch(String input) {
         var writer = reader.getTerminal().writer();
@@ -369,7 +438,7 @@ public class ChatLoop {
         try {
             autoSave();
             currentProviderName = parts[1];
-            // Determine which parts are model name and which is API key
+            // 通过启发式区分模型名与 API Key：长串或带 sk-/fp_/glm-/anthropic- 前缀视为 Key
             boolean hasApiKey = false;
             for (int i = 2; i < parts.length; i++) {
                 if (parts[i].length() > 50 || parts[i].startsWith("sk-") || parts[i].startsWith("fp_")
@@ -406,7 +475,13 @@ public class ChatLoop {
         writer.flush();
     }
 
-    // ---- 会话管理 ----
+    /**
+     * 处理 {@code /session} 命令：列出会话（list/无参）、新建会话（new）或切换到指定会话（id）。
+     *
+     * <p>切换前先自动保存当前会话，再重建 Agent 以挂接到目标会话的上下文。</p>
+     *
+     * @param input 原始命令行（含 "/session" 前缀）
+     */
     private void handleSessionCommand(String input) {
         var writer = reader.getTerminal().writer();
         String[] parts = input.split("\\s+");
@@ -465,7 +540,10 @@ public class ChatLoop {
         writer.flush();
     }
 
-    // ---- 规则显示 ----
+    /**
+     * 处理 {@code /rules} 命令：扫描并展示当前项目的 .aitoolrc 规则文件与行为配置
+     * （注入 System Prompt 的规则、额外允许的命令/路径、项目指定模型）。
+     */
     private void showRules() {
         var writer = reader.getTerminal().writer();
         try {
@@ -509,7 +587,10 @@ public class ChatLoop {
         writer.flush();
     }
 
-    // ---- JLine 命令补全器 ----
+    /**
+     * JLine3 命令补全器：根据当前已输入前缀，从 {@link #COMMANDS} 候选列表中匹配斜杠命令，
+     * 供 Tab 键触发补全。
+     */
     static class CommandsCompleter implements Completer {
         @Override
         public void complete(LineReader reader, ParsedLine line, List<Candidate> candidates) {
