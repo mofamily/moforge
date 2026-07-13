@@ -12,7 +12,7 @@
 - 安全是第一红线:SSH 隧道拦截 / rm -rf 防护 / 凭证读保护 / credentials 过滤 必须持续保持。
 
 ## 构建与运行(重要,2026-07-13 修正)
-- **TS 端 `ai-coding-tool-ts` 是 pnpm monorepo,必须用 pnpm,不是 npm**!目录有 `pnpm-lock.yaml` + `pnpm-workspace.yaml`,`workspace:*` 是 pnpm 原生协议。用 `npm install` 会报 `EUNSUPPORTEDPROTOCOL`,别修 package.json,改用 `pnpm install`。
+- **TS 端 `ai-coding-tool-ts` 是 pnpm monorepo,必须用 pnpm,不是 npm**!目录有 `pnpm-lock.yaml` + `pnpm-workspace.yaml`,`workspace:*` 是 pnpm 原生协议。用 `npm install` 会报 `EUNSUPPORTEDPROTOCOL`,别修 package.json,改用 `pnpm install`。**跨包依赖(`@ai-tool/core` 等)必须写 `workspace:*`**,绝不能写普通版本号(如 `0.1.0`)——否则 pnpm 会当外部包去 npm 源找导致 404;`packages/desktop`、`web/server`、`cli`、`server` 的 `@ai-tool/core` 曾误写 `0.1.0`,已全部改回 `workspace:*`(2026-07-13)。另外:淘宝 npm 源 `registry.npm.taobao.org` 已停用,建议改用 `registry.npmmirror.com`(`pnpm config set registry https://registry.npmmirror.com`)。
 - 本机已预装 pnpm 10.13.0(无需安装)。正确命令:`pnpm install` → `pnpm run dev:web`;前端 Vite 1421,后端 Express+WS 3001,浏览器开 1421。
 - 配置走 `~/.ai-coding-tool/config.json`(默认 activeProvider=deepseek,需填 apiKey;或用 ollama provider 走本地模型)。
 
