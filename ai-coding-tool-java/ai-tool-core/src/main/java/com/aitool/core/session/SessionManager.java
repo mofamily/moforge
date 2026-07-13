@@ -175,6 +175,15 @@ public class SessionManager {
                 CREATE INDEX IF NOT EXISTS idx_task_tool_calls_name
                 ON task_tool_calls(tool_name, created_at)
             """);
+
+            // 运行时配置表（G7）：存储 activeProvider / apiKey 等键值
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS config (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialize SQLite schema", e);
         }
@@ -300,6 +309,129 @@ public class SessionManager {
                 conn.setAutoCommit(true);
             }
         }
+    }
+
+    // ===================== 任务执行持久化（G7 补齐） =====================
+
+    /** 记录一个计划（状态置 running） */
+    public void saveTaskPlan(String planId, String sessionId, String userMessage,
+                             String goal, String scope, String constraintsJson, int stepsCount) {
+        String now = Instant.now().toString();
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 INSERT OR REPLACE INTO task_plans
+                 (id, session_id, user_message, goal, scope, constraints_json, steps_count, status, current_step_index, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, ?)
+             """)) {
+            ps.setString(1, planId);
+            ps.setString(2, sessionId != null ? sessionId : "");
+            ps.setString(3, userMessage);
+            ps.setString(4, goal != null ? goal : "");
+            ps.setString(5, scope != null ? scope : "");
+            ps.setString(6, constraintsJson != null ? constraintsJson : "[]");
+            ps.setInt(7, stepsCount);
+            ps.setString(8, now);
+            ps.executeUpdate();
+        } catch (SQLException ignored) { /* 持久化失败不影响主流程 */ }
+    }
+
+    /** 记录计划中的一个步骤 */
+    public void saveTaskStep(String stepId, String planId, int index, String title,
+                             String description, String safety, String complexity,
+                             String dependenciesJson) {
+        String now = Instant.now().toString();
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 INSERT OR REPLACE INTO task_steps
+                 (id, plan_id, step_index, title, description, status, safety, complexity, dependencies_json, created_at)
+                 VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+             """)) {
+            ps.setString(1, stepId);
+            ps.setString(2, planId);
+            ps.setInt(3, index);
+            ps.setString(4, title);
+            ps.setString(5, description != null ? description : "");
+            ps.setString(6, safety != null ? safety : "safe");
+            ps.setString(7, complexity != null ? complexity : "simple");
+            ps.setString(8, dependenciesJson != null ? dependenciesJson : "[]");
+            ps.setString(9, now);
+            ps.executeUpdate();
+        } catch (SQLException ignored) { }
+    }
+
+    /** 更新步骤状态与结果摘要 */
+    public void updateTaskStep(String stepId, String status, String resultSummary, String errorMessage) {
+        String now = Instant.now().toString();
+        try (Connection conn = getConnection()) {
+            String prev = null;
+            try (PreparedStatement q = conn.prepareStatement(
+                    "SELECT status FROM task_steps WHERE id = ?")) {
+                q.setString(1, stepId);
+                try (var rs = q.executeQuery()) { if (rs.next()) prev = rs.getString("status"); }
+            }
+            boolean finishing = "completed".equals(status) || "failed".equals(status);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE task_steps SET status = ?, result_summary = ?, error_message = ?, completed_at = ? WHERE id = ?")) {
+                ps.setString(1, status);
+                ps.setString(2, resultSummary != null ? resultSummary : "");
+                ps.setString(3, errorMessage != null ? errorMessage : null);
+                ps.setString(4, (finishing && !"completed".equals(prev)) ? now : null);
+                ps.setString(5, stepId);
+                ps.executeUpdate();
+            }
+        } catch (SQLException ignored) { }
+    }
+
+    /** 记录步骤内的一次工具调用 */
+    public void saveTaskToolCall(String callId, String stepId, String planId, String toolName,
+                                 String requestJson, String responseJson, String status, Long durationMs) {
+        String now = Instant.now().toString();
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 INSERT OR REPLACE INTO task_tool_calls
+                 (id, step_id, plan_id, tool_name, request_json, response_json, status, duration_ms, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             """)) {
+            ps.setString(1, callId);
+            ps.setString(2, stepId);
+            ps.setString(3, planId);
+            ps.setString(4, toolName);
+            ps.setString(5, requestJson != null ? requestJson : "{}");
+            ps.setString(6, responseJson != null ? responseJson : "{}");
+            ps.setString(7, status != null ? status : "success");
+            ps.setObject(8, durationMs);
+            ps.setString(9, now);
+            ps.executeUpdate();
+        } catch (SQLException ignored) { }
+    }
+
+    // ===================== 运行时配置（G7 补齐） =====================
+
+    /** 写入一项配置键值 */
+    public void saveConfigValue(String key, String value) {
+        String now = Instant.now().toString();
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 INSERT OR REPLACE INTO config (key, value, updated_at) VALUES (?, ?, ?)
+             """)) {
+            ps.setString(1, key);
+            ps.setString(2, value);
+            ps.setString(3, now);
+            ps.executeUpdate();
+        } catch (SQLException ignored) { }
+    }
+
+    /** 读取一项配置键值，不存在返回 null */
+    public String loadConfigValue(String key) {
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT value FROM config WHERE key = ?")) {
+            ps.setString(1, key);
+            try (var rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getString("value");
+            }
+        } catch (SQLException ignored) { }
+        return null;
     }
 
     /**

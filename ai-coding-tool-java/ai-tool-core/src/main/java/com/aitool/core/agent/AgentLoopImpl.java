@@ -56,6 +56,8 @@ public class AgentLoopImpl {
     private McpManager mcpManager = null;
     private RagService ragService = null;
     private final ContextComposer contextComposer = new ContextComposer();
+    private PlanRecorder planRecorder = null;
+    private String sessionId = null;
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
     private static final long DEFAULT_TOOL_TIMEOUT_MS = 120_000;
@@ -105,6 +107,16 @@ public class AgentLoopImpl {
      */
     public void setRagService(RagService ragService) {
         this.ragService = ragService;
+    }
+
+    /** 设置计划记录器（可选，用于任务持久化） */
+    public void setPlanRecorder(PlanRecorder planRecorder) {
+        this.planRecorder = planRecorder;
+    }
+
+    /** 设置当前会话 ID（用于任务持久化关联） */
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     /**
@@ -273,8 +285,9 @@ public class AgentLoopImpl {
 
                 // ---- 纯文本回复 ----
                 if (finalToolCalls.isEmpty() && !fullContent.isEmpty()) {
-                    messages.add(new Message("assistant", fullContent.toString(), null, null));
-                    indexTurn(userMessage, fullContent.toString());
+                    String finalReply = new PostProcessor().process(fullContent.toString());
+                    messages.add(new Message("assistant", finalReply, null, null));
+                    indexTurn(userMessage, finalReply);
                     handler.onEvent(new DoneEvent());
                     this.status = "done";
                     return;
@@ -483,6 +496,16 @@ public class AgentLoopImpl {
         }
         handler.onEvent(new TaskPlanEvent(plan.getId(), stepInfos));
 
+        // G7: 持久化计划与全部步骤
+        if (planRecorder != null) {
+            planRecorder.recordPlan(plan.getId(), sessionId, userMessage, plan.getSteps().size());
+            for (PlanStep s : plan.getSteps()) {
+                planRecorder.recordStep(s.getId(), plan.getId(), s.getIndex(),
+                    s.getDescription(), s.getDescription(), s.getSafety(), s.getComplexity(),
+                    s.getDependencies() != null ? s.getDependencies().toString() : "[]");
+            }
+        }
+
         // 计划确认
         if (planConfirmationCallback != null) {
             handler.onEvent(new TaskPlanConfirmEvent(plan.getId(), plan.getSteps().size()));
@@ -516,6 +539,7 @@ public class AgentLoopImpl {
 
             handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "running", null, null));
             step.setStatus("running");
+            if (planRecorder != null) planRecorder.updateStep(step.getId(), "running", null, null);
 
             boolean success = false;
             String lastError = "";
@@ -527,12 +551,13 @@ public class AgentLoopImpl {
                     handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "running",
                         attempt > 0 ? "第 " + (attempt + 1) + " 次重试: " + lastError : null, null));
 
-                    runSingleStep(step.getDescription(), handler);
+                    runSingleStep(step.getDescription(), plan.getId(), step.getId(), handler);
                     success = true;
                     step.setStatus("completed");
                     handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "completed",
                         attempt > 0 ? "第 " + (attempt + 1) + " 次重试成功" : null,
                         "步骤完成"));
+                    if (planRecorder != null) planRecorder.updateStep(step.getId(), "completed", "步骤完成", null);
                 } catch (Exception e) {
                     lastError = e.getMessage();
                     step.setStatus("failed");
@@ -543,6 +568,7 @@ public class AgentLoopImpl {
                 step.setStatus("failed");
                 handler.onEvent(new TaskStepEvent(plan.getId(), step.getId(), i, "failed",
                     "重试 3 次后失败: " + lastError, null));
+                if (planRecorder != null) planRecorder.updateStep(step.getId(), "failed", null, lastError);
             }
         }
 
@@ -634,7 +660,7 @@ public class AgentLoopImpl {
      *
      * 将步骤描述作为子目标发给 LLM，运行最多 10 轮的 ReAct 循环。
      */
-    private void runSingleStep(String stepGoal, AgentEventHandler handler) {
+    private void runSingleStep(String stepGoal, String planId, String stepId, AgentEventHandler handler) {
         String augmentedMessage = augmentWithRag(stepGoal);
         messages.add(new Message("user", augmentedMessage, null, null));
 
@@ -682,8 +708,9 @@ public class AgentLoopImpl {
                 streamLatch.await();
 
                 if (finalToolCalls.isEmpty() && !fullContent.isEmpty()) {
-                    messages.add(new Message("assistant", fullContent.toString(), null, null));
-                    indexTurn(stepGoal, fullContent.toString());
+                    String finalReply = new PostProcessor().process(fullContent.toString());
+                    messages.add(new Message("assistant", finalReply, null, null));
+                    indexTurn(stepGoal, finalReply);
                     return;
                 }
 
@@ -714,6 +741,13 @@ public class AgentLoopImpl {
                         handler.onEvent(new ToolEndEvent(toolName, result));
                         SecurityManager.logOperation(toolName, params.toString(),
                             result.success(), result.success() ? result.output() : result.error());
+                        // G7: 记录步骤内工具调用
+                        if (planRecorder != null) {
+                            planRecorder.recordToolCall(null, stepId, planId, toolName,
+                                    params.toString(),
+                                    result.success() ? result.output() : result.error(),
+                                    result.success() ? "success" : "error", null);
+                        }
                         messages.add(new Message("tool",
                             result.success() ? result.output() : "错误: " + result.error(), tc.id(), null));
                     }
