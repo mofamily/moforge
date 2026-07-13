@@ -11,6 +11,12 @@
 
 WAL 模式 + 外键约束。
 
+> **⚠️ 双栈实现说明（2026-07-13 补充）**
+> - 本文档描述 **TS 端**架构（SQLite + zvec）。**Java 端向量存储未用 zvec**，改用自研 `VectorStore`（内存索引 + 余弦相似度，`ai-tool-core/.../rag/VectorStore.java`）。
+> - **`config` 表已补齐**：`SessionManager.initSchema()` 新增 `config(key TEXT PK, value TEXT)` 表，并提供 `saveConfigValue/loadConfigValue`（G7，2026-07-13）。
+> - **任务持久化已落地**：`task_plans / task_steps / task_tool_calls` 三张表现已由 `SessionManagerPlanRecorder` 在 `AgentLoopImpl` 执行计划/单步时真实写入（G7），不再是"骨架"。
+> - Java 端 `messages.tool_calls` 当前仍未持久化（`SessionManager.saveSession` 暂只存 role/content），属已知取舍，不阻塞 Web 交互。
+
 ---
 
 ## 一、整体架构

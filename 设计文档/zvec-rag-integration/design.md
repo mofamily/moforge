@@ -3,6 +3,12 @@
 Feature Name: zvec-rag-integration
 Updated: 2026-06-26
 
+> **⚠️ 双栈实现说明（2026-07-13 补充）**
+> 本文档描述的是 **TS 端**（`packages/core/src/rag/`，使用 `@zvec/zvec` 原生向量库）的设计，TS 端已按本文落地。
+> **Java 端（`ai-tool-core`）未使用 zvec**，而是自研轻量 `VectorStore`（`ConcurrentHashMap` + 余弦相似度，`ai-tool-core/.../rag/VectorStore.java`），并新增 `OpenAICompatibleEmbeddingProvider` 真实调用各服务商 `/embeddings` 端点（Ollama 无 embedding 时跳过）。
+> Java 端 RAG 能力对照见 `ai-tool-core/.../rag/RagService.java` 与 `AgentLoopImpl.setRagService()`。
+> 两侧的**语义检索概念一致**（分块 → embedding → 余弦检索），仅向量存储引擎不同（zvec HNSW vs Java 内存索引）。
+
 ## Description
 
 在 `@ai-tool/core` 中集成 `@zvec/zvec` 嵌入式向量数据库，为 AI Agent 提供语义代码检索和会话记忆能力。通过新增 `RagService` 服务层和 `rag_search` 工具，使 Agent 能通过自然语言搜索代码库，突破现有 `grep`/`glob` 只能关键词匹配的限制。

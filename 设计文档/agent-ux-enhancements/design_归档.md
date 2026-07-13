@@ -1,5 +1,7 @@
 # Agent UX 增强 — 设计方案
 
+> **✅ 已归档（2026-07-13）**：本文档三项增强经核查均已实现 —— ① Agent 执行反馈条 `AgentStatusBar.vue`；② 图片上传 `chat.ts` 的 `selectedImages` + vision content 透传；③ 暗/亮主题 `settings.ts` 的 `applyTheme()`/`toggleTheme()` + `data-theme`。故归档，后续如需改动请新开设计文档。
+
 Date: 2026-07-01
 
 ---
