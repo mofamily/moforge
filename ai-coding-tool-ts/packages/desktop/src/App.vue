@@ -42,6 +42,14 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * App — 桌面端根组件，三栏布局（侧边栏 / 主聊天区 / 右侧面板）。
+ *
+ * 组件职责：组合 FileTree（文件树）、SessionList（会话）、ChatPanel（聊天）、
+ * TaskPanel / FilePreviewPanel（右侧可切换标签页）、ConfirmDialog（确认弹窗）与
+ * SettingsPanel（设置弹层）。负责把 ConfirmDialog 的确认 / 取消事件转发给 ChatPanel，
+ * 并监听 projectStore.selectedFile 变化，自动在右侧「预览」标签打开该文件。
+ */
 import { ref, watch } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import FileTree from "./components/FileTree.vue";

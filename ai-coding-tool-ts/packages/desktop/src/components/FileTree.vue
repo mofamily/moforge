@@ -20,6 +20,12 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * FileTree — 左侧项目文件树与目录选择（#31 特性）。
+ *
+ * 组件职责：展示当前工程目录的文件树（FileTreeNode 递归渲染），提供「刷新」与「打开项目」入口。
+ * 当尚无项目文件时，引导用户通过 Tauri 原生对话框选择工程目录。
+ */
 import { useProjectStore } from "../stores/project";
 import FileTreeNode from "./FileTreeNode.vue";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -31,6 +37,10 @@ async function refreshFiles() {
   await projectStore.loadFileTree();
 }
 
+// #31：用 Tauri 原生对话框选择工程目录（而非浏览器 <input type="file">）。
+// 为什么：桌面端运行在 Tauri WebView 内，浏览器文件选择既无法「选择整个目录」，
+// 也拿不到真实的绝对路径；Tauri 原生对话框可直接返回用户选定的文件夹路径，
+// 便于后端按该根路径扫描项目文件树并加载到 projectStore。
 // 用 Tauri 原生对话框选择项目目录
 async function openProject() {
   try {

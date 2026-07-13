@@ -45,6 +45,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * ChatPanel — 主聊天区（消息列表 + 输入区 + 错误条）。
+ *
+ * 组件职责：承载消息滚动列表与多行输入框，把用户输入交给 useAgent.sendMessage 发起对话，
+ * 并在 streaming 期间把发送按钮变为「停止」（调用 agent.cancelRequest 中断）。
+ * 通过 defineExpose 暴露 approveConfirmation / cancelConfirmation，供 App 的 ConfirmDialog 调用。
+ *
+ * 复杂逻辑：发送与中断共用同一按钮——未运行时发送，运行中点击则取消（见 handleSend）。
+ */
 import { ref, nextTick, onMounted, computed } from "vue";
 import MessageBubble from "./MessageBubble.vue";
 import { useChatStore } from "../stores/chat";
@@ -80,6 +89,7 @@ function autoResize() {
 
 async function handleSend() {
   const text = inputText.value.trim();
+  // 同一按钮兼具「发送」与「中断」职责：运行中点击则取消当前 Agent 请求。
   if (!text || agent.isRunning.value) {
     if (agent.isRunning.value) {
       agent.cancelRequest();

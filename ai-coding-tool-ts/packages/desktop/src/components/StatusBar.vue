@@ -19,6 +19,12 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * StatusBar — 顶部状态栏。
+ *
+ * 组件职责：展示 Agent 就绪状态（绿 / 黄圆点）、当前激活模型名称，
+ * 并提供打开设置面板的入口与版本号。Agent 就绪态来自 useAgent 的 isReady。
+ */
 import { computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
 import { useAgent } from "../composables/useAgent";

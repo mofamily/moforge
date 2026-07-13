@@ -21,20 +21,37 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { Server } from "http";
 import { AgentBridge, type BridgeConfig } from "../agent-bridge";
 
+/** 客户端发往服务端的消息联合类型 */
 interface WsMessage {
+  /** 消息类型：chat=发起对话 / cancel=取消 / tool_approval_response=审批结果 */
   type: "chat" | "cancel" | "tool_approval_response";
+  /** 消息唯一 id，用于前端关联流式响应（chat 时携带） */
   id?: string;
+  /** chat 时的用户文本 */
   content?: string;
+  /** chat 时的运行配置 */
   config?: BridgeConfig;
+  /** tool_approval_response 时的审批结果，默认视为通过 */
   approved?: boolean;
 }
 
+// 活跃连接表：维护每个 WebSocket 对应的 AgentBridge 及其当前对话 id。
+// 用 Map 是因为连接生命周期不固定，需要以连接为键快速增删与查表。
 const activeAgents = new Map<WebSocket, { bridge: AgentBridge; currentId: string | null }>();
 
+/**
+ * 初始化 WebSocket 服务并绑定到给定 HTTP server。
+ *
+ * 在 /ws 路径上监听连接；每个连接对应一个独立的 AgentBridge 实例，
+ * 通过消息类型分发到对话、取消或审批处理分支。
+ *
+ * @param server 共享的 HTTP server（与 Express 同端口）
+ */
 export function setupWebSocket(server: Server): void {
   const wss = new WebSocketServer({ server, path: "/ws" });
 
   wss.on("connection", (ws: WebSocket) => {
+    // 每个连接新建独立 bridge，避免不同客户端会话互相干扰
     const bridge = new AgentBridge();
     activeAgents.set(ws, { bridge, currentId: null });
 
@@ -43,16 +60,19 @@ export function setupWebSocket(server: Server): void {
       try {
         msg = JSON.parse(data.toString());
       } catch {
+        // 协议契约：非法 JSON 直接报错并终止本次处理
         ws.send(JSON.stringify({ type: "error", message: "消息格式无效" }));
         return;
       }
 
+      // 取消分支：置位 bridge.cancelled，等待中的 Agent 循环会在事件边界退出
       if (msg.type === "cancel") {
         bridge.cancel();
         ws.send(JSON.stringify({ type: "done" }));
         return;
       }
 
+      // 审批分支：唤醒 agent-bridge 中挂起的审批 Promise
       if (msg.type === "tool_approval_response") {
         const entry = activeAgents.get(ws);
         if (entry) {
@@ -61,6 +81,7 @@ export function setupWebSocket(server: Server): void {
         return;
       }
 
+      // 对话分支：触发 Agent 运行，并将流式事件回写给客户端
       if (msg.type === "chat" && msg.content && msg.config) {
         const entry = activeAgents.get(ws);
         if (entry) {
@@ -68,6 +89,7 @@ export function setupWebSocket(server: Server): void {
         }
 
         await bridge.run(msg.content, msg.config, (event) => {
+          // 仅当连接仍打开时才回写，避免连接已关闭导致 send 异常
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ ...event, id: msg.id }));
           }
@@ -75,11 +97,13 @@ export function setupWebSocket(server: Server): void {
       }
     });
 
+    // 连接关闭：取消运行并清理映射，防止悬挂的 bridge 占资源
     ws.on("close", () => {
       bridge.cancel();
       activeAgents.delete(ws);
     });
 
+    // 连接出错：与关闭同等对待，确保资源释放
     ws.on("error", () => {
       bridge.cancel();
       activeAgents.delete(ws);

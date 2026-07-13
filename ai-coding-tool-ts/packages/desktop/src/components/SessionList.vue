@@ -47,6 +47,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * SessionList — 左侧会话列表（新建 / 切换 / 重命名 / 删除）。
+ *
+ * 组件职责：列举当前全部会话（useSession），支持单击切换、双击重命名、删除，
+ * 以及通过「+」新建会话（新会话默认使用当前激活的模型服务商）。
+ * 双击重命名时进入输入框并通过 nextTick 自动聚焦，避免用户手动点击。
+ *
+ * 关键依赖：useSession（会话状态）、useSettingsStore（默认模型）
+ */
 import { ref, nextTick } from "vue";
 import { useSession, type SessionMeta } from "../composables/useSession";
 import { useSettingsStore } from "../stores/settings";

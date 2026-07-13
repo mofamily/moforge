@@ -127,6 +127,19 @@ function completer(line: string): [string[], string] {
 
 // ---- 主函数 ----
 
+/**
+ * startChatLoop — CLI 交互主循环（REPL）。
+ *
+ * 职责：初始化 RAG（可选）、会话状态与工具齐全的 AgentLoop，配置 Ctrl+C 中断与 readline，
+ * 随后进入「读行 → 命令解析 / 触发 Agent 运行 → 渲染流式事件」的循环。
+ *
+ * @param options.providerName  LLM 服务商
+ * @param options.apiKey        API Key
+ * @param options.model         模型名
+ * @param options.customBaseURL 自定义 API 端点（覆盖预设）
+ * @param options.workspacePath 工作区根目录（缺省为 cwd）
+ * @param options.enableRag     是否启用 RAG 语义检索与会话记忆
+ */
 export async function startChatLoop(options: {
   providerName: LLMProviderName;
   apiKey: string;
@@ -179,6 +192,8 @@ export async function startChatLoop(options: {
   let history = loadHistory();
 
   /** 创建 Agent 实例 */
+  // 为什么每次都重建：AgentLoop 持有独立的工具注册表与对话历史，
+  // 新建会话 / 切换会话时重建可保证上下文互不污染，避免上一会话的消息与工具状态泄漏。
   function createAgent(): AgentLoop {
     const provider = createProvider(
       currentProviderName, currentApiKey, currentModel, currentBaseURL,
@@ -222,6 +237,8 @@ export async function startChatLoop(options: {
   let agent = createAgent();
 
   // ---- Ctrl+C 中断处理 ----
+  // 为什么分两段：第一次只置 agentAborted=true 让正在运行的 Agent 安全停下（保存会话），
+  // 3 秒内第二次才真正退出进程；避免误触直接丢失对话。
   let sigintCount = 0;
   process.on('SIGINT', () => {
     sigintCount++;
@@ -349,6 +366,8 @@ export async function startChatLoop(options: {
     process.stdout.write(chalk.bold('\nAI  > '));
 
     // Try plan-based execution
+    // 为什么先做计划：把用户自由输入经 IntentAnalyzer + TaskPlanner 转成结构化步骤，
+    // 可让 Agent 按规划执行并展示进度；规划失败则回退到普通 run() 直接对话。
     let plan: any = null;
     let useExecutePlan = false;
     try {

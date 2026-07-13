@@ -19,6 +19,16 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * MessageBubble — 单条聊天消息气泡。
+ *
+ * 组件职责：根据 message.role 渲染角色标签与时间；正文若含 ```代码块``` 则交给 CodeBlock 渲染，
+ * 否则用 renderText 做轻量 Markdown（行内代码、加粗、斜体、换行）后展示；
+ * 若消息携带 toolCalls，则在气泡底部逐个渲染 ToolCallCard。
+ *
+ * 关键 props:
+ *  - message: ChatMessage  一条聊天消息（来自 chat store）
+ */
 import { computed } from "vue";
 import CodeBlock from "./CodeBlock.vue";
 import ToolCallCard from "./ToolCallCard.vue";

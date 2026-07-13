@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 
+/** ProviderConfig — 单个 LLM 服务商的接入配置。 */
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -10,6 +11,7 @@ export interface ProviderConfig {
   description?: string;
 }
 
+/** AppSettings — 应用的完整可持久化设置。 */
 export interface AppSettings {
   activeProvider: string;
   providers: ProviderConfig[];
@@ -19,6 +21,7 @@ export interface AppSettings {
   toolTimeout: number;
 }
 
+/** 负责：维护模型 / Agent / 外观等设置，以及设置面板的开关状态。 */
 export const useSettingsStore = defineStore("settings", () => {
   const isOpen = ref(false);
 

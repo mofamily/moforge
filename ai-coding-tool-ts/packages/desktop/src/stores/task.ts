@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 
+/** TaskStepItem — 任务计划中的单一步骤及其执行状态。 */
 export interface TaskStepItem {
   id: string;
   title: string;
@@ -13,11 +14,13 @@ export interface TaskStepItem {
   result?: string;
 }
 
+/** TaskPlanItem — 任务计划的整体元信息（标识与运行态）。 */
 export interface TaskPlanItem {
   planId: string;
   status: string;
 }
 
+/** 负责：维护任务计划、步骤进度、暂停状态与完成进度。 */
 export const useTaskStore = defineStore("task", () => {
   const plan = ref<TaskPlanItem | null>(null);
   const steps = ref<TaskStepItem[]>([]);

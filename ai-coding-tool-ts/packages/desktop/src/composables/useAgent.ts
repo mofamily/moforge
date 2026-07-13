@@ -14,6 +14,15 @@ import { useProjectStore } from "../stores/project";
 import { createChatWS } from "../api/chat";
 import type { WSMessage } from "../types";
 
+/**
+ * useAgent — 桌面端 Agent 通信桥接组合式函数。
+ *
+ * 职责：封装「HTTP 发起请求 + WebSocket 接收事件流」的双向通信，
+ * 把后端推送的事件（文本、工具调用、任务计划、文件变更等）映射到各 Pinia store，
+ * 并向 UI 暴露 sendMessage / cancelRequest / confirmResponse 等只读状态与控制方法。
+ *
+ * @returns 包含 isReady / isRunning / error（均为 readonly）以及控制方法
+ */
 export function useAgent() {
   const isReady = ref(true);
   const isRunning = ref(false);
@@ -26,6 +35,7 @@ export function useAgent() {
   let currentWS: ReturnType<typeof createChatWS> | null = null;
   let activeToolCallId: string | null = null;
 
+  // 将用户的工具审批结果回传给后端；只有存在待确认项时才发送，避免误放行。
   function confirmResponse(approved: boolean) {
     const confirm = chatStore.pendingConfirmation;
     if (currentWS && confirm) {

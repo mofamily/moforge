@@ -14,6 +14,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * CodeBlock — Markdown 内容渲染组件（文本 / 代码分段）。
+ *
+ * 组件职责：把 AI 返回的含 ```代码块``` 的 Markdown 文本拆分成「文本段」与「代码段」，
+ * 文本段按原样展示，代码段带语言标签与「复制」按钮并做轻量关键字高亮。
+ *
+ * 关键 props:
+ *  - content: string  原始 Markdown 文本（必填）
+ */
 import { computed } from "vue";
 
 const props = defineProps<{ content: string }>();

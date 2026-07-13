@@ -1,5 +1,11 @@
 import { ref, watch } from "vue";
 
+/**
+ * SessionMeta — 本地会话的元数据快照。
+ *
+ * 描述一次对话会话的标识、归属项目、所用模型与统计信息，
+ * 持久化于 localStorage（键 "aitool-sessions"）。
+ */
 export interface SessionMeta {
   id: string;
   name: string;
@@ -10,6 +16,12 @@ export interface SessionMeta {
   messageCount: number;
 }
 
+/**
+ * useSession — 会话管理组合式函数（localStorage 持久化）。
+ *
+ * 职责：维护会话列表与当前激活会话，提供新建 / 切换 / 删除 / 重命名 / 计数自增，
+ * 并在每次变更后写回 localStorage。调用时立即从 localStorage 恢复会话。
+ */
 export function useSession() {
   const sessions = ref<SessionMeta[]>([]);
   const activeSessionId = ref<string | null>(null);

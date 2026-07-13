@@ -22,6 +22,17 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * DiffViewer — 代码变更差异查看器。
+ *
+ * 组件职责：以只读方式逐行渲染 unified diff 文本，按前缀着色
+ * （+ 新增 / - 删除 / @@ 区块头），供用户在工具执行前后查看文件改动。
+ *
+ * 关键 props:
+ *  - diffContent?: string  差异文本，为空时展示「暂无可显示的差异」
+ * 关键 emits:
+ *  - close  用户点击关闭按钮
+ */
 import { computed } from "vue";
 
 const props = defineProps<{

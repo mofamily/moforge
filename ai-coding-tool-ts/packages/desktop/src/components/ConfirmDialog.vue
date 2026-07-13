@@ -26,6 +26,17 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * ConfirmDialog — 工具调用风险确认弹窗。
+ *
+ * 组件职责：当 chat store 存在 pendingConfirmation 时弹出，向用户展示即将执行的工具名、
+ * 说明文案与风险等级（安全 / 中等 / 危险），由用户选择「确认执行」或「取消」。
+ * 通过 Teleport 挂载到 body，避免被父级 overflow 裁剪。
+ *
+ * 关键 emits:
+ *  - approve  用户确认执行
+ *  - cancel   用户取消
+ */
 import { computed } from "vue";
 import { useChatStore } from "../stores/chat";
 

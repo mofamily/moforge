@@ -24,6 +24,18 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * FileTreeNode — 文件树递归节点（展示型组件）。
+ *
+ * 组件职责：渲染单个文件 / 目录节点（含缩进、展开箭头、图标、名称），
+ * 并对已展开目录递归渲染子节点。选中态由 projectStore.selectedFile 驱动。
+ * 注意：节点的实际点击行为（打开文件 / 触发 Tauri 目录选择）由父组件 FileTree 负责，
+ * 本组件只转发点击，避免在递归组件里耦合具体业务，便于单独复用与测试。
+ *
+ * 关键 props:
+ *  - file: ProjectFile  当前节点文件信息（含 children / expanded）
+ *  - depth: number       嵌套层级，用于控制左侧缩进
+ */
 import { useProjectStore, type ProjectFile } from "../stores/project";
 
 defineProps<{ file: ProjectFile; depth: number }>();

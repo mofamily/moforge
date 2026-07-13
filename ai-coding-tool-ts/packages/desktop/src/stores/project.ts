@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 
+/** ProjectFile — 项目文件的树节点。目录可含 children，expanded 控制是否展开。 */
 export interface ProjectFile {
   path: string;
   name: string;
@@ -9,6 +10,7 @@ export interface ProjectFile {
   expanded?: boolean;
 }
 
+/** 负责：维护当前工程的根路径 / 文件树 / 选中文件及文件内容缓存。 */
 export const useProjectStore = defineStore("project", () => {
   const rootPath = ref("");
   const projectName = ref("");

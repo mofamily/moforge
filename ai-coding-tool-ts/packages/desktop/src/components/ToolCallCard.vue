@@ -20,6 +20,17 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * ToolCallCard — 单次工具调用结果卡片。
+ *
+ * 组件职责：展示一次工具调用的名称、运行状态（执行中 / 完成 / 失败）、
+ * 入参（解析后最多展示前 3 个键值对）与执行结果（成功输出前 2000 字符截断，失败展示错误）。
+ *
+ * 关键 props:
+ *  - toolCall: ToolCall                   工具调用描述（名称 + 入参 JSON 字符串）
+ *  - status?: running|success|error       运行态，缺省视为 success
+ *  - result?: { success, output, error? } | null  执行结果
+ */
 import { computed } from "vue";
 import type { ToolCall } from "@ai-tool/core";
 

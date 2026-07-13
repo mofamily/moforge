@@ -27,6 +27,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * FilePreviewPanel — 文件内容预览面板（多标签页）。
+ *
+ * 组件职责：以标签页形式展示已打开的文件内容；点击文件树文件时由 App 通过 openFile 打开，
+ * 内容来自 projectStore.fileContent（懒加载）。支持关闭标签页与切换。
+ *
+ * 关键方法（defineExpose）:
+ *  - openFile(filePath)  打开并加载指定文件
+ */
 import { ref, computed } from "vue";
 import { useProjectStore } from "../stores/project";
 

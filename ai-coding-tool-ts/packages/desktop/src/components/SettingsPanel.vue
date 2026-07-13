@@ -83,6 +83,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * SettingsPanel — 设置弹层（模型 / Agent / 外观）。
+ *
+ * 组件职责：覆盖层弹窗，编辑当前激活的 Provider（API Key / Base URL）、
+ * Agent 配置（最大轮数、工具超时）与字体大小，点击「保存设置」写入 localStorage。
+ *
+ * 关键 emits:
+ *  - close  点击遮罩或关闭按钮时触发
+ */
 import { ref, computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
 

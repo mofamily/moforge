@@ -1,5 +1,15 @@
 import type { WSMessage } from "../types";
 
+/**
+ * createChatWS — 创建与后端的聊天 WebSocket 连接。
+ *
+ * 职责：按当前页面协议（ws / wss）与 host 拼接 /ws/chat?sessionId= 地址，
+ * 封装连接就绪 Promise（wsReady）、事件订阅（onEvent / offEvent）以及发送 / 取消 / 关闭方法。
+ * 仅在收到 "connected" 帧后才 resolve wsReady，保证后续事件不丢失。
+ *
+ * @param sessionId 会话标识，用于后端将该连接与会话上下文关联
+ * @returns WebSocket 句柄与一系列控制方法
+ */
 export function createChatWS(sessionId: string): {
   ws: WebSocket;
   wsReady: Promise<void>;

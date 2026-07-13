@@ -56,6 +56,13 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * TaskPanel — 右侧任务执行面板。
+ *
+ * 组件职责：展示 Agent 生成的任务计划与执行进度（进度条 + 步骤列表），
+ * 支持展开单个步骤查看安全等级 / 复杂度 / 依赖 / 结果。数据来自 useTaskStore。
+ * 仅当存在任务计划（taskStore.plan）时整体渲染。
+ */
 import { ref } from "vue";
 import { useTaskStore } from "../stores/task";
 
