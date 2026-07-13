@@ -3,3 +3,4 @@ packages:
   - "packages/cli"
   - "packages/desktop"
   - "packages/web"
+  - "packages/server"
