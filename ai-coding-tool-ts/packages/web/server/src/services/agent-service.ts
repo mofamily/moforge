@@ -388,6 +388,7 @@ export class AgentService extends EventEmitter {
         requestApproval: approvalFn,
         contextComposer: composer,
         postProcessor,
+        ragService: this.ragService,
         sessionId,
       });
 

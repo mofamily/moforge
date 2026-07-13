@@ -299,6 +299,11 @@ export function useAgent() {
             pendingCount: (msg as any).pendingCount || 0,
             pendingSteps: (msg as any).pendingSteps || [],
           });
+          // 缓解“一步卡三步”误判：确认框在右侧面板，聊天区给出引导提示
+          chatStore.addMessage({
+            role: "system",
+            content: `⚠️ 已生成执行计划（共 ${(msg as any).stepsCount || 0} 步，${(msg as any).pendingCount || 0} 步需确认），请在右侧「任务」面板点击确认或取消，Agent 正在等待您的确认。`,
+          });
           break;
         case "task_step":
           if (msg.stepId) {
