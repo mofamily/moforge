@@ -1,5 +1,20 @@
+/**
+ * 工具型辅助工具集
+ *
+ * - env_check: 检查运行环境（OS、语言版本、端口、内存、磁盘、GPU 等）
+ * - preview:   为本地端口生成公网预览 URL
+ */
+
 import type { Tool } from '../index';
 
+/**
+ * env_check - 检查当前运行环境（safe）。
+ *
+ * 按需检测 os/node/python/java/go/rust/docker/gpu/disk/ports 等维度，
+ * 默认检查 os/node/ports；任何单项检测失败都不会中断其余检查。
+ *
+ * @returns 包含单个环境检查工具（env_check）的数组
+ */
 export function createEnvCheckTool(): Tool[] {
   return [{
     definition: {
@@ -67,6 +82,11 @@ export function createEnvCheckTool(): Tool[] {
   }];
 }
 
+/**
+ * preview - 为本地端口请求公网预览 URL（safe）。
+ *
+ * 调用前会先探测端口是否有服务在监听（HEAD 请求），无服务则提示先启动 dev server。
+ */
 export const previewTool: Tool = {
   definition: {
     type: 'function',

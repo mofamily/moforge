@@ -49,8 +49,11 @@ export interface InitializeResult {
 }
 
 export interface ToolDefinition {
+  /** 工具名称（调用时的标识） */
   name: string;
+  /** 工具描述，LLM 据此判断何时调用 */
   description?: string;
+  /** 入参 JSON Schema（LLM 按此生成 arguments） */
   inputSchema: {
     type: 'object';
     properties?: Record<string, { type: string; description?: string; enum?: string[] }>;
@@ -59,21 +62,26 @@ export interface ToolDefinition {
 }
 
 export interface ListToolsResult {
+  /** 服务端提供的工具列表 */
   tools: ToolDefinition[];
 }
 
 export interface CallToolParams {
+  /** 要调用的工具名 */
   name: string;
+  /** 工具入参 */
   arguments?: Record<string, unknown>;
 }
 
 export interface CallToolResult {
+  /** 工具返回的内容块（文本/图片/资源） */
   content: Array<{
     type: 'text' | 'image' | 'resource';
     text?: string;
     data?: string;
     mimeType?: string;
   }>;
+  /** 是否为错误结果（工具执行失败但协议层成功） */
   isError?: boolean;
 }
 

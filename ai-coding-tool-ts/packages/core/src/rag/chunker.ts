@@ -5,9 +5,12 @@
  * 保持函数/类的完整性，避免在中间切断。
  */
 
+/** 默认每块的最大行数（1000 行） */
 const DEFAULT_CHUNK_SIZE = 1000;
+/** 相邻块之间的重叠行数，避免在语义边界处被切断 */
 const DEFAULT_CHUNK_OVERLAP = 100;
 
+/** 可纳入索引的文件扩展名集合 */
 const CODE_EXTENSIONS = new Set([
   ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
   ".py", ".java", ".go", ".rs", ".rb",
@@ -20,21 +23,40 @@ const CODE_EXTENSIONS = new Set([
 ]);
 
 export interface Chunk {
+  /** 分块文本内容 */
   content: string;
+  /** 起始行（1-based） */
   startLine: number;
+  /** 结束行（1-based，含） */
   endLine: number;
 }
 
 export interface ChunkOptions {
+  /** 每块最大行数，默认 1000 */
   chunkSize?: number;
+  /** 块间重叠行数，默认 100 */
   chunkOverlap?: number;
 }
 
+/**
+ * 判断文件是否可纳入索引（按扩展名）。
+ *
+ * @param filePath 文件路径
+ * @returns 扩展名在可索引集合内时为 true
+ */
 export function isIndexableFile(filePath: string): boolean {
   const ext = filePath.slice(filePath.lastIndexOf(".")).toLowerCase();
   return CODE_EXTENSIONS.has(ext);
 }
 
+/**
+ * 将文件内容按行分块，尽量在空行/注释/花括号等自然边界切断以保持语义完整。
+ *
+ * @param content 文件源码
+ * @param options.chunkSize 每块最大行数，默认 1000
+ * @param options.chunkOverlap 块间重叠行数，默认 100
+ * @returns 分块结果列表（含起止行）
+ */
 export function chunkFile(
   content: string,
   options: ChunkOptions = {},
@@ -50,6 +72,7 @@ export function chunkFile(
   while (start < lines.length) {
     let end = Math.min(start + chunkSize, lines.length);
 
+    // 从尾部向前回溯，找到空行/注释/} 等自然边界，避免从函数/类中间切断
     if (end < lines.length) {
       for (let i = end; i > start + Math.floor(chunkSize / 2); i--) {
         const line = lines[i].trim();
@@ -66,6 +89,7 @@ export function chunkFile(
       endLine: end,
     });
 
+    // 下一块从 end - overlap 处开始；若未前进则强制推进，防止死循环
     start = end - chunkOverlap;
     if (start <= chunks[chunks.length - 1]?.startLine) {
       start = end;
@@ -75,6 +99,12 @@ export function chunkFile(
   return chunks;
 }
 
+/**
+ * 粗略估算文本 token 数（按 1 token ≈ 4 字符）。
+ *
+ * @param text 待估算文本
+ * @returns 估算的 token 数
+ */
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }

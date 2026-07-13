@@ -49,44 +49,82 @@ import type { PostProcessor } from '../context/post-processor';
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
 export interface AgentLoopConfig {
+  /** LLM 提供方（实现 chat / countTokens / supportsFunctionCalling） */
   provider: LLMProvider;
+  /** 工具注册表，存放内置工具与运行期动态注册的 MCP/RAG 工具 */
   toolRegistry: ToolRegistry;
+  /** 使用的模型标识（如 claude-sonnet-4 / qwen-plus） */
   model: string;
+  /** 单次 run() 的最大推理轮次，防止 ReAct 无限循环（默认 30） */
   maxTurns?: number;
+  /** 上下文窗口上限（token），超出时触发历史裁剪（默认 8192） */
   maxContextTokens?: number;
+  /** 单个工具执行的最长耗时（毫秒），超时按失败处理 */
   toolTimeout?: number;
+  /** 工具执行的工作区根目录，用于安全路径校验 */
   workspacePath?: string;
+  /** 危险/需审批工具执行前的回调，返回 false 则中止该工具 */
   requestApproval?: (message: string) => Promise<boolean>;
+  /** 可选 RAG 服务，用于会话记忆检索与索引 */
   ragService?: RagService;
+  /** 会话 ID，用于记忆检索与持久化（默认 'default'） */
   sessionId?: string;
+  /** 可选上下文编排器，注入分层记忆（key facts / threads） */
   contextComposer?: ContextComposer;
+  /** 可选后置处理器，在轮次完成后做摘要/压缩等后台处理 */
   postProcessor?: PostProcessor;
 }
 
 export class AgentLoop {
+  /** LLM 提供方实例 */
   private provider: LLMProvider;
+  /** 工具注册表实例 */
   private toolRegistry: ToolRegistry;
+  /** 当前使用的模型标识 */
   private model: string;
+  /** 最大推理轮次（来自 config 或默认 30） */
   private maxTurns: number;
+  /** 上下文 token 上限 */
   private maxContextTokens: number;
+  /** 工具执行超时（毫秒） */
   private toolTimeout: number;
+  /** 工作区根目录 */
   private workspacePath: string;
+  /** 工具审批回调（可选） */
   private requestApproval?: (message: string) => Promise<boolean>;
+  /** 当前完整对话消息（含 system / user / assistant / tool） */
   private messages: Message[] = [];
+  /** 运行状态（轮次计数、最大轮次、status） */
   private state: AgentState = { turns: 0, maxTurns: 30, status: 'idle' };
+  /** 从 .aitoolrc 解析出的行为规则文本 */
   private projectRules: string | null = null;
+  /** .aitoolrc 完整配置（allowedCommands/allowedPaths/behavior 等） */
   private aitoolrc: AitoolrcConfig | null = null;
+  /** 项目上下文管理器（探测项目类型、加载 .aitoolrc） */
   private projectContext: ProjectContextManager;
+  /** MCP 管理器（懒加载，首次 run 时连接已配置服务器） */
   private mcpManager: McpManager | null = null;
+  /** RAG 服务（可选，用于记忆注入与索引） */
   private ragService: RagService | null = null;
+  /** 会话 ID */
   private sessionId: string = 'default';
+  /** 最近一次用户输入文本，用于手动指令检测与记忆索引 */
   private lastUserMessage: string = '';
+  /** 上下文编排器（可选） */
   private contextComposer: ContextComposer | null = null;
+  /** 后置处理器（可选） */
   private postProcessor: PostProcessor | null = null;
+  /** 已执行轮次计数（用于会话恢复与记忆检索 key） */
   private turnCounter: number = 0;
+  /** 会话恢复时预加载的历史消息，首次 run 注入后清空 */
   private historyMessages: Message[] = [];
 
-  /** Filter API keys/tokens from LLM output text */
+  /**
+   * 过滤 LLM 输出中可能泄密凭据的文本。
+   *
+   * 为什么：LLM 可能把 .env 等文件内容回显给用户，包含 sk- / Bearer / GitHub / JWT 等敏感串，
+   * 通过正则将其替换为 [REDACTED]，避免凭据在 UI 流式中泄露。
+   */
   private filterCredentials(text: string): string {
     return text
       .replace(/sk-[a-zA-Z0-9]{20,}/g, '[API_KEY_REDACTED]')
@@ -216,9 +254,13 @@ export class AgentLoop {
   }
 
   /**
-   * 执行 Agent 对话
+   * 执行 Agent 对话（ReAct 主循环）。
    *
-   * 返回 AsyncGenerator，逐事件通知外部（供 CLI/Desktop UI 订阅）。
+   * 每轮流程：think（调 LLM 流式输出）→ tool（有 tool_calls 则逐个执行并回填结果）→ feedback（把结果作为下一轮输入），
+   * 直到 LLM 返回纯文本或达到 maxTurns。首次调用会初始化 system prompt、注入项目规则、连接 MCP、检索会话记忆。
+   *
+   * @param userMessage 用户输入，可为纯文本或内容块数组（含图片）
+   * @yields AgentEvent（text / tool_start / tool_end / done / error / context_info 等），供 CLI/Desktop UI 订阅
    */
   async *run(userMessage: string | ContentBlock[]): AsyncGenerator<AgentEvent> {
     // 首次调用时初始化 system prompt + 项目规则 + 安全配置
@@ -385,6 +427,7 @@ export class AgentLoop {
           activeMessages.push({ role: 'assistant', content: fullContent });
         }
         await this.indexTurnMemory(fullContent);
+        // 后置处理：异步对完成的轮次做摘要/压缩，回收长上下文占用（不阻塞主流程）
         if (this.postProcessor) {
           const thread = (this.postProcessor as any).threadManager
             ?.getThreadForTurn?.(this.sessionId, this.turnCounter);
@@ -554,6 +597,7 @@ export class AgentLoop {
     } catch { /* memory indexing failure is non-fatal */ }
   }
 
+  /** 返回当前运行状态快照（轮次计数、最大轮次、status），供 UI 展示进度 */
   getState(): AgentState {
     return { ...this.state };
   }
@@ -644,6 +688,7 @@ export class AgentLoop {
         const completed = step.dependencies.filter(depId =>
           plan.steps.find(s => s.id === depId)?.status === 'completed'
         );
+        // 依赖未全部完成：把该步骤移到队尾，先让前置步骤在本轮内完成，避免死等
         if (completed.length < step.dependencies.length) {
           plan.steps.push(plan.steps.splice(i, 1)[0]);
           i--;
@@ -761,6 +806,11 @@ export class AgentLoop {
     this.state = { ...this.state, status: 'done' };
   }
 
+  /**
+   * 汇总所有已完成步骤的摘要，生成面向用户的最终任务完成报告。
+   *
+   * 只取前 3 个关键结果，避免长列表刷屏；溢出部分提示在步骤面板查看。
+   */
   private buildTaskCompletionSummary(
     userMessage: string,
     completedStepSummaries: Array<{ title: string; summary: string }>,

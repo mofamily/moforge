@@ -8,14 +8,30 @@ import * as path from "path";
 import { promises as fs } from "fs";
 import type { Tool, ToolContext } from "../index";
 
+/**
+ * 将相对路径解析为 workspacePath 内的绝对路径，并做路径穿越防护。
+ *
+ * @param workspacePath - 工作目录（项目根目录）
+ * @param filePath - 用户传入的相对/绝对路径
+ * @returns 校验通过的绝对路径
+ * @throws 当解析后的路径跳出 workspacePath 时拒绝（防止 ../ 越权访问）
+ */
 function resolveSafe(workspacePath: string, filePath: string): string {
   const resolved = path.resolve(workspacePath, filePath);
+  // 路径穿越防护：解析结果必须以 workspacePath 为前缀，否则拒绝。
+  // 防止 LLM 通过 "../../etc/passwd" 等路径读写工作目录外的文件。
   if (!resolved.startsWith(path.resolve(workspacePath))) {
     throw new Error(`路径穿越拒绝: ${filePath}`);
   }
   return resolved;
 }
 
+/**
+ * 解析 unified diff 的 hunk 头（`@@ -a,b +c,d @@`）。
+ *
+ * @param header - 单个 hunk 的头部行
+ * @returns 解析出的起止行与行数；非 hunk 头返回 null
+ */
 function parseHunkHeader(header: string): { oldStart: number; oldCount: number; newStart: number; newCount: number } | null {
   const m = header.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
   if (!m) return null;
@@ -27,6 +43,7 @@ function parseHunkHeader(header: string): { oldStart: number; oldCount: number; 
   };
 }
 
+/** 单个 hunk 的元信息（起止行与行数）及逐行变更内容 */
 interface Hunk {
   oldStart: number;
   oldCount: number;
@@ -35,11 +52,21 @@ interface Hunk {
   lines: { type: "keep" | "add" | "remove"; content: string }[];
 }
 
+/** 一个文件的完整 patch：目标文件路径 + 若干 hunk */
 interface Patch {
   filePath: string;
   hunks: Hunk[];
 }
 
+/**
+ * 将 unified diff 文本解析为结构化 Patch。
+ *
+ * 依次识别 `---`/`+++` 文件名行与 `@@` hunk 头，并把每个 hunk 内的
+ * `+`/` `-`/`（空格）行归类为 add/remove/keep。
+ *
+ * @param patchText - git diff 格式的 patch 文本
+ * @returns 解析后的 Patch；格式无法识别时返回 null
+ */
 function parsePatch(patchText: string): Patch | null {
   const lines = patchText.split("\n");
   let filePath: string | null = null;
@@ -79,6 +106,15 @@ function parsePatch(patchText: string): Patch | null {
   return { filePath, hunks };
 }
 
+/**
+ * 将单个 hunk 应用到原始行序列，返回修改后的行序列。
+ *
+ * 依据 hunk 的 oldStart 定位起点，按 keep/add/remove 三类行重构内容。
+ *
+ * @param originalLines - 文件原始行数组
+ * @param hunk - 要应用的 hunk
+ * @returns 应用该 hunk 后的行数组
+ */
 function applyHunk(originalLines: string[], hunk: Hunk): string[] {
   const result: string[] = [];
   let origIdx = hunk.oldStart - 1;
@@ -112,6 +148,13 @@ function applyHunk(originalLines: string[], hunk: Hunk): string[] {
   return result;
 }
 
+/**
+ * 将整个 Patch 应用到文件原始内容，逐个 hunk 处理并累计增删行数。
+ *
+ * @param originalContent - 文件原始内容
+ * @param patch - 解析后的 Patch
+ * @returns 应用后的新内容，以及累计新增/删除行数
+ */
 function applyPatchToContent(originalContent: string, patch: Patch): { content: string; added: number; removed: number } {
   const originalLines = originalContent.split("\n");
   let currentLines = [...originalLines];

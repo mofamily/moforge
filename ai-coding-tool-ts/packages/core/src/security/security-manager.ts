@@ -8,12 +8,16 @@ import { promises as fs } from "fs";
 import path from "path";
 import os from "os";
 
+/** 对称加密算法：AES-256-GCM（带认证标签，防篡改） */
 const ALGORITHM = "aes-256-gcm";
 const KEY_LENGTH = 32;
 const IV_LENGTH = 16;
 const TAG_LENGTH = 16;
+/** 密钥派生盐值（固定），与机器信息共同派生加密密钥 */
 const SALT = "ai-coding-tool-v1-key-derivation";
+/** PBKDF2 迭代次数，越大密钥越难被暴力破解 */
 const ITERATIONS = 100000;
+/** 操作日志目录：用户主目录下的 .ai-coding-tool */
 const LOG_DIR = path.join(os.homedir(), ".ai-coding-tool");
 const LOG_FILE = path.join(LOG_DIR, "operations.log");
 
@@ -27,6 +31,15 @@ function deriveKey(): Buffer {
   return pbkdf2Sync(machineId, SALT, ITERATIONS, KEY_LENGTH, "sha512");
 }
 
+/**
+ * 加密 API Key（AES-256-GCM）。
+ *
+ * 使用 `deriveKey` 派生的机器绑定密钥，对明文做随机 IV 加密，
+ * 输出 `iv:authTag:encrypted` 三段十六进制拼接，便于安全存储到配置文件。
+ *
+ * @param plaintext - 待加密的明文 API Key
+ * @returns 加密后的字符串（iv:authTag:ciphertext）
+ */
 export function encryptApiKey(plaintext: string): string {
   const key = deriveKey();
   const iv = randomBytes(IV_LENGTH);
@@ -45,6 +58,15 @@ export function encryptApiKey(plaintext: string): string {
   );
 }
 
+/**
+ * 解密 API Key（AES-256-GCM）。
+ *
+ * 与 `encryptApiKey` 配对；若输入格式非预期（如旧版明文），
+ * 为兼容起见直接原样返回而不抛异常。
+ *
+ * @param encoded - `encryptApiKey` 产生的 `iv:authTag:ciphertext` 字符串
+ * @returns 解密后的明文 API Key
+ */
 export function decryptApiKey(encoded: string): string {
   try {
     const parts = encoded.split(":");
@@ -68,6 +90,7 @@ export function decryptApiKey(encoded: string): string {
 // 操作日志
 // ============================================================
 
+/** 单次工具调用的操作日志条目 */
 export interface OperationLogEntry {
   timestamp: string;
   tool: string;
@@ -76,6 +99,13 @@ export interface OperationLogEntry {
   outputPreview: string;
 }
 
+/**
+ * 将一次工具调用写入操作日志（追加到日志文件末尾）。
+ *
+ * 日志写入失败（如磁盘错误）被静默忽略，不影响主流程。
+ *
+ * @param entry - 待记录的操作日志条目
+ */
 export async function logOperation(entry: OperationLogEntry): Promise<void> {
   try {
     await fs.mkdir(LOG_DIR, { recursive: true });
@@ -86,6 +116,12 @@ export async function logOperation(entry: OperationLogEntry): Promise<void> {
   }
 }
 
+/**
+ * 读取最近的操作日志（默认最近 50 行）。
+ *
+ * @param lines - 返回的最大行数，默认 50
+ * @returns 日志文本；无日志文件时返回提示串
+ */
 export async function readOperationLog(lines: number = 50): Promise<string> {
   try {
     await fs.access(LOG_FILE);

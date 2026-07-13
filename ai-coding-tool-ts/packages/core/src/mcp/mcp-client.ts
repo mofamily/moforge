@@ -24,16 +24,30 @@ import type {
   CallToolResult,
 } from './mcp-types';
 
+/** MCP 协议版本，initialize 握手时协商 */
 const PROTOCOL_VERSION = '2024-11-05';
 
+/**
+ * MCP 客户端：在 transport（stdio + JSON-RPC）之上提供协议级操作。
+ *
+ * 负责握手（initialize）、列举工具（tools/list）、调用工具（tools/call），
+ * 并维护连接状态与服务端版本信息。
+ */
 export class McpClient {
+  /** 服务器名称（配置 key，用于日志与工具前缀） */
   readonly name: string;
+  /** 启动命令（如 npx -y @mcp/server-filesystem /workspace） */
   readonly command: string;
+  /** 底层 stdio 传输层 */
   private transport: McpStdioTransport;
+  /** 是否已成功完成握手 */
   private connected = false;
+  /** 服务端名称（握手后填充） */
   private serverName = '';
+  /** 服务端版本（握手后填充） */
   private serverVersion = '';
 
+  /** 创建客户端并实例化传输层（尚未连接，需先 connect） */
   constructor(name: string, command: string) {
     this.name = name;
     this.command = command;
@@ -89,10 +103,12 @@ export class McpClient {
     await this.transport.stop();
   }
 
+  /** 是否已连接（握手成功后为真） */
   isConnected(): boolean {
     return this.connected;
   }
 
+  /** 返回服务端标识 "name vVersion"，用于日志展示 */
   getServerInfo(): string {
     return `${this.serverName} v${this.serverVersion}`;
   }

@@ -1,6 +1,24 @@
+/**
+ * Git 扩展工具集
+ *
+ * 在基础 Git 工具之上提供更高级的协作能力：
+ * - git_branch:   分支管理（list/create/switch/create_and_switch）
+ * - git_push:     推送到远程，并可尝试创建 MR/PR（危险操作，需用户确认）
+ */
+
 import { execSync } from 'child_process';
 import type { Tool } from '../index';
 
+/**
+ * 在指定目录下执行 git 命令，返回 stdout/stderr。
+ *
+ * 与 git-tools 的 runGit 不同，这里同时返回 stderr，
+ * 便于上层根据 `fatal`/`error` 关键字判断推送等命令是否真正成功。
+ *
+ * @param cwd - 命令执行目录（项目根目录）
+ * @param args - git 子命令字符串（如 'push origin main'）
+ * @returns 标准输出与标准错误（失败时也包含错误信息，不抛异常）
+ */
 function runGit(cwd: string, args: string): { stdout: string; stderr: string } {
   try {
     const r = execSync(`git ${args}`, { cwd, timeout: 15000, encoding: 'utf-8' });
@@ -10,6 +28,12 @@ function runGit(cwd: string, args: string): { stdout: string; stderr: string } {
   }
 }
 
+/**
+ * git_branch - 分支管理（moderate）。
+ *
+ * 支持 list / create / switch / create_and_switch 四种操作；
+ * create 与 switch 系列操作需要传入 name，缺少则报错。
+ */
 export const gitBranchTool: Tool = {
   definition: {
     type: 'function',
@@ -69,6 +93,13 @@ export const gitBranchTool: Tool = {
   },
 };
 
+/**
+ * git_push - 推送到远程（dangerous，需用户确认）。
+ *
+ * 支持 push / push_upstream / create_mr 三种操作。
+ * create_mr 会先推送并尽量用 GitLab（`-o merge_request.create`）或
+ * GitHub CLI（`gh pr create`）创建合并请求，失败则回退为仅推送。
+ */
 export const gitPushTool: Tool = {
   definition: {
     type: 'function',
@@ -147,6 +178,11 @@ export const gitPushTool: Tool = {
   },
 };
 
+/**
+ * 创建所有 Git 扩展工具。
+ *
+ * @returns Git 扩展工具数组（branch / push）
+ */
 export function createGitExtendedTools(): Tool[] {
   return [gitBranchTool, gitPushTool];
 }

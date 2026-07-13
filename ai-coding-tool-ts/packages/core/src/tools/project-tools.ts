@@ -1,8 +1,32 @@
+/**
+ * 项目与进程工具集
+ *
+ * 进程类：
+ * - background_terminal: 后台启动长运行命令，返回进程 ID
+ * - process_kill:        终止后台进程
+ * - process_list:        列出后台进程
+ *
+ * 工程类（自动检测语言/包管理器）：
+ * - build / install_deps / test / lint / typecheck / project_detect
+ */
+
 import { spawn, execSync } from 'child_process';
 import type { Tool } from '../index';
 
+/** 记录由 background_terminal 启动的后台进程：进程 ID → PID 与启动时间 */
 const activeProcesses = new Map<string, { pid: number; startTime: number }>();
 
+/**
+ * 通过 bash -c 执行命令并返回 stdout/stderr/退出码。
+ *
+ * 使用 spawn 流式收集输出，并对 stdout/stderr 做尾部截断，
+ * 防止超长输出撑爆上下文（stdout 保留末尾 8000 字符，stderr 2000 字符）。
+ *
+ * @param command - 要执行的 Shell 命令
+ * @param cwd - 工作目录
+ * @param timeout - 超时时间（毫秒）
+ * @returns 标准输出、标准错误与退出码（异常时为 -1）
+ */
 function runCommand(command: string, cwd: string, timeout: number): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve) => {
     const child = spawn('bash', ['-c', command], { cwd, timeout, env: { ...process.env, FORCE_COLOR: '0' } });
@@ -15,6 +39,12 @@ function runCommand(command: string, cwd: string, timeout: number): Promise<{ st
   });
 }
 
+/**
+ * background_terminal - 后台启动长运行命令（moderate，需确认）。
+ *
+ * 以 detached 方式脱离父进程运行（如 dev server、数据库），
+ * 立即返回进程 ID 供后续 process_kill / process_list 使用。
+ */
 export const backgroundTerminalTool: Tool = {
   definition: {
     type: 'function',
@@ -58,6 +88,11 @@ export const backgroundTerminalTool: Tool = {
   },
 };
 
+/**
+ * process_kill - 终止后台进程（moderate，需确认）。
+ *
+ * 先向进程组发送 SIGTERM，失败再回退 SIGKILL，并清理注册表记录。
+ */
 export const processKillTool: Tool = {
   definition: {
     type: 'function',
@@ -92,6 +127,11 @@ export const processKillTool: Tool = {
   },
 };
 
+/**
+ * process_list - 列出所有后台进程（safe）。
+ *
+ * 展示各后台进程的 PID 与已运行时长。
+ */
 export const processListTool: Tool = {
   definition: {
     type: 'function',
@@ -113,6 +153,12 @@ export const processListTool: Tool = {
   },
 };
 
+/**
+ * build - 构建项目（moderate）。
+ *
+ * 自动检测项目类型（Node/Maven/Gradle/Go/Rust/Python）选择构建命令，
+ * 也可通过 custom 参数覆盖。
+ */
 export const buildTool: Tool = {
   definition: {
     type: 'function',
@@ -177,6 +223,12 @@ export const buildTool: Tool = {
   },
 };
 
+/**
+ * install_deps - 安装项目依赖（moderate）。
+ *
+ * 根据 lock 文件/项目配置自动选择包管理器与安装命令，
+ * 支持 global 全局安装与 packages 指定包名。
+ */
 export const installDepsTool: Tool = {
   definition: {
     type: 'function',
@@ -232,6 +284,12 @@ export const installDepsTool: Tool = {
   },
 };
 
+/**
+ * test - 运行项目测试（safe）。
+ *
+ * 自动检测测试框架（jest/vitest/maven/go test/cargo test/pytest 等），
+ * 支持 filter 筛选指定文件或用例。
+ */
 export const testTool: Tool = {
   definition: {
     type: 'function',
@@ -283,6 +341,12 @@ export const testTool: Tool = {
   },
 };
 
+/**
+ * lint - 运行代码检查（safe）。
+ *
+ * 自动检测 linter（eslint/checkstyle/golangci-lint/ruff 等），
+ * 返回诊断信息（文件、行号、级别、消息）。
+ */
 export const lintTool: Tool = {
   definition: {
     type: 'function',
@@ -334,6 +398,11 @@ export const lintTool: Tool = {
   },
 };
 
+/**
+ * typecheck - 运行类型检查（safe）。
+ *
+ * 自动检测类型检查器（tsc/mypy/go vet 等），返回类型错误列表。
+ */
 export const typecheckTool: Tool = {
   definition: {
     type: 'function',
@@ -379,6 +448,12 @@ export const typecheckTool: Tool = {
   },
 };
 
+/**
+ * project_detect - 检测项目技术栈（safe）。
+ *
+ * 扫描常见配置文件（package.json/pom.xml/go.mod/Cargo.toml 等），
+ * 返回语言、框架、包管理器与可用脚本等信息，建议 Agent 在操作前先调用。
+ */
 export const projectDetectTool: Tool = {
   definition: {
     type: 'function',
@@ -475,10 +550,20 @@ export const projectDetectTool: Tool = {
   },
 };
 
+/**
+ * 创建进程管理类工具。
+ *
+ * @returns 进程工具数组（background_terminal / process_kill / process_list）
+ */
 export function createProcessTools(): Tool[] {
   return [backgroundTerminalTool, processKillTool, processListTool];
 }
 
+/**
+ * 创建工程类工具。
+ *
+ * @returns 工程工具数组（build / install_deps / test / lint / typecheck / project_detect）
+ */
 export function createProjectTools(): Tool[] {
   return [buildTool, installDepsTool, testTool, lintTool, typecheckTool, projectDetectTool];
 }

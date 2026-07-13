@@ -19,22 +19,29 @@ import * as path from "path";
 import { promises as fs } from "fs";
 
 interface CollectionDoc {
+  /** 文档唯一 ID */
   id: string;
+  /** 命名向量集合，如 { embedding: number[] } */
   vectors: Record<string, number[]>;
+  /** 附加标量字段（filePath/startLine/timestamp 等） */
   fields?: Record<string, string | number>;
 }
 
 interface FieldDef {
+  /** 字段名 */
   name: string;
+  /** 字段数据类型（ZVecDataType 枚举值） */
   dataType: number;
 }
 
+/** 代码集合的标量字段定义（文件路径 + 行号范围） */
 const CODE_FIELDS: FieldDef[] = [
   { name: "filePath", dataType: ZVecDataType.STRING },
   { name: "startLine", dataType: ZVecDataType.INT32 },
   { name: "endLine", dataType: ZVecDataType.INT32 },
 ];
 
+/** 会话集合的标量字段定义（会话/轮次/角色/时间/内容） */
 const SESSION_FIELDS: FieldDef[] = [
   { name: "sessionId", dataType: ZVecDataType.STRING },
   { name: "turnId", dataType: ZVecDataType.INT32 },
@@ -45,18 +52,36 @@ const SESSION_FIELDS: FieldDef[] = [
 
 export { CODE_FIELDS, SESSION_FIELDS };
 
+/**
+ * 向量集合生命周期管理器 — 封装 @zvec/zvec 的原生 Collection 操作。
+ *
+ * 负责集合的创建/打开、文档插入、相似度查询、优化与删除，
+ * 并以内存 Map 缓存已打开的集合句柄。
+ */
 export class CollectionManager {
+  /** 集合持久化根目录 */
   private basePath: string;
+  /** 已打开的集合句柄缓存：name → collection */
   private collections: Map<string, any> = new Map();
 
   constructor(basePath: string) {
     this.basePath = basePath;
   }
 
+  /** 拼接集合在磁盘上的存储路径 */
   private getPath(name: string): string {
     return path.join(this.basePath, name);
   }
 
+  /**
+   * 获取已打开的集合，或按 schema 创建并打开。
+   *
+   * @param name 集合名
+   * @param dimension 向量维度（需与 embeddingProvider 一致）
+   * @param metricType 距离度量，默认 COSINE
+   * @param fields 标量字段定义，代码集合默认 CODE_FIELDS
+   * @returns 集合句柄
+   */
   async getOrCreate(
     name: string,
     dimension: number,
@@ -94,6 +119,13 @@ export class CollectionManager {
     return collection;
   }
 
+  /**
+   * 向集合批量插入文档。
+   *
+   * @param name 集合名（需已 getOrCreate）
+   * @param docs 待插入文档
+   * @throws 集合不存在时抛出错误
+   */
   async insert(name: string, docs: CollectionDoc[]): Promise<void> {
     const collection = this.collections.get(name);
     if (!collection) {
@@ -109,6 +141,15 @@ export class CollectionManager {
     }
   }
 
+  /**
+   * 在集合内做向量相似度查询（Cosine top-K）。
+   *
+   * @param name 集合名
+   * @param vector 查询向量
+   * @param topk 返回的最大结果数
+   * @returns 命中文档（含 id/score/vectors/fields）
+   * @throws 集合不存在时抛出错误
+   */
   async query(
     name: string,
     vector: number[],
@@ -119,6 +160,7 @@ export class CollectionManager {
       throw new Error(`Collection "${name}" not found`);
     }
 
+    // 在 "embedding" 字段上做向量检索
     const results = collection.querySync({
       fieldName: "embedding",
       vector,
@@ -133,6 +175,7 @@ export class CollectionManager {
     }));
   }
 
+  /** 触发集合优化（重建索引/压缩），提升后续查询性能 */
   async optimize(name: string): Promise<void> {
     const collection = this.collections.get(name);
     if (collection) {
@@ -140,16 +183,23 @@ export class CollectionManager {
     }
   }
 
+  /**
+   * 删除集合：移除缓存句柄并递归删除磁盘目录。
+   *
+   * @param name 集合名
+   */
   async drop(name: string): Promise<void> {
     const dirPath = this.getPath(name);
     this.collections.delete(name);
     await fs.rm(dirPath, { recursive: true, force: true });
   }
 
+  /** 获取缓存中的集合句柄，未打开时返回 null */
   getCollection(name: string): any | null {
     return this.collections.get(name) || null;
   }
 
+  /** 返回当前已打开的集合名称列表 */
   listNames(): string[] {
     return Array.from(this.collections.keys());
   }

@@ -26,12 +26,19 @@ const DB_PATH = path.join(os.homedir(), '.ai-coding-tool', 'sessions.db');
  * 会话元数据（不含完整消息）
  */
 export interface SessionMeta {
+  /** 会话唯一 ID */
   id: string;
+  /** 会话显示名称 */
   name: string;
+  /** 关联的项目（工作区）路径 */
   projectPath: string;
+  /** 该会话使用的模型标识 */
   model: string;
+  /** 创建时间（ISO 字符串） */
   createdAt: string;
+  /** 最近更新时间（ISO 字符串） */
   updatedAt: string;
+  /** 消息条数（仅统计 user 轮） */
   messageCount: number;
 }
 
@@ -43,6 +50,7 @@ export interface SessionMeta {
  * - messages: 对话消息，外键关联到 conversations
  */
 export class SessionManager {
+  /** better-sqlite3 数据库连接（同步 API） */
   private db: Database.Database;
 
   constructor(dbPath?: string) {
@@ -435,6 +443,11 @@ export class SessionManager {
   // Task Plan CRUD
   // ============================================================
 
+  /**
+   * 保存/更新一个任务计划（task_plans 表）。
+   *
+   * 通过 INSERT OR REPLACE 实现幂等写入；若状态为 running 则同时记录 started_at。
+   */
   saveTaskPlan(plan: {
     id: string; sessionId: string; userMessage: string; goal: string; scope: string;
     constraints: string[]; stepsCount: number; status: string;
@@ -453,6 +466,11 @@ export class SessionManager {
     );
   }
 
+  /**
+   * 批量保存某计划的步骤（task_steps 表）。
+   *
+   * 在事务中写入，支持嵌套步骤字段（parentStepId/depth/path）。
+   */
   saveTaskSteps(planId: string, steps: Array<{
     id: string; index: number; title: string; description: string;
     safety: string; complexity: string; dependencies: string[];
@@ -479,6 +497,11 @@ export class SessionManager {
     insertAll();
   }
 
+  /**
+   * 局部更新任务计划字段（状态、当前步骤索引、起止时间）。
+   *
+   * 仅拼接调用方提供的字段，避免覆盖未传字段。
+   */
   updateTaskPlan(id: string, updates: {
     status?: string; currentStepIndex?: number; completedAt?: string; startedAt?: string;
   }): void {
@@ -493,6 +516,11 @@ export class SessionManager {
     this.db.prepare(`UPDATE task_plans SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
   }
 
+  /**
+   * 局部更新单个步骤字段（状态、结果摘要、错误信息、工具调用、起止时间）。
+   *
+   * 与 updateTaskPlan 同为动态 SET 拼接，只更新传入字段。
+   */
   updateTaskStep(id: string, updates: {
     status?: string; resultSummary?: string; errorMessage?: string;
     toolCallsJson?: string; startedAt?: string; completedAt?: string;
@@ -510,6 +538,11 @@ export class SessionManager {
     this.db.prepare(`UPDATE task_steps SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
   }
 
+  /**
+   * 批量插入步骤产生的工具调用记录（task_tool_calls 表）。
+   *
+   * 单事务写入，用于审计与回放每一步执行了哪些工具。
+   */
   batchInsertToolCalls(calls: Array<{
     id: string; stepId: string; planId: string; toolName: string;
     requestJson: string; responseJson: string; status: string; durationMs: number;
@@ -529,6 +562,9 @@ export class SessionManager {
     insertAll();
   }
 
+  /**
+   * 按 ID 获取任务计划详情，反序列化 constraints_json 等 JSON 字段。
+   */
   getTaskPlan(planId: string): {
     id: string; sessionId: string; userMessage: string; goal: string; scope: string;
     constraints: string[]; stepsCount: number; status: string; currentStepIndex: number;
@@ -555,12 +591,18 @@ export class SessionManager {
     };
   }
 
+  /**
+   * 获取某计划的所有步骤（按 step_index 排序）。
+   */
   getTaskSteps(planId: string): unknown[] {
     return this.db.prepare(
       `SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`
     ).all(planId) as unknown[];
   }
 
+  /**
+   * 获取某会话最新（最近创建）的任务计划摘要。
+   */
   getLatestTaskPlan(sessionId: string): {
     id: string; sessionId: string; status: string; currentStepIndex: number;
     stepsCount: number; startedAt?: string; completedAt?: string;
@@ -581,12 +623,18 @@ export class SessionManager {
     };
   }
 
+  /**
+   * 获取某计划的全部工具调用记录（按时间正序）。
+   */
   getTaskToolCalls(planId: string): unknown[] {
     return this.db.prepare(
       `SELECT * FROM task_tool_calls WHERE plan_id = ? ORDER BY created_at ASC`
     ).all(planId) as unknown[];
   }
 
+  /**
+   * 获取某会话最新计划的完整快照（计划 + 步骤 + 工具调用），用于 UI 恢复渲染。
+   */
   getLatestTaskSnapshot(sessionId: string): {
     plan: {
       id: string; sessionId: string; status: string; currentStepIndex: number;

@@ -32,6 +32,7 @@ import type { Tool, ToolDefinition as AIToolDef } from '../index';
 const PROXY_PREFIX = 'mcp_';
 
 export class McpManager {
+  /** 已创建（可能未连接成功）的 MCP 客户端，按服务器名索引 */
   private clients: Map<string, McpClient> = new Map();
 
   /**

@@ -1,3 +1,11 @@
+/**
+ * project-context.ts - 项目上下文管理
+ *
+ * 探测当前工作区的技术栈类型（node/java/python/go/...），
+ * 解析项目规则文件（.aitoolrc / .cursorrules），
+ * 并构建可供模型检索的本地文件索引。
+ */
+
 import { promises as fs } from 'fs';
 import path from 'path';
 import type { ProjectInfo, FileContext } from '../index';
@@ -73,6 +81,10 @@ function parseAitoolrc(content: string): AitoolrcConfig {
   return config;
 }
 
+/**
+ * 文件标记 → 项目类型 的映射，用于顶层目录快速探测。
+ * 含通配符（如 *.csproj）的项按后缀匹配，其余按精确文件名匹配。
+ */
 const PROJECT_MARKERS: Record<string, string> = {
   'package.json': 'node',
   'pom.xml': 'java',
@@ -90,12 +102,26 @@ const PROJECT_MARKERS: Record<string, string> = {
   '*.sln': 'dotnet',
 };
 
+/**
+ * 项目上下文管理器 — 探测项目类型、读取规则、构建文件索引。
+ *
+ * 典型流程：detectProject() 识别语言与依赖；
+ * loadAitoolrc()/loadProjectRules() 读取行为与安全规则；
+ * findRelevantFiles() 按关键词检索相关文件，作为上下文提供给模型。
+ */
 export class ProjectContextManager {
+  /** 项目根路径（已 path.resolve 绝对化） */
   private rootPath: string;
+  /** 已探测到的项目信息，命中后缓存以避免重复 IO */
   private projectInfo: ProjectInfo | null = null;
+  /** 相对路径 → 文件内容 的内存索引，供 findRelevantFiles 检索 */
   private fileIndex: Map<string, string> = new Map();
+  /** 解析后的 .gitignore 忽略规则（相对路径片段） */
   private gitignorePatterns: string[] = [];
 
+  /**
+   * @param rootPath 项目根目录，默认当前工作目录
+   */
   constructor(rootPath: string = process.cwd()) {
     this.rootPath = path.resolve(rootPath);
   }
@@ -266,8 +292,10 @@ export class ProjectContextManager {
       let relevance = 0;
       const lower = filePath.toLowerCase();
       for (const kw of keywords) {
+        // 路径/文件名命中关键词：累加较小权重
         if (lower.includes(kw)) relevance += 0.3;
       }
+      // 文件内容整体命中原始 query：权重更高
       if (content.toLowerCase().includes(query.toLowerCase())) relevance += 0.5;
       if (relevance > 0) {
         results.push({ path: filePath, content: content.substring(0, 2000), relevance: Math.min(relevance, 1), tokens: Math.ceil(content.length / 3) });

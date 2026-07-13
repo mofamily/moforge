@@ -1,9 +1,25 @@
+/**
+ * 任务管理工具集
+ *
+ * 用于跟踪多步骤复杂开发任务的执行力：
+ * - task_create: 创建任务清单，返回清单 ID
+ * - task_update: 更新清单中任务的状态/描述
+ *
+ * 任务清单保存在内存（Map）中，便于 Agent 在多次工具调用间共享进度。
+ */
+
 import type { Tool } from '../index';
 
+/** 内存中的任务清单存储：清单 ID → 任务项数组 */
 const taskStore = new Map<string, Array<{
   id: string; content: string; status: string; priority: string;
 }>>();
 
+/**
+ * task_create - 创建任务清单（safe）。
+ *
+ * 为每个任务生成 `{清单ID}_{序号}` 形式的唯一 ID，供 task_update 引用。
+ */
 export const taskCreateTool: Tool = {
   definition: {
     type: 'function',
@@ -53,6 +69,11 @@ export const taskCreateTool: Tool = {
   },
 };
 
+/**
+ * task_update - 更新任务清单状态（safe）。
+ *
+ * 按任务 ID 就地修改 status/content，并汇总各状态计数与完成进度返回。
+ */
 export const taskUpdateTool: Tool = {
   definition: {
     type: 'function',
@@ -113,6 +134,11 @@ export const taskUpdateTool: Tool = {
   },
 };
 
+/**
+ * 创建任务管理工具。
+ *
+ * @returns 任务工具数组（task_create / task_update）
+ */
 export function createTaskTools(): Tool[] {
   return [taskCreateTool, taskUpdateTool];
 }

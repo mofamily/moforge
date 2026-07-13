@@ -68,6 +68,12 @@ export const LLM_PROVIDERS = {
 
 export type LLMProviderName = keyof typeof LLM_PROVIDERS | 'anthropic';
 
+/**
+ * 解析 Ollama 服务地址。
+ *
+ * 读取 OLLAMA_HOST 环境变量，自动补全协议前缀与 /v1 后缀，
+ * 使其兼容 OpenAI 客户端（如 "localhost:11434" → "http://localhost:11434/v1"）。
+ */
 function getOllamaBaseURL(): string {
   const host = process.env.OLLAMA_HOST || 'localhost:11434';
   // 如果用户配置了 OLLAMA_HOST 但没有协议前缀，自动补充
@@ -86,7 +92,9 @@ function getOllamaBaseURL(): string {
  * 3. 系统提示词 (system prompt) 定义 AI 助手的角色和行为约束
  */
 export class OpenAICompatibleProvider implements LLMProvider {
+  /** openai 官方客户端（仅需改 baseURL 即可对接各厂商） */
   private client: OpenAI;
+  /** 当前默认模型名（构造时由服务商预设或显式传入） */
   private modelName: string;
 
   /**

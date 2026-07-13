@@ -1,12 +1,29 @@
 import type { EmbeddingProvider } from '../rag/embedding-provider';
 import type { ConversationThread, LLMProvider } from '../index';
 
+/**
+ * 话题检测器 — 判断新消息应归入既有话题还是开新话题。
+ *
+ * 将消息与各活跃话题摘要做余弦相似度比较：
+ * 相似度 >= match 阈值（默认 0.7）归入最相似话题；
+ * 相似度 < new 阈值（默认 0.4）判定为新话题；
+ * 介于两者之间时回退到最近活跃话题。
+ */
 export class TopicDetector {
+  /** 文本向量化提供者 */
   private embeddingProvider: EmbeddingProvider;
+  /** 归入既有话题所需的相似度下限（默认 0.7） */
   private similarityThreshold: number;
+  /** 判定为新话题的相似度上限（默认 0.4） */
   private newTopicThreshold: number;
+  /** 话题摘要向量缓存：threadId → 向量，避免重复 embedding */
   private summaryEmbeddings = new Map<string, number[]>();
 
+  /**
+   * @param provider 文本向量化提供者
+   * @param thresholds.match 归入阈值，默认 0.7
+   * @param thresholds.new 新话题阈值，默认 0.4
+   */
   constructor(
     provider: EmbeddingProvider,
     thresholds?: { match?: number; new?: number }
@@ -16,6 +33,16 @@ export class TopicDetector {
     this.newTopicThreshold = thresholds?.new ?? 0.4;
   }
 
+  /**
+   * 检测消息应归属的话题。
+   *
+   * 决策三分支：相似度 >= match 归入最相似话题；
+   * < new 判定为新话题；中间值回退到最近活跃话题。
+   *
+   * @param message 当前用户消息
+   * @param threads 候选话题列表（通常取活跃话题）
+   * @returns 命中话题 ID、是否新话题、置信度
+   */
   async detect(
     message: string,
     threads: ConversationThread[]
@@ -51,10 +78,12 @@ export class TopicDetector {
       }
     }
 
+    // 高相似度：归入最相似话题
     if (bestSimilarity >= this.similarityThreshold) {
       return { threadId: bestThreadId, isNewThread: false, confidence: bestSimilarity };
     }
 
+    // 低相似度：判定为新话题
     if (bestSimilarity < this.newTopicThreshold && threads.length > 0) {
       return { isNewThread: true, confidence: 1 - bestSimilarity };
     }
@@ -70,6 +99,15 @@ export class TopicDetector {
     };
   }
 
+  /**
+   * 为新话题生成简短中文名称（限 10 字以内）。
+   *
+   * 失败安全：LLM 调用异常时回退为「新话题」。
+   *
+   * @param firstMessage 话题首条消息（用于提炼名称）
+   * @param provider LLM Provider
+   * @returns 话题名称
+   */
   async generateName(
     firstMessage: string,
     provider: LLMProvider
@@ -87,6 +125,13 @@ export class TopicDetector {
     }
   }
 
+  /**
+   * 计算两向量的余弦相似度，范围 [-1, 1]。
+   *
+   * @param a 向量 A
+   * @param b 向量 B
+   * @returns 余弦相似度；任一向量为零向量时返回 0
+   */
   private cosineSimilarity(a: number[], b: number[]): number {
     let dot = 0;
     let normA = 0;

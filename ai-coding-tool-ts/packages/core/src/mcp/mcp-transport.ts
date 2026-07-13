@@ -11,13 +11,25 @@
 import { spawn, ChildProcess } from 'child_process';
 import type { JsonRpcRequest, JsonRpcResponse, JsonRpcNotification, JsonRpcMessage } from './mcp-types';
 
+/** JSON-RPC 协议版本号 */
 const JSON_RPC_VERSION = '2.0';
 
+/**
+ * MCP Stdio Transport：通过子进程 stdio 与 MCP 服务器通信。
+ *
+ * 负责：spawn 子进程、按 "Content-Type 头 + 空行 + JSON\n" 帧格式收发、
+ * 用自增 id 把请求与响应配对、解析通知。所有请求默认 30s 超时。
+ */
 export class McpStdioTransport {
+  /** MCP 服务器子进程（stdio 管道通信） */
   private proc: ChildProcess | null = null;
+  /** 自增请求 ID 生成器，用于匹配请求/响应 */
   private requestId = 0;
+  /** 进行中的请求：id → resolve/reject，响应到达或超时后移除 */
   private pending: Map<number, { resolve: (r: JsonRpcResponse) => void; reject: (e: Error) => void }> = new Map();
+  /** 未解析完整的 stdin 缓冲，按帧边界切割 */
   private buffer = '';
+  /** 服务端主动推送的通知处理器（可选） */
   private notificationHandler?: (msg: JsonRpcNotification) => void;
 
   /** 启动子进程并建立 stdio 通信 */
@@ -87,6 +99,7 @@ export class McpStdioTransport {
 
   // ---- 数据解析 ----
 
+  /** 累积 stdin 数据，按空行后的 \n 切分完整 JSON-RPC 帧并分发 */
   private handleData(data: string): void {
     this.buffer += data;
     // 解析以 \n 分隔的完整帧
@@ -110,6 +123,12 @@ export class McpStdioTransport {
     }
   }
 
+  /**
+   * 分发一条 JSON-RPC 消息：
+   * - 含 result：成功响应，唤醒对应 pending
+   * - 含 error：错误响应，同样唤醒 pending 由调用方检查 error 字段
+   * - 无 id 的 method：服务端通知，转交 notificationHandler
+   */
   private dispatch(msg: JsonRpcMessage): void {
     if ('id' in msg && 'result' in msg) {
       // 成功响应
@@ -131,12 +150,13 @@ export class McpStdioTransport {
     }
   }
 
+  /** 日志（当前静默，避免污染 stdout 管道） */
   private log(tag: string, message: string): void {
     // 静默日志，避免污染 stdout
   }
 }
 
-/** 解析 shell 命令字符串为 [cmd, ...args] */
+/** 解析 shell 命令字符串为 [cmd, ...args]，支持单/双引号包裹的参数 */
 function parseCommand(cmd: string): string[] {
   const parts: string[] = [];
   let current = '';

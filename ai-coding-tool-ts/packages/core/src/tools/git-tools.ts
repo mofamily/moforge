@@ -1,6 +1,29 @@
+/**
+ * Git 工具集
+ *
+ * 提供常用的 Git 操作能力：
+ * - git_status:   查看仓库当前状态
+ * - git_diff:     查看工作区/暂存区的更改
+ * - git_log:      查看提交历史
+ * - git_commit:   创建提交（危险操作，需用户确认）
+ *
+ * 所有命令都在 workspacePath（项目根目录）下执行，
+ * 通过 execSync 同步调用 git CLI，超时 30 秒。
+ */
+
 import { execSync } from 'child_process';
 import type { Tool } from '../index';
 
+/**
+ * 在指定工作目录下执行 git 命令。
+ *
+ * 统一封装 git CLI 调用，失败时返回可读的错误信息而非抛出异常，
+ * 便于上层工具把错误回传给 LLM。
+ *
+ * @param args - git 子命令及参数数组（如 ['status', '--short']）
+ * @param workspacePath - 命令执行的工作目录（项目根目录）
+ * @returns 命令的标准输出（去除首尾空白），失败返回错误描述
+ */
 function runGit(args: string[], workspacePath: string): string {
   try {
     const result = execSync(`git ${args.join(' ')}`, {
@@ -16,6 +39,11 @@ function runGit(args: string[], workspacePath: string): string {
   }
 }
 
+/**
+ * git_status - 查看 Git 仓库当前状态（safe）。
+ *
+ * 使用 `git status --short` 输出简洁状态，适合 Agent 快速判断有哪些改动。
+ */
 export const gitStatusTool: Tool = {
   definition: {
     type: 'function',
@@ -37,6 +65,12 @@ export const gitStatusTool: Tool = {
   }),
 };
 
+/**
+ * git_diff - 查看 Git 仓库的更改（safe）。
+ *
+ * 默认查看未暂存的更改；支持只查看已暂存（`--staged`）或指定文件。
+ * 输出超过 5000 字符时截断，避免超长 diff 撑爆上下文。
+ */
 export const gitDiffTool: Tool = {
   definition: {
     type: 'function',
@@ -70,6 +104,11 @@ export const gitDiffTool: Tool = {
   },
 };
 
+/**
+ * git_log - 查看 Git 提交历史（safe）。
+ *
+ * 输出按 `--oneline --decorate` 精简展示；count 上限 50 防止输出过长。
+ */
 export const gitLogTool: Tool = {
   definition: {
     type: 'function',
@@ -103,6 +142,12 @@ export const gitLogTool: Tool = {
   },
 };
 
+/**
+ * git_commit - 创建 Git 提交（dangerous，需用户确认）。
+ *
+ * 提交前会先 `git add` 暂存目标文件（不传 files 则 `git add -A` 暂存全部）。
+ * 提交信息中的双引号会转义，避免 shell 注入导致提交命令变形。
+ */
 export const gitCommitTool: Tool = {
   definition: {
     type: 'function',
@@ -152,6 +197,11 @@ export const gitCommitTool: Tool = {
   },
 };
 
+/**
+ * 创建所有 Git 基础工具。
+ *
+ * @returns Git 工具数组（status / diff / log / commit）
+ */
 export function createGitTools(): Tool[] {
   return [gitStatusTool, gitDiffTool, gitLogTool, gitCommitTool];
 }

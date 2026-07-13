@@ -1,6 +1,22 @@
+/**
+ * 网络工具集
+ *
+ * - web_fetch:   抓取指定 URL 的纯文本内容
+ * - web_search:  通过 DuckDuckGo 搜索公开网页
+ */
+
 import { execSync } from 'child_process';
 import type { Tool } from '../index';
 
+/**
+ * 用 curl 抓取 URL 内容并截取前 8000 字符。
+ *
+ * 失败（网络错误、超时等）不抛异常，而是返回可读的错误字符串，
+ * 便于上层工具把结果直接回传给 LLM。
+ *
+ * @param url - 目标网页 URL
+ * @returns 网页纯文本（最多 8000 字符），失败返回错误描述
+ */
 function fetchURL(url: string): string {
   try {
     const result = execSync(
@@ -15,6 +31,11 @@ function fetchURL(url: string): string {
   }
 }
 
+/**
+ * web_fetch - 抓取网页内容（moderate）。
+ *
+ * 仅允许 http/https 协议，抓取结果截断到 8000 字符防止上下文溢出。
+ */
 export const webFetchTool: Tool = {
   definition: {
     type: 'function',
@@ -45,6 +66,11 @@ export const webFetchTool: Tool = {
   },
 };
 
+/**
+ * web_search - 搜索公开网页（safe）。
+ *
+ * 通过 DuckDuckGo HTML 接口检索，提取结果片段与链接，最多展示 20 条。
+ */
 export const webSearchTool: Tool = {
   definition: {
     type: 'function',
@@ -87,6 +113,11 @@ export const webSearchTool: Tool = {
   },
 };
 
+/**
+ * 创建网络工具。
+ *
+ * @returns 网络工具数组（web_fetch / web_search）
+ */
 export function createWebTools(): Tool[] {
   return [webFetchTool, webSearchTool];
 }
