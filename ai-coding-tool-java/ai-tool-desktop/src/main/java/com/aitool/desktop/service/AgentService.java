@@ -17,6 +17,10 @@ import com.aitool.core.agent.AgentEvent;
 import com.aitool.core.agent.AgentEventHandler;
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.llm.OpenAICompatibleProvider;
+import com.aitool.core.llm.OpenAICompatibleEmbeddingProvider;
+import com.aitool.core.rag.RagService;
+import com.aitool.core.session.SessionManager;
+import com.aitool.core.session.SessionManagerPlanRecorder;
 import com.aitool.core.tools.ToolRegistry;
 import com.aitool.core.tools.BashTool;
 import com.aitool.core.tools.FileTools;
@@ -48,6 +52,9 @@ public class AgentService {
     private ConfigPersistence config;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
+    private SessionManager sessionManager;
+    private String currentSessionId;
+
     private String currentModel = "deepseek-chat";
     private String workspacePath = System.getProperty("user.dir");
 
@@ -78,6 +85,8 @@ public class AgentService {
 
     @SuppressWarnings("unchecked")
     private void loadConfig() {
+        this.sessionManager = new SessionManager();
+        this.currentSessionId = sessionManager.generateId();
         try {
             Map<String, Object> providerConfig = config.getActiveProvider();
             String providerId = (String) providerConfig.getOrDefault("id",
@@ -90,22 +99,40 @@ public class AgentService {
             currentModel = model;
             currentProvider = new OpenAICompatibleProvider(providerId, apiKey, model, baseURL);
 
-            agentLoop = new AgentLoopImpl(currentProvider, toolRegistry, model, 30, workspacePath);
-            agentLoop.setConfirmationCallback((toolName, message) -> {
-                // In desktop mode, we can show a dialog to confirm
-                // For now, auto-approve based on risk assessment
-                log.info("Confirmation requested for {}: {}", toolName, message);
-                return true;
-            });
+            agentLoop = buildAgent(currentProvider, providerId, apiKey, model, baseURL);
         } catch (Exception e) {
             log.error("Failed to load config", e);
 
             currentProvider = new OpenAICompatibleProvider("deepseek", "", "deepseek-chat",
                 "https://api.deepseek.com/v1");
-            agentLoop = new AgentLoopImpl(currentProvider, toolRegistry, "deepseek-chat", 30,
-                workspacePath);
-            agentLoop.setConfirmationCallback((toolName, message) -> true);
+            agentLoop = buildAgent(currentProvider, "deepseek", "", "deepseek-chat",
+                "https://api.deepseek.com/v1");
         }
+    }
+
+    /**
+     * 构建 AgentLoopImpl 并补齐 G5(真实 embedding + RAG) / G7(任务持久化) 接线。
+     * Ollama 无 embedding 端点时 embedder 工厂返回 null，跳过 RAG。
+     */
+    private AgentLoopImpl buildAgent(LLMProvider provider, String providerId, String apiKey,
+                                     String model, String baseURL) {
+        AgentLoopImpl loop = new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
+        // G5: 真实 embedding + RAG
+        OpenAICompatibleEmbeddingProvider embedder =
+                OpenAICompatibleEmbeddingProvider.create(providerId, apiKey, model, baseURL);
+        if (embedder != null) {
+            loop.setRagService(new RagService(embedder));
+        }
+        // G7: 任务持久化（计划/步骤/工具调用落库）
+        loop.setPlanRecorder(new SessionManagerPlanRecorder(sessionManager));
+        loop.setSessionId(currentSessionId);
+        loop.setConfirmationCallback((toolName, message) -> {
+            // In desktop mode, we can show a dialog to confirm
+            // For now, auto-approve based on risk assessment
+            log.info("Confirmation requested for {}: {}", toolName, message);
+            return true;
+        });
+        return loop;
     }
 
     public void setCallbacks(
@@ -208,9 +235,7 @@ public class AgentService {
             currentModel = model;
             currentProvider = new OpenAICompatibleProvider(providerId, apiKey, model,
                 baseURL);
-            agentLoop = new AgentLoopImpl(currentProvider, toolRegistry, model, 30,
-                workspacePath);
-            agentLoop.setConfirmationCallback((toolName, message) -> true);
+            agentLoop = buildAgent(currentProvider, providerId, apiKey, model, baseURL);
         } catch (Exception e) {
             log.error("Failed to switch provider", e);
         }

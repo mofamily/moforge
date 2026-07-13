@@ -9,6 +9,8 @@ import com.aitool.core.context.ProjectContextManager;
 import com.aitool.core.context.ProjectContextManager.AitoolrcConfig;
 import com.aitool.core.context.ProjectContextManager.RuleFileStatus;
 import com.aitool.core.session.SessionManager;
+import com.aitool.core.session.SessionManagerPlanRecorder;
+import com.aitool.core.rag.RagService;
 
 import org.jline.reader.*;
 import org.jline.reader.impl.completer.*;
@@ -158,6 +160,15 @@ public class ChatLoop {
         toolRegistry.registerAll(TaskTools.createAll());
         toolRegistry.registerAll(UtilityTools.createAll());
         AgentLoopImpl a = new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
+        // G5: 真实 embedding + RAG（Ollama 无 embedding 端点时跳过）
+        OpenAICompatibleEmbeddingProvider embedder =
+                OpenAICompatibleEmbeddingProvider.create(currentProviderName, currentApiKey, model, currentBaseURL);
+        if (embedder != null) {
+            a.setRagService(new RagService(embedder));
+        }
+        // G7: 任务持久化
+        a.setPlanRecorder(new SessionManagerPlanRecorder(sessionManager));
+        a.setSessionId(currentSessionId);
         a.setConfirmationCallback((toolName, message) -> {
             reader.getTerminal().writer().print(
                     ANSI_YELLOW + "\n[需要确认] " + message + "\n输入 y 批准，其他任意键拒绝: " + ANSI_RESET);

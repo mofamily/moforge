@@ -2,7 +2,11 @@ package com.aitool.web.service;
 
 import com.aitool.core.agent.*;
 import com.aitool.core.llm.LLMProvider;
+import com.aitool.core.llm.OpenAICompatibleEmbeddingProvider;
 import com.aitool.core.llm.OpenAICompatibleProvider;
+import com.aitool.core.rag.RagService;
+import com.aitool.core.session.SessionManager;
+import com.aitool.core.session.SessionManagerPlanRecorder;
 import com.aitool.core.planning.ExecutionPlan;
 import com.aitool.core.planning.IntentAnalyzer;
 import com.aitool.core.planning.TaskPlanner;
@@ -97,10 +101,26 @@ public class AgentWebService {
                 int toolTimeout = agentConfig != null ? agentConfig.getToolTimeout() : 120;
                 if (toolTimeout <= 0) toolTimeout = 120;
 
+                // G5: 构造真实 Embedding Provider 与 RAG 服务（Ollama 等无 embedding 时跳过）
+                OpenAICompatibleEmbeddingProvider embedder = OpenAICompatibleEmbeddingProvider.create(
+                        agentConfig != null && agentConfig.getProviderId() != null
+                                ? agentConfig.getProviderId() : "deepseek",
+                        agentConfig != null && agentConfig.getApiKey() != null
+                                ? agentConfig.getApiKey() : "",
+                        model,
+                        agentConfig != null && agentConfig.getBaseURL() != null
+                                ? agentConfig.getBaseURL() : "");
+                RagService ragService = embedder != null ? new RagService(embedder) : null;
+
                 AgentLoopImpl agentLoop = new AgentLoopImpl(
                         provider, toolRegistry, model, maxTurns,
                         System.getProperty("user.dir"));
                 agentLoop.setConfirmationCallback((toolName, confirmMsg) -> true);
+                // G5/G7: 接入 RAG 记忆与任务持久化
+                if (ragService != null) agentLoop.setRagService(ragService);
+                SessionManager sessionManager = new SessionManager();
+                agentLoop.setPlanRecorder(new SessionManagerPlanRecorder(sessionManager));
+                agentLoop.setSessionId(sessionId);
 
                 AgentEventHandler handler = createEventHandler(sessionId);
 
