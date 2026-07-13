@@ -16,7 +16,9 @@ import java.util.*;
  */
 public class ToolRegistry {
 
+    /** 已注册工具表：键为工具名，值为工具实例；用 LinkedHashMap 保持注册时的插入顺序 */
     private final Map<String, Tool> tools = new LinkedHashMap<>();
+    /** 危险操作执行前的用户确认回调；为 null 时跳过确认直接执行 */
     private ConfirmationCallback confirmationCallback;
 
     /**
@@ -79,6 +81,8 @@ public class ToolRegistry {
         }
 
         // 需要批准的操作用户确认
+        // 注：未注入确认回调时（confirmationCallback 为 null）不做拦截直接执行，
+        // 因此上层必须保证危险工具在运行时已配置回调，否则等同于跳过审批。
         if (tool.requiresApproval() && confirmationCallback != null) {
             String msg = "工具 \"" + name + "\" 需要确认执行: "
                     + (params != null ? params.toString() : "无参数");

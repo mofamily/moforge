@@ -6,8 +6,21 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 
+/**
+ * 环境探测与预览工具集 — 提供运行时环境检查与本地端口预览能力。
+ *
+ * <p>工具列表：
+ * - env_check: 检查 OS、各类运行时版本、GPU、磁盘、监听端口等
+ * - preview:   为本地端口请求一个可公开访问的预览 URL
+ * 两者均为只读探测，风险 SAFE，无需用户批准。</p>
+ */
 public class UtilityTools {
 
+    /**
+     * 创建工具集（env_check + preview）。
+     *
+     * @return 工具列表
+     */
     public static List<Tool> createAll() {
         return List.of(envCheck(), preview());
     }
@@ -15,6 +28,11 @@ public class UtilityTools {
     // ================================================================
     // env_check
     // ================================================================
+    /**
+     * 创建 env_check 工具：检查运行时环境（OS、Node/Python/Java/Go/Rust/Docker、GPU、磁盘、端口等）。风险 SAFE。
+     *
+     * @return env_check 工具实例
+     */
     public static Tool envCheck() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -99,6 +117,11 @@ public class UtilityTools {
     // ================================================================
     // preview
     // ================================================================
+    /**
+     * 创建 preview 工具：为本地端口请求一个可公开访问的预览 URL（需先以 background_terminal 启动服务）。风险 SAFE。
+     *
+     * @return preview 工具实例
+     */
     public static Tool preview() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -120,6 +143,7 @@ public class UtilityTools {
             @Override
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 int port = ((Number) params.get("port")).intValue();
+                // 端口范围校验：仅允许 1–65535 的合法 TCP 端口，避免越界或异常端口
                 if (port < 1 || port > 65535) return new ToolResult(false, "", "Invalid port number");
 
                 try {

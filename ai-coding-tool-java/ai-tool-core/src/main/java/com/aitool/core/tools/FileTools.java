@@ -28,6 +28,11 @@ public class FileTools {
     // ================================================================
     // read_file
     // ================================================================
+    /**
+     * 创建 read_file 工具：读取文件内容，支持按行分段（offset/limit）。风险 SAFE，无需批准。
+     *
+     * @return read_file 工具实例
+     */
     public static Tool readFile() {
         return new Tool() {
             @Override
@@ -88,6 +93,11 @@ public class FileTools {
     // ================================================================
     // write_file
     // ================================================================
+    /**
+     * 创建 write_file 工具：创建新文件或覆盖写入已有文件（风险 MODERATE，需批准）。
+     *
+     * @return write_file 工具实例
+     */
     public static Tool writeFile() {
         return new Tool() {
             @Override
@@ -131,6 +141,11 @@ public class FileTools {
     // ================================================================
     // edit_file
     // ================================================================
+    /**
+     * 创建 edit_file 工具：在文件中精确替换首个匹配的字符串（风险 MODERATE，需批准）。
+     *
+     * @return edit_file 工具实例
+     */
     public static Tool editFile() {
         return new Tool() {
             @Override
@@ -186,6 +201,11 @@ public class FileTools {
     // ================================================================
     // list_files
     // ================================================================
+    /**
+     * 创建 list_files 工具：列出目录下的文件与子目录（风险 SAFE，无需批准）。
+     *
+     * @return list_files 工具实例
+     */
     public static Tool listFiles() {
         return new Tool() {
             @Override
@@ -240,6 +260,11 @@ public class FileTools {
     // ================================================================
     // delete_file
     // ================================================================
+    /**
+     * 创建 delete_file 工具：删除指定文件，操作不可逆（风险 DANGEROUS，需批准）。
+     *
+     * @return delete_file 工具实例
+     */
     public static Tool deleteFile() {
         return new Tool() {
             @Override
@@ -284,6 +309,11 @@ public class FileTools {
     // 路径安全校验
     // ================================================================
 
+    /**
+     * 受保护的敏感路径模式。命中任意一个即视为访问凭据类文件（如 .git 配置、.env、.ssh 密钥、
+     * AWS/GCP 凭证、service-account 等），无论读/写/删操作一律拒绝，
+     * 避免 Agent 意外泄露或破坏用户凭证。
+     */
     private static final java.util.List<java.util.regex.Pattern> PROTECTED_PATTERNS = List.of(
         java.util.regex.Pattern.compile("/\\.git/config$"),
         java.util.regex.Pattern.compile("/\\.git-credentials$"),
@@ -303,6 +333,18 @@ public class FileTools {
         java.util.regex.Pattern.compile("/service-account\\.json$")
     );
 
+    /**
+     * 将用户提供的相对/绝对路径解析为受信任的绝对路径，并做安全校验后返回。
+     *
+     * <p>校验顺序：① 归一化后必须位于工作目录内（防路径穿越，如 ../ 逃逸）；
+     * ② 不得命中敏感凭据保护模式。任一校验失败抛 SecurityException，
+     * 调用方捕获后转为工具错误返回，从而阻断越权访问。</p>
+     *
+     * @param filePath      用户传入的文件路径（可为相对或绝对）
+     * @param workspacePath 项目工作目录（安全边界根）
+     * @return 通过校验的绝对路径
+     * @throws SecurityException 当路径越界或命中受保护模式时
+     */
     static Path resolveSafePath(String filePath, String workspacePath) {
         Path absolute = Path.of(filePath).isAbsolute()
                 ? Path.of(filePath).normalize()
@@ -311,11 +353,13 @@ public class FileTools {
         Path workspace = Path.of(workspacePath).normalize().toAbsolutePath();
         Path resolved = absolute.toAbsolutePath();
 
+        // 边界校验：归一化后的绝对路径必须以工作目录为前缀，否则视为路径穿越攻击
         if (!resolved.startsWith(workspace)) {
             throw new SecurityException("路径越界: \"" + filePath + "\" 不在工作目录内");
         }
 
         String pathStr = resolved.toString();
+        // 敏感路径拦截：匹配 .git/config、.env、.ssh 等凭据文件，禁止任何读写
         for (var pattern : PROTECTED_PATTERNS) {
             if (pattern.matcher(pathStr).find()) {
                 throw new SecurityException("受保护路径: \"" + pathStr + "\" — 含敏感凭据，禁止访问");

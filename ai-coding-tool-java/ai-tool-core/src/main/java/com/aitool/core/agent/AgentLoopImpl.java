@@ -37,12 +37,19 @@ import java.util.stream.Collectors;
  */
 public class AgentLoopImpl {
 
+    /** LLM 服务提供者（流式对话与 token 计数） */
     private final LLMProvider provider;
+    /** 工具注册表：持有全部本地工具与 MCP 代理工具 */
     private final ToolRegistry toolRegistry;
+    /** 使用的模型标识 */
     private final String model;
+    /** 单次会话允许的最大 ReAct 轮次，防止无限循环 */
     private final int maxTurns;
+    /** 上下文窗口 token 上限，超出后触发历史裁剪 */
     private final int maxContextTokens;
+    /** 单次工具调用超时（毫秒），超时视为执行失败 */
     private final long toolTimeoutMs;
+    /** 工作区根路径，工具在此范围内读写文件 */
     private final String workspacePath;
 
     /** 对话历史 */
@@ -50,30 +57,70 @@ public class AgentLoopImpl {
 
     /** 当前状态 */
     private int turns = 0;
+    /** 状态标识：idle/thinking/acting/planning/done/error */
     private String status = "idle";
+    /** 从 .aitoolrc 解析出的项目行为规则，注入系统提示词 */
     private String projectRules = null;
+    /** 解析后的 .aitoolrc 配置（行为、允许命令/路径等） */
     private AitoolrcConfig aitoolrc = null;
+    /** 项目上下文管理器：加载规则、检测项目类型 */
     private final ProjectContextManager projectContext;
+    /** MCP 管理器：懒加载并注册外部 MCP 工具（失败不致命） */
     private McpManager mcpManager = null;
+    /** RAG 服务：可选，用于历史对话检索增强 */
     private RagService ragService = null;
+    /** 记忆检索器：基于 RAG 的主题记忆召回 */
     private MemoryRetriever memoryRetriever = null;
+    /** 上下文编排器：构建项目上下文与对话线程摘要 */
     private final ContextComposer contextComposer = new ContextComposer();
+    /** 计划记录器：可选，用于任务/步骤/工具调用落库 */
     private PlanRecorder planRecorder = null;
+    /** 当前会话 ID：关联持久化的计划与步骤 */
     private String sessionId = null;
 
     private static final int DEFAULT_MAX_CONTEXT_TOKENS = 8192;
     private static final long DEFAULT_TOOL_TIMEOUT_MS = 120_000;
 
+    /**
+     * 构造 Agent 循环（使用默认上下文 token 上限）。
+     *
+     * @param provider       LLM 服务提供者
+     * @param toolRegistry   工具注册表
+     * @param model          模型标识
+     * @param maxTurns       最大轮次
+     * @param workspacePath  工作区路径
+     */
     public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
                           String model, int maxTurns, String workspacePath) {
         this(provider, toolRegistry, model, maxTurns, DEFAULT_MAX_CONTEXT_TOKENS, workspacePath);
     }
 
+    /**
+     * 构造 Agent 循环（使用默认工具超时）。
+     *
+     * @param provider         LLM 服务提供者
+     * @param toolRegistry     工具注册表
+     * @param model            模型标识
+     * @param maxTurns         最大轮次
+     * @param maxContextTokens 上下文 token 上限
+     * @param workspacePath    工作区路径
+     */
     public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
                           String model, int maxTurns, int maxContextTokens, String workspacePath) {
         this(provider, toolRegistry, model, maxTurns, maxContextTokens, DEFAULT_TOOL_TIMEOUT_MS, workspacePath);
     }
 
+    /**
+     * 全参构造 Agent 循环。
+     *
+     * @param provider         LLM 服务提供者
+     * @param toolRegistry     工具注册表
+     * @param model            模型标识
+     * @param maxTurns         最大轮次
+     * @param maxContextTokens 上下文 token 上限
+     * @param toolTimeoutMs    工具调用超时（毫秒）
+     * @param workspacePath    工作区路径
+     */
     public AgentLoopImpl(LLMProvider provider, ToolRegistry toolRegistry,
                           String model, int maxTurns, int maxContextTokens,
                           long toolTimeoutMs, String workspacePath) {
@@ -328,6 +375,7 @@ public class AgentLoopImpl {
                         final String fToolName = toolName;
                         final Map<String, Object> finalParams = params;
                         ToolResult result;
+                        // 异步执行工具并在超时后降级为失败结果，避免单个工具卡死整个循环
                         try {
                             result = CompletableFuture
                                     .supplyAsync(() -> toolRegistry.execute(fToolName, finalParams,
@@ -443,6 +491,11 @@ public class AgentLoopImpl {
         return mcpManager;
     }
 
+    /**
+     * 把一个 MCP 代理工具注册到本地工具注册表。
+     *
+     * @param toolMap 来自 MCP 服务器的工具描述（含 name/description/handler）
+     */
     @SuppressWarnings("unchecked")
     private void registerMcpTool(Map<String, Object> toolMap) {
         String name = (String) toolMap.get("name");
@@ -472,7 +525,9 @@ public class AgentLoopImpl {
         toolRegistry.register(tool);
     }
 
+    /** @return 已执行的轮次数（从 1 开始） */
     public int getTurns() { return turns; }
+    /** @return 当前状态标识（idle/thinking/acting/planning/done/error） */
     public String getStatus() { return status; }
 
     /**
@@ -594,6 +649,14 @@ public class AgentLoopImpl {
         this.status = "done";
     }
 
+    /**
+     * 将工具调用的 arguments(JSON 字符串)解析为参数 Map。
+     *
+     * <p>解析失败时返回空 Map，避免单个工具参数错误阻断整轮循环。</p>
+     *
+     * @param tc 工具调用
+     * @return 参数键值对，解析失败则为空
+     */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> parseToolParams(ToolCall tc) {
         try {
@@ -604,6 +667,14 @@ public class AgentLoopImpl {
         }
     }
 
+    /**
+     * 构建基础系统提示词（能力说明 + 规则）。
+     *
+     * <p>若传入项目特定规则则追加到末尾，使模型遵循仓库级约束。</p>
+     *
+     * @param projectRules 项目级规则文本，可为空
+     * @return 完整系统提示词
+     */
     private static String getSystemPrompt(String projectRules) {
         String prompt = """
             You are AI Coding Tool, an AI programming assistant.
@@ -637,6 +708,13 @@ public class AgentLoopImpl {
             + buildThreadSummary();
     }
 
+    /**
+     * 探测工作区项目信息（语言/框架/构建工具等）并拼成提示词片段。
+     *
+     * <p>探测失败时返回空串，上下文缺失不应阻断主流程。</p>
+     *
+     * @return 项目上下文提示词片段，无有效信息则为空
+     */
     private String buildProjectContext() {
         try {
             var dir = new java.io.File(workspacePath);
@@ -655,6 +733,13 @@ public class AgentLoopImpl {
         } catch (Exception ignored) { return ""; }
     }
 
+    /**
+     * 用 ContextComposer 对历史消息做线程摘要，生成对话回顾片段。
+     *
+     * <p>仅在历史足够长（>=4 条）时生成；异常时返回空串。</p>
+     *
+     * @return 对话历史摘要提示词片段，无需摘要则为空
+     */
     private String buildThreadSummary() {
         if (messages.size() < 4) return "";
         try {
@@ -742,6 +827,7 @@ public class AgentLoopImpl {
                         handler.onEvent(new ToolStartEvent(toolName, params));
 
                         ToolResult result;
+                        // 异步执行工具并在超时后降级为失败结果，避免单个工具卡死整个循环
                         try {
                             result = CompletableFuture
                                 .supplyAsync(() -> toolRegistry.execute(toolName, params,

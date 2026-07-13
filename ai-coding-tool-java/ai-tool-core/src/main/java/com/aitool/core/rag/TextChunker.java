@@ -3,16 +3,20 @@ package com.aitool.core.rag;
 import java.util.*;
 
 /**
- * 文本分块器 — 将长文本拆分为语义单位，用于嵌入索引
+ * 文本分块器 — 将长文本拆分为语义单位，用于嵌入索引。
  *
- * 策略：
- * - 首选按段落 (\n\n) 分割
- * - 段落过长 (maxChars) 按句子分割
- * - 句子过长按 maxChars 强制切片
+ * <p>分块策略（由粗到细）：
+ * <ol>
+ *   <li>首选按段落（空行 {@code \n\n}）分割；</li>
+ *   <li>单段落超过 {@code maxChars} 时按句子（中英文句末标点）分割；</li>
+ *   <li>单句仍超长时按 {@code maxChars} 硬切片，相邻切片保留 {@code overlapChars} 重叠以免切断语义。</li>
+ * </ol>
  */
 public class TextChunker {
 
+    /** 单 chunk 目标最大字符数。 */
     private final int maxChars;
+    /** 硬切片时相邻块之间的重叠字符数，缓解语义截断。 */
     private final int overlapChars;
 
     public TextChunker(int maxChars, int overlapChars) {
@@ -20,12 +24,17 @@ public class TextChunker {
         this.overlapChars = overlapChars;
     }
 
+    /** 默认构造：1024 字符 / 128 重叠。 */
     public TextChunker() {
         this(1024, 128);
     }
 
     /**
-     * 将文本拆分为 chunk 列表，每个 chunk 包含文本和元数据
+     * 将文本拆分为 chunk 列表。
+     *
+     * @param text   待分块文本（null/空返回空列表）
+     * @param source 来源标识（写入 chunk.source，便于回溯）
+     * @return chunk 列表（保持原文顺序）
      */
     public List<Chunk> chunk(String text, String source) {
         if (text == null || text.isEmpty()) return List.of();
@@ -44,6 +53,7 @@ public class TextChunker {
                     if (s.length() <= maxChars) {
                         chunks.add(new Chunk(s, source, pi, si));
                     } else {
+                        // 超长句硬切片：步长 = maxChars - overlapChars，保证相邻块有重叠
                         for (int start = 0; start < s.length(); start += (maxChars - overlapChars)) {
                             int end = Math.min(start + maxChars, s.length());
                             chunks.add(new Chunk(s.substring(start, end), source, pi, si));
@@ -56,18 +66,25 @@ public class TextChunker {
         return chunks;
     }
 
+    /** 按空行切分为段落。 */
     private List<String> splitParagraphs(String text) {
         return Arrays.asList(text.split("\\n\\s*\\n"));
     }
 
+    /** 按中英文句末标点（.!?。！？）后空白切分为句子。 */
     private List<String> splitSentences(String text) {
         return Arrays.asList(text.split("(?<=[.!?。！？])\\s+"));
     }
 
+    /** 一个文本分块及其位置元数据。 */
     public static class Chunk {
+        /** 分块文本。 */
         public final String text;
+        /** 来源标识（通常形如 turn_3）。 */
         public final String source;
+        /** 所在段落序号。 */
         public final int paragraphIndex;
+        /** 所在句子序号（硬切片时同一句共享）。 */
         public final int sentenceIndex;
 
         Chunk(String text, String source, int pi, int si) {

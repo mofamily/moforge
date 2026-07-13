@@ -7,8 +7,25 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * Git 扩展工具集 — 分支管理与远程推送等会改变仓库/远端状态的操作。
+ *
+ * <p>工具列表：
+ * - git_branch: 分支的列出/创建/切换（MODERATE，需批准）
+ * - git_push:  推送到远端，可选创建合并请求（DANGEROUS，需批准）
+ * 命令通过 {@code sh -c "git ..."} 拼接执行，风险较高，故均需用户批准；
+ * 调用方（LLM）传入的 name/branch 等参数直接参与命令构造，使用时应确保来源可信。</p>
+ */
 public class GitExtendedTools {
 
+    /**
+     * 在指定目录中以 {@code sh -c "git <args>"} 执行 git 命令，返回合并后的输出文本。
+     * 进程 15 秒未结束则直接返回已收集的输出（不强制销毁）。任何异常都转为可读错误串。
+     *
+     * @param cwd  仓库根目录
+     * @param args 已拼好的 git 参数（含子命令与参数），直接拼接进 shell
+     * @return 命令输出文本，或 "Error: ..." 形式的错误说明
+     */
     static String execGit(String cwd, String args) {
         try {
             Process p = new ProcessBuilder("sh", "-c", "git " + args)
@@ -27,6 +44,11 @@ public class GitExtendedTools {
         }
     }
 
+    /**
+     * 创建 Git 扩展工具集（git_branch + git_push）。
+     *
+     * @return 工具列表
+     */
     public static List<Tool> createAll() {
         return List.of(gitBranch(), gitPush());
     }
@@ -34,6 +56,11 @@ public class GitExtendedTools {
     // ================================================================
     // git_branch
     // ================================================================
+    /**
+     * 创建 git_branch 工具：列出/创建/切换分支。会改变本地分支状态，风险 MODERATE，需批准。
+     *
+     * @return git_branch 工具实例
+     */
     public static Tool gitBranch() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -85,6 +112,12 @@ public class GitExtendedTools {
     // ================================================================
     // git_push
     // ================================================================
+    /**
+     * 创建 git_push 工具：推送当前分支到远端，可选地设置上游或创建合并请求。
+     * 会影响远端仓库，风险 DANGEROUS，需批准。
+     *
+     * @return git_push 工具实例
+     */
     public static Tool gitPush() {
         return new Tool() {
             @Override public ToolDefinition definition() {

@@ -28,14 +28,30 @@ import java.util.Map;
  */
 public class OpenAICompatibleEmbeddingProvider implements RagService.EmbeddingProvider {
 
+    /** 复用的 HTTP 客户端，连接超时 30s。 */
     private final HttpClient httpClient;
+    /** JSON 序列化/反序列化工具。 */
     private final ObjectMapper objectMapper = new ObjectMapper();
+    /** API 密钥（Bearer 鉴权）。 */
     private final String apiKey;
+    /** API 端点基础 URL（已去除结尾斜杠）。 */
     private final String baseURL;
+    /** 当前使用的 embedding 模型名。 */
     private final String model;
+    /** 向量维度，用于校验返回长度并与向量存储对齐。 */
     private final int dimension;
+    /** 是否在请求体携带 "dimensions" 参数（智谱 GLM 必需，其余服务商忽略）。 */
     private final boolean useDimensionsParam;
 
+    /**
+     * 构造 embedding Provider。
+     *
+     * @param apiKey            API 密钥
+     * @param baseURL           端点基础 URL（如 https://api.deepseek.com/v1）
+     * @param model             embedding 模型名
+     * @param dimension         向量维度
+     * @param useDimensionsParam 是否发送 dimensions 参数（部分服务商必需）
+     */
     public OpenAICompatibleEmbeddingProvider(String apiKey, String baseURL, String model,
                                               int dimension, boolean useDimensionsParam) {
         this.apiKey = apiKey;
@@ -48,6 +64,16 @@ public class OpenAICompatibleEmbeddingProvider implements RagService.EmbeddingPr
                 .build();
     }
 
+    /**
+     * 批量将文本转换为向量。
+     *
+     * <p>调用服务商的 /embeddings 端点，按输入顺序返回等长的 double[] 向量；
+     * 各服务商返回维度需与 {@code dimension} 一致。</p>
+     *
+     * @param texts 待向量化文本数组
+     * @return 与 texts 等长的二维向量数组（每行一个 embedding）
+     * @throws Exception HTTP 异常或返回格式异常（非 200、缺少 data/embedding 等）
+     */
     @Override
     public double[][] embed(String[] texts) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -93,11 +119,13 @@ public class OpenAICompatibleEmbeddingProvider implements RagService.EmbeddingPr
         return result;
     }
 
+    /** 返回向量维度，供向量存储与相似度计算对齐。 */
     @Override
     public int dimension() {
         return dimension;
     }
 
+    /** 返回当前使用的 embedding 模型名。 */
     @Override
     public String model() {
         return model;

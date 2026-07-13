@@ -25,6 +25,11 @@ public class SearchTools {
     // ================================================================
     // grep
     // ================================================================
+    /**
+     * 创建 grep 工具：按正则表达式全文搜索项目文件，返回匹配的文件路径与行号。风险 SAFE。
+     *
+     * @return grep 工具实例
+     */
     public static Tool grep() {
         return new Tool() {
             @Override
@@ -74,6 +79,7 @@ public class SearchTools {
 
             private void searchFiles(Path dir, Pattern regex, String include,
                                       Set<String> excludeDirs, List<String> results, int max, String wsp) {
+                // 结果数量上限保护：避免超大项目产生海量匹配挤占上下文
                 if (results.size() >= max) return;
                 try (var stream = Files.list(dir)) {
                     List<Path> entries = stream.collect(Collectors.toList());
@@ -81,10 +87,13 @@ public class SearchTools {
                         if (results.size() >= max) return;
                         if (Files.isDirectory(entry)) {
                             String name = entry.getFileName().toString();
+                            // 跳过依赖目录与隐藏目录（如 node_modules/.git）：非业务代码且体量大，
+                            // 既减少噪音也避免搜索性能问题
                             if (!excludeDirs.contains(name) && !name.startsWith(".")) {
                                 searchFiles(entry, regex, include, excludeDirs, results, max, wsp);
                             }
                         } else if (Files.isRegularFile(entry)) {
+                            // 文件类型过滤：命中 include glob 才继续读取内容
                             if (include != null && !matchGlob(entry.getFileName().toString(), include)) continue;
                             try {
                                 List<String> lines = Files.readAllLines(entry);
@@ -176,6 +185,14 @@ public class SearchTools {
     // ================================================================
     // Glob 模式匹配
     // ================================================================
+    /**
+     * 将 glob 模式转换为正则后做全串匹配。
+     * 转换规则：. 转义、* 变为 .*（匹配任意序列）、? 变为 .（匹配单字符），并以 ^...$ 锚定。
+     *
+     * @param text 待匹配的文本（通常为相对路径）
+     * @param glob glob 模式（如 "**\/*.java"）
+     * @return 是否匹配
+     */
     private static boolean matchGlob(String text, String glob) {
         String regex = glob
                 .replace(".", "\\.")

@@ -27,12 +27,16 @@ import java.util.*;
  */
 public class SessionManager {
 
+    /** SQLite 数据库文件路径：~/.ai-coding-tool/sessions.db */
     private static final Path DB_PATH = Path.of(
             System.getProperty("user.home"), ".ai-coding-tool", "sessions.db");
+    /** 会话 JSON 导出目录：~/.ai-coding-tool/sessions */
     private static final Path SESSION_DIR = Path.of(
             System.getProperty("user.home"), ".ai-coding-tool", "sessions");
 
+    /** Jackson 序列化器，用于消息内容的 JSON 转换与导入导出 */
     private final ObjectMapper objectMapper = new ObjectMapper();
+    /** JDBC 连接 URL（jdbc:sqlite:...） */
     private final String dbUrl;
 
     public SessionManager() {
@@ -241,6 +245,13 @@ public class SessionManager {
 
     /**
      * 保存会话 (含项目和模型信息)
+     *
+     * @param id          会话 ID
+     * @param name        会话名称
+     * @param messages    完整消息列表
+     * @param projectPath 关联的项目路径（可为空）
+     * @param model       使用的模型名（可为空）
+     * @throws SQLException 数据库写入失败时抛出
      */
     public void saveSession(String id, String name, List<Message> messages,
                             String projectPath, String model) throws SQLException {
@@ -593,6 +604,8 @@ public class SessionManager {
      * 生成全局唯一的会话 ID。
      *
      * 使用 UUID 保证绝对唯一性，不再依赖时间戳。
+     *
+     * @return 12 位十六进制会话 ID
      */
     public String generateId() {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12);

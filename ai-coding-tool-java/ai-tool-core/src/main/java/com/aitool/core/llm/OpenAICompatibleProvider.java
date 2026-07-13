@@ -316,6 +316,11 @@ public class OpenAICompatibleProvider implements LLMProvider {
         return (int) Math.ceil(totalChars / 3.0); // 每 3 字符约 1 token
     }
 
+    /**
+     * OpenAI 兼容协议（Qwen/DeepSeek/GLM 等）均支持 Function Calling。
+     *
+     * @return 始终返回 true
+     */
     @Override
     public boolean supportsFunctionCalling() {
         return true;

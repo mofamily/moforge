@@ -43,6 +43,11 @@ public class BashTool {
         Pattern.compile("iptables\\s")
     );
 
+    /**
+     * 创建 bash 工具：在项目目录中以 Shell 执行命令。风险 DANGEROUS，需用户批准。
+     *
+     * @return bash 工具实例
+     */
     public static Tool create() {
         return new Tool() {
             @Override
@@ -72,6 +77,8 @@ public class BashTool {
                         : 120;
 
                 // 安全检查：白名单模式 > 黑名单模式
+                // 若 ALLOWED_PATTERNS 被配置（非空），则只允许命中白名单的命令，
+                // 黑名单不再生效——白名单是更严格的"仅允许"策略，用于高安全场景。
                 if (!ALLOWED_PATTERNS.isEmpty()) {
                     boolean allowed = ALLOWED_PATTERNS.stream()
                             .anyMatch(p -> p.matcher(command).find());
@@ -100,6 +107,7 @@ public class BashTool {
                             new java.io.InputStreamReader(process.getInputStream()))) {
                         String line;
                         while ((line = reader.readLine()) != null) {
+                            // 输出截断：超过 5 万字符不再累加，避免超长日志挤占 LLM 上下文
                             if (output.length() < 50000) {
                                 output.append(line).append("\n");
                             }

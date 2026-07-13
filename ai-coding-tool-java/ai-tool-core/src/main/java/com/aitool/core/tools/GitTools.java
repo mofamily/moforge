@@ -6,8 +6,26 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * Git 基础工具集 — 封装常用只读与提交类 Git 操作，供 AI Agent 驱动版本控制。
+ *
+ * <p>工具列表：
+ * - git_status:  查看工作区状态（只读）
+ * - git_diff:    查看未暂存/已暂存差异（只读）
+ * - git_log:     查看提交历史（只读）
+ * - git_commit:  暂存并提交（会改变仓库状态，需批准）
+ * 所有命令通过 {@code git} 子进程执行，统一 30 秒超时。</p>
+ */
 public class GitTools {
 
+    /**
+     * 在指定工作目录中以子进程执行 git 命令，返回合并后的标准/错误输出文本。
+     * 命令 30 秒未结束则强制销毁进程；任何异常都被吞掉并返回可读的错误字符串（不向上抛）。
+     *
+     * @param workspacePath 仓库根目录（作为进程工作目录）
+     * @param args          git 参数（如 "status", "--short"）
+     * @return 命令输出文本，或 "Git 命令超时"/"Git 命令失败: ..." 形式的说明
+     */
     private static String runGit(String workspacePath, String... args) {
         try {
             List<String> command = new ArrayList<>();
@@ -40,6 +58,11 @@ public class GitTools {
         }
     }
 
+    /**
+     * 创建 git_status 工具：以 {@code git status --short} 查看工作区改动概览。风险 SAFE。
+     *
+     * @return git_status 工具实例
+     */
     public static Tool gitStatus() {
         return new Tool() {
             @Override
@@ -60,6 +83,11 @@ public class GitTools {
         };
     }
 
+    /**
+     * 创建 git_diff 工具：查看未暂存或已暂存（staged）的统一差异。风险 SAFE。
+     *
+     * @return git_diff 工具实例
+     */
     public static Tool gitDiff() {
         return new Tool() {
             @Override
@@ -88,12 +116,18 @@ public class GitTools {
                     args.add("--"); args.add(file);
                 }
                 String output = runGit(ctx.workspacePath(), args.toArray(new String[0]));
+                // 差异过长时截断到 5000 字符，避免大 diff 挤占 LLM 上下文
                 if (output.length() > 5000) output = output.substring(0, 5000) + "\n...(truncated)";
                 return new ToolResult(true, output, null);
             }
         };
     }
 
+    /**
+     * 创建 git_log 工具：以 {@code --oneline --decorate} 查看最近若干次提交。风险 SAFE。
+     *
+     * @return git_log 工具实例
+     */
     public static Tool gitLog() {
         return new Tool() {
             @Override
@@ -130,6 +164,12 @@ public class GitTools {
         };
     }
 
+    /**
+     * 创建 git_commit 工具：先暂存变更再提交。未指定 files 时对全部改动执行 {@code git add -A}。
+     * 会改变仓库历史，风险 DANGEROUS，需用户批准。
+     *
+     * @return git_commit 工具实例
+     */
     public static Tool gitCommit() {
         return new Tool() {
             @Override
@@ -169,6 +209,7 @@ public class GitTools {
                         return new ToolResult(false, "", result);
                     }
                 } else {
+                    // 未指定具体文件时暂存全部改动（git add -A），由提交工具统一决定范围
                     String result = runGit(ctx.workspacePath(), "add", "-A");
                     if (result.startsWith("Git \u547d\u4ee4\u5931\u8d25")) {
                         return new ToolResult(false, "", result);
@@ -181,6 +222,11 @@ public class GitTools {
         };
     }
 
+    /**
+     * 创建 Git 基础工具集（status / diff / log / commit）。
+     *
+     * @return 工具列表
+     */
     public static List<Tool> createAll() {
         return List.of(gitStatus(), gitDiff(), gitLog(), gitCommit());
     }

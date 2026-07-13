@@ -8,10 +8,24 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 项目操作工具集 — 自动探测项目类型并执行构建、测试、依赖安装、Lint 等工程化任务，
+ * 并提供后台进程管理（启动/列出/终止长运行命令）。
+ *
+ * <p>工具列表：background_terminal、process_kill、process_list、build、install_deps、
+ * test、lint、typecheck、project_detect。构建/测试命令通过项目类型自动探测，
+ * 也可由调用方传入自定义命令覆盖。</p>
+ */
 public class ProjectTools {
 
+    /** 后台进程登记表：键为 background_terminal 分配的唯一 ID，值为对应子进程，用于后续查询与终止 */
     private static final Map<String, Process> activeProcesses = new ConcurrentHashMap<>();
 
+    /**
+     * 创建项目操作工具集（共 9 个工具）。
+     *
+     * @return 工具列表
+     */
     public static List<Tool> createAll() {
         return List.of(
             backgroundTerminal(), processKill(), processList(),
@@ -20,6 +34,15 @@ public class ProjectTools {
         );
     }
 
+    /**
+     * 在指定目录下以 Shell 执行命令，返回（截断后的）合并输出文本。
+     * 进程未在 timeoutSec 秒内结束则强制销毁；异常被吞掉转为 "Error: ..." 说明。
+     *
+     * @param command    要执行的 Shell 命令
+     * @param cwd       工作目录
+     * @param timeoutSec 超时秒数
+     * @return 输出文本（最长 8000 字符）或错误说明
+     */
     static String runCommand(String command, String cwd, int timeoutSec) {
         try {
             ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
@@ -30,6 +53,7 @@ public class ProjectTools {
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line;
                 int chars = 0;
+                // 输出上限 8000 字符，避免构建/测试的大量日志挤占 LLM 上下文
                 while ((line = r.readLine()) != null && chars < 8000) {
                     sb.append(line).append("\n");
                     chars += line.length() + 1;
@@ -46,6 +70,11 @@ public class ProjectTools {
     // ================================================================
     // background_terminal
     // ================================================================
+    /**
+     * 创建 background_terminal 工具：后台启动长运行命令（如开发服务器），返回进程 ID。风险 MODERATE，需批准。
+     *
+     * @return background_terminal 工具实例
+     */
     public static Tool backgroundTerminal() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -85,6 +114,11 @@ public class ProjectTools {
     // ================================================================
     // process_kill
     // ================================================================
+    /**
+     * 创建 process_kill 工具：终止由 background_terminal 启动的后台进程。风险 MODERATE，需批准。
+     *
+     * @return process_kill 工具实例
+     */
     public static Tool processKill() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -144,6 +178,11 @@ public class ProjectTools {
     // ================================================================
     // build
     // ================================================================
+    /**
+     * 创建 build 工具：自动探测构建工具并执行构建，或用 custom 参数指定命令。风险 MODERATE。
+     *
+     * @return build 工具实例
+     */
     public static Tool build() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -183,6 +222,12 @@ public class ProjectTools {
         };
     }
 
+    /**
+     * 根据工作目录下的特征文件（package.json/pom.xml/go.mod 等）探测应使用的构建命令。
+     *
+     * @param cwd 项目根目录
+     * @return 构建命令字符串；无法识别时返回 null（由调用方提示用户用 custom 参数）
+     */
     static String detectBuildCommand(String cwd) {
         if (new File(cwd, "package.json").exists()) {
             try {
@@ -199,6 +244,12 @@ public class ProjectTools {
         return null;
     }
 
+    /**
+     * 根据项目特征文件探测应使用的测试命令。
+     *
+     * @param cwd 项目根目录
+     * @return 测试命令字符串（未知类型回退到 pytest）
+     */
     static String detectTestCommand(String cwd) {
         if (new File(cwd, "package.json").exists()) {
             try {
@@ -216,6 +267,11 @@ public class ProjectTools {
     // ================================================================
     // install_deps
     // ================================================================
+    /**
+     * 创建 install_deps 工具：按包管理器（pnpm/yarn/npm/mvn/go/...）安装依赖。风险 MODERATE。
+     *
+     * @return install_deps 工具实例
+     */
     public static Tool installDeps() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -268,6 +324,11 @@ public class ProjectTools {
     // ================================================================
     // test
     // ================================================================
+    /**
+     * 创建 test 工具：自动探测测试框架并运行测试，可用 filter 限定范围。风险 SAFE。
+     *
+     * @return test 工具实例
+     */
     public static Tool test() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -309,6 +370,11 @@ public class ProjectTools {
     // ================================================================
     // lint
     // ================================================================
+    /**
+     * 创建 lint 工具：自动探测并使用对应 Linter（eslint/checkstyle/golangci-lint 等）。风险 SAFE。
+     *
+     * @return lint 工具实例
+     */
     public static Tool lint() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -357,6 +423,11 @@ public class ProjectTools {
     // ================================================================
     // typecheck
     // ================================================================
+    /**
+     * 创建 typecheck 工具：运行类型检查（tsc --noEmit / go vet / mypy）。风险 SAFE。
+     *
+     * @return typecheck 工具实例
+     */
     public static Tool typecheck() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -392,6 +463,11 @@ public class ProjectTools {
     // ================================================================
     // project_detect
     // ================================================================
+    /**
+     * 创建 project_detect 工具：探测项目类型、框架、包管理器与脚本，建议在任意工程操作前调用。风险 SAFE。
+     *
+     * @return project_detect 工具实例
+     */
     public static Tool projectDetect() {
         return new Tool() {
             @Override public ToolDefinition definition() {

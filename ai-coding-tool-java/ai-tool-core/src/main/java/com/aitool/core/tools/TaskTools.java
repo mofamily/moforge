@@ -5,10 +5,20 @@ import com.aitool.core.model.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * 任务清单工具集 — 让 AI Agent 维护一份多步骤开发任务的清单，跟踪状态与优先级。
+ *
+ * <p>工具列表：
+ * - task_create: 创建任务清单（支持多个任务，含 content/status/priority）
+ * - task_update: 按任务 ID 更新状态或描述并汇报进度
+ * 清单保存在进程内存中，以 task_create 返回的列表 ID 作为主键检索。</p>
+ */
 public class TaskTools {
 
+    /** 任务清单存储：键为 task_create 返回的任务列表 ID，值为该列表下的任务项集合（进程内内存） */
     private static final Map<String, List<TaskItem>> taskStore = new ConcurrentHashMap<>();
 
+    /** 单个任务项：含唯一 ID、描述、状态与优先级 */
     static class TaskItem {
         String id;
         String content;
@@ -22,6 +32,12 @@ public class TaskTools {
         }
     }
 
+    /**
+     * 将任务状态映射为终端可视的状态图标。
+     *
+     * @param s 状态字符串（pending/in_progress/completed/cancelled，null 视为 pending）
+     * @return 对应的图标文本（如 [x]、[~]、[ ]、[-]）
+     */
     static String statusIcon(String s) {
         switch (s != null ? s : "pending") {
             case "in_progress": return "[~]";
@@ -31,6 +47,11 @@ public class TaskTools {
         }
     }
 
+    /**
+     * 创建任务工具集（task_create + task_update）。
+     *
+     * @return 工具列表
+     */
     public static List<Tool> createAll() {
         return List.of(taskCreate(), taskUpdate());
     }
@@ -38,6 +59,11 @@ public class TaskTools {
     // ================================================================
     // task_create
     // ================================================================
+    /**
+     * 创建 task_create 工具：批量创建任务清单，返回带图标的清单预览与列表 ID。风险 SAFE。
+     *
+     * @return task_create 工具实例
+     */
     public static Tool taskCreate() {
         return new Tool() {
             @Override public ToolDefinition definition() {
@@ -100,6 +126,11 @@ public class TaskTools {
     // ================================================================
     // task_update
     // ================================================================
+    /**
+     * 创建 task_update 工具：按任务 ID 更新状态/描述，并汇报完成进度。风险 SAFE。
+     *
+     * @return task_update 工具实例
+     */
     public static Tool taskUpdate() {
         return new Tool() {
             @Override public ToolDefinition definition() {

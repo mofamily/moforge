@@ -21,23 +21,49 @@ public class IntentAnalyzer {
     private final LLMProvider provider;
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /**
+     * 构造意图分析器。
+     *
+     * @param provider 用于调用大模型的 LLM 提供方（负责把用户请求结构化）
+     */
     public IntentAnalyzer(LLMProvider provider) {
         this.provider = provider;
     }
 
+    /**
+     * 分析用户消息，推断其任务意图（不带历史上下文）。
+     *
+     * <p>等价于 {@link #analyze(String, List)} 传入空上下文列表。</p>
+     *
+     * @param message 当前用户的输入文本
+     * @return 结构化任务意图（LLM 解析失败时回退到基于关键词的降级意图）
+     */
     public TaskIntent analyze(String message) {
         return analyze(message, Collections.emptyList());
     }
 
+    /**
+     * 分析用户消息，结合近期历史上下文推断结构化任务意图。
+     *
+     * <p>先拼接最近若干轮对话作为上下文，调用 LLM 输出 JSON 并解析为
+     * {@link TaskIntent}；若 LLM 异常或返回非 JSON，则降级到
+     * {@link #fallbackIntent(String)} 的关键词启发式结果，保证主流程不中断。</p>
+     *
+     * @param message         当前用户的输入文本
+     * @param contextMessages 历史上下文消息（可为空），用于消歧与补全意图
+     * @return 结构化任务意图
+     */
     public TaskIntent analyze(String message, List<Message> contextMessages) {
         StringBuilder contextText = new StringBuilder();
         if (contextMessages != null && !contextMessages.isEmpty()) {
+            // 只取最近 4 条消息，避免上下文过长稀释当前意图、拖慢 LLM
             int start = Math.max(0, contextMessages.size() - 4);
             for (int i = start; i < contextMessages.size(); i++) {
                 Message m = contextMessages.get(i);
                 if ("user".equals(m.role()) || "assistant".equals(m.role())) {
                     Object raw = m.content();
                     String content = raw instanceof String s ? s : (raw != null ? raw.toString() : "");
+                    // 单条内容截断到 200 字，控制 prompt 体积
                     if (content.length() > 200) {
                         content = content.substring(0, 200);
                     }
@@ -76,6 +102,7 @@ public class IntentAnalyzer {
                 JsonNode scope = node.get("scope");
                 if (scope != null) {
                     TaskIntent.Scope s = new TaskIntent.Scope();
+                    // LLM 未给出风险等级时默认 medium，走保守策略而非盲目乐观
                     s.setRiskLevel(scope.has("riskLevel") ? scope.get("riskLevel").asText() : "medium");
                     intent.setScope(s);
                     intent.setFiles(readStringList(scope, "files"));
@@ -94,6 +121,15 @@ public class IntentAnalyzer {
         return fallbackIntent(message);
     }
 
+    /**
+     * 从 JSON 节点中读取字符串数组字段。
+     *
+     * <p>字段缺失时返回空列表而非 null，便于上层统一处理。</p>
+     *
+     * @param parent 父 JSON 节点
+     * @param field  要读取的数组字段名
+     * @return 字段中的字符串列表（缺失则为空列表）
+     */
     private List<String> readStringList(JsonNode parent, String field) {
         List<String> result = new ArrayList<>();
         if (parent.has(field)) {
@@ -104,6 +140,14 @@ public class IntentAnalyzer {
         return result;
     }
 
+    /**
+     * 降级意图推断：当 LLM 不可用或返回非预期内容时，用关键词启发式兜底。
+     *
+     * <p>保证即使没有模型也能产出一个可用的 {@link TaskIntent}，不阻断主流程。</p>
+     *
+     * @param message 用户消息（按小写做中英文关键词匹配）
+     * @return 基于关键词推断的任务意图
+     */
     private TaskIntent fallbackIntent(String message) {
         List<String> operations = new ArrayList<>();
         String lower = message.toLowerCase();
@@ -113,9 +157,11 @@ public class IntentAnalyzer {
         if (containsAny(lower, "运行", "执行", "启动", "run", "start", "build")) operations.add("run");
         if (containsAny(lower, "搜索", "查找", "find", "search", "grep")) operations.add("search");
 
+        // 含删除语义即视为高危动作，触发后续需确认的流程
         boolean isDangerous = operations.contains("delete");
         TaskIntent intent = new TaskIntent();
         intent.setGoal(message);
+        // 危险操作直接 high；否则 medium，避免对未知意图过于乐观
         intent.setScope(new TaskIntent.Scope(isDangerous ? "high" : "medium", operations.size(), ""));
         intent.setFiles(Collections.emptyList());
         intent.setOperations(operations.isEmpty() ? List.of("read", "write") : operations);
@@ -124,6 +170,13 @@ public class IntentAnalyzer {
         return intent;
     }
 
+    /**
+     * 判断文本是否包含任一关键词。
+     *
+     * @param text     待匹配文本
+     * @param keywords 关键词列表（空时恒为 false）
+     * @return 只要命中一个关键词即返回 true
+     */
     private boolean containsAny(String text, String... keywords) {
         for (String kw : keywords) {
             if (text.contains(kw)) return true;
@@ -131,6 +184,15 @@ public class IntentAnalyzer {
         return false;
     }
 
+    /**
+     * 以阻塞方式调用 LLM 并收集完整文本响应。
+     *
+     * <p>通过响应式 Publisher 流式接收 {@link ChatChunk}，拼接为整段文本后返回。
+     * 任何异常（含超时）都被吞掉并返回空串，交由上层决定是否降级。</p>
+     *
+     * @param prompt 发给 LLM 的提示词
+     * @return LLM 的完整文本输出；失败或超时时返回空串
+     */
     private String chat(String prompt) {
         CompletableFuture<String> future = new CompletableFuture<>();
         StringBuilder sb = new StringBuilder();
@@ -149,6 +211,7 @@ public class IntentAnalyzer {
             public void onComplete() { future.complete(sb.toString()); }
         });
         try {
+            // 30s 硬超时：避免 LLM 卡死导致整个分析流程挂起
             return future.get(30, java.util.concurrent.TimeUnit.SECONDS);
         } catch (Exception e) {
             return "";

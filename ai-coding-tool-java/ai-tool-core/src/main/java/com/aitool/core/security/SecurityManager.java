@@ -149,7 +149,12 @@ public class SecurityManager {
 
     private static Mode currentMode = Mode.BLACKLIST;
 
-    /** 始终禁止的危险命令 */
+    /**
+     * 始终禁止的危险命令（黑名单，无论何种安全模式都不放行）。
+     *
+     * <p>这些命令一旦执行可能造成不可逆后果：关机/重启、篡改引导与内核模块、分区/格式化磁盘、
+     * 改动防火墙与系统用户/权限、提权（sudo/chroot）。属于项目红线，必须无条件拦截。</p>
+     */
     private static final Set<String> DANGEROUS_COMMANDS = Set.of(
         "shutdown", "reboot", "poweroff", "halt", "init", "telinit",
         "update-grub", "grub-install", "sysctl", "modprobe", "insmod", "rmmod",
@@ -160,7 +165,12 @@ public class SecurityManager {
         "chroot", "groupadd", "groupdel", "sudo"
     );
 
-    /** 白名单命令模式 */
+    /**
+     * 白名单命令模式（仅 WHITELIST 模式生效）。
+     *
+     * <p>覆盖日常开发/调试所需的只读与构建类命令；在严格模式下，凡不匹配任一模式的命令一律拒绝，
+     * 将 Agent 的可执行面收敛到最小可信集合。</p>
+     */
     private static final Pattern[] ALLOWED_PATTERNS = {
         Pattern.compile("^(ls|dir|cat|head|tail|wc|du|df|stat|file|find|locate)(\\s|$)"),
         Pattern.compile("^(echo|printf|grep|rg|sed|awk|sort|uniq|cut|tr|tee)(\\s|$)"),
@@ -176,19 +186,29 @@ public class SecurityManager {
         Pattern.compile("^(ssh|scp|rsync)(\\s|$)"),
     };
 
-    /** 禁止访问的系统关键路径 */
+    /**
+     * 禁止访问的系统关键路径（BLACKLIST 模式下也拦截）。
+     *
+     * <p>这些目录承载系统配置、引导、内核与设备，任意读写都可能破坏宿主机稳定性或泄露系统信息，
+     * 因此无论安全模式如何都视为红线，仅在 extraAllowedPaths 显式放行时才可访问。</p>
+     */
     private static final Set<String> FORBIDDEN_PATHS = Set.of(
         "/etc", "/boot", "/sys", "/proc", "/dev"
     );
 
-    /** 禁止写入/删除的敏感目录 */
+    /**
+     * 禁止写入/删除的敏感目录（位于用户主目录下时拦截）。
+     *
+     * <p>这些目录存放 SSH 密钥、GPG、云厂商凭证（AWS/Azure/GCloud），一旦被读取或改写将导致
+     * 凭证泄露，属最高优先级红线。</p>
+     */
     private static final Set<String> PROTECTED_DIRS = Set.of(
         ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"
     );
 
-    /** 运行时可扩展的允许命令（从 .aitoolrc 加载） */
+    /** 运行时可扩展的允许命令（从 .aitoolrc 的 allowedCommands 加载，可解除特定危险命令拦截） */
     private static final Set<String> extraAllowedCommands = new HashSet<>();
-    /** 运行时可扩展的允许路径（从 .aitoolrc 加载） */
+    /** 运行时可扩展的允许路径（从 .aitoolrc 的 allowedPaths 加载，可放行特定受保护路径） */
     private static final Set<String> extraAllowedPaths = new HashSet<>();
 
     /** 添加额外允许的命令 */
@@ -234,6 +254,7 @@ public class SecurityManager {
             }
         }
         if (trimmed.startsWith("rm -rf /") || trimmed.startsWith("rm -rf /*")) {
+            // 递归删除根目录会摧毁整个系统，属于绝对不可触发的红线，任何模式都直接拒绝
             return "禁止递归删除根目录";
         }
 

@@ -8,8 +8,15 @@ import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+/**
+ * 项目上下文管理器 — 探测工程类型、读取配置、建立文件索引并加载项目规则。
+ *
+ * <p>无 LLM 依赖，纯文件系统扫描。典型用途：将检测到的工程画像与自定义规则
+ * 注入 System Prompt，使 Agent 理解「当前在哪个项目里工作」。</p>
+ */
 public class ProjectContextManager {
 
+    /** 标志性文件 → 工程类型 的映射；命中其一即可判定主语言栈 */
     private static final Map<String, String> PROJECT_MARKERS = new LinkedHashMap<>();
     static {
         PROJECT_MARKERS.put("package.json", "node");
@@ -25,11 +32,17 @@ public class ProjectContextManager {
         PROJECT_MARKERS.put("Gemfile", "ruby");
     }
 
+    /** 规范化后的项目根目录绝对路径 */
     private final Path rootPath;
+    /** 已识别的工程类型；"unknown" 表示尚未检测 */
     private String projectType = "unknown";
+    /** 命中的标志性配置文件名列表 */
     private List<String> configFiles = new ArrayList<>();
+    /** 工程结构的一句话摘要（类型 + 目录 + 文件 + 配置） */
     private String structSummary = "";
+    /** 相对路径 → 文件内容的全量索引，供 findRelevantFiles 检索 */
     private final Map<String, String> fileIndex = new HashMap<>();
+    /** 解析自 .gitignore 的忽略规则，索引时用于跳过无关文件 */
     private final List<String> gitignorePatterns = new ArrayList<>();
 
     public ProjectContextManager(Path rootPath) {
@@ -41,7 +54,9 @@ public class ProjectContextManager {
     }
 
     /**
-     * 自动检测项目类型
+     * 自动检测项目类型（幂等：已检测过则直接返回缓存结果）。
+     *
+     * @return 工程类型标识（node / java / python / go / rust / php / ruby / dotnet / unknown）
      */
     public String detectProject() {
         if (!"unknown".equals(projectType)) return projectType;
@@ -72,6 +87,7 @@ public class ProjectContextManager {
         return projectType;
     }
 
+    /** 生成工程结构摘要：列出顶层目录/文件与配置要点，跳过 node_modules 等噪声目录。 */
     private String buildSummary() {
         File dir = rootPath.toFile();
         String[] entries = dir.list();
@@ -224,7 +240,13 @@ public class ProjectContextManager {
     }
 
     /**
-     * 搜索相关文件
+     * 按查询串查找最相关的文件。
+     *
+     * <p>未建索引时先 {@link #buildIndex()}；按「路径包含关键词 +3 分、内容包含查询 +5 分」打分后降序取前 maxResults。</p>
+     *
+     * @param query      查询串（按空白分词后逐词匹配）
+     * @param maxResults 返回结果上限
+     * @return 相对路径 → 相关性得分 的有序条目列表（得分降序）
      */
     public List<Map.Entry<String, Integer>> findRelevantFiles(String query, int maxResults) {
         if (fileIndex.isEmpty()) buildIndex();
@@ -252,6 +274,8 @@ public class ProjectContextManager {
 
     /**
      * 加载项目自定义规则文件（.cursorrules / .aitoolrc），注入到 System Prompt。
+     *
+     * @return 首个命中的非空规则文本；未找到返回 null
      */
     public String loadProjectRules() {
         String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
@@ -268,17 +292,23 @@ public class ProjectContextManager {
     }
 
     /**
-     * .aitoolrc 结构化配置
+     * .aitoolrc 结构化配置 — 从规则文件解析出的「行为 + 安全 + 设置」三段式配置。
      */
     public static class AitoolrcConfig {
+        /** Behavior 段：对 Agent 的行为偏好说明文本 */
         public String behavior = "";
+        /** Security 段：被允许执行的命令白名单 */
         public List<String> allowedCommands;
+        /** Security 段：被允许访问的路径白名单 */
         public List<String> allowedPaths;
+        /** Settings 段：覆盖的模型名（如 deepseek-chat） */
         public String model;
     }
 
     /**
      * 解析 .aitoolrc 结构化配置（含 Behavior + Security + Settings）。
+     *
+     * @return 解析出的 {@link AitoolrcConfig}；未找到规则文件返回 null
      */
     public AitoolrcConfig loadAitoolrc() {
         String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
@@ -295,11 +325,14 @@ public class ProjectContextManager {
     }
 
     /**
-     * 列出规则文件状态
+     * 列出规则文件状态 — 便于 CLI 提示用户当前生效的规则来源。
      */
     public static class RuleFileStatus {
+        /** 规则文件名（.cursorrules / .aitoolrc / .aitoolrules） */
         public String fileName;
+        /** 该文件是否存在于项目根 */
         public boolean exists;
+        /** 文件字节大小（不存在时为 0） */
         public long size;
         public RuleFileStatus(String fn, boolean ex, long sz) {
             this.fileName = fn; this.exists = ex; this.size = sz;

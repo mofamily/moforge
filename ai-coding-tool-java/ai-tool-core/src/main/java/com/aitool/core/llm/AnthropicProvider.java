@@ -31,14 +31,26 @@ import java.util.concurrent.SubmissionPublisher;
  */
 public class AnthropicProvider implements LLMProvider {
 
+    /** Anthropic Messages API 端点（固定常量）。 */
     private static final String API_URL = "https://api.anthropic.com/v1/messages";
+    /** Anthropic API 版本头，固定为 2023-06-01。 */
     private static final String ANTHROPIC_VERSION = "2023-06-01";
 
+    /** 复用的 HTTP 客户端（含 30s 连接超时与可选代理）。 */
     private final HttpClient httpClient;
+    /** JSON 序列化/反序列化工具。 */
     private final ObjectMapper objectMapper;
+    /** API 密钥（通过 x-api-key 请求头鉴权）。 */
     private final String apiKey;
+    /** 默认模型名；未显式指定时回落到 claude-sonnet-4-20250514。 */
     private final String defaultModel;
 
+    /**
+     * 构造 Anthropic Provider（不配置代理）。
+     *
+     * @param apiKey Anthropic API 密钥
+     * @param model  模型名；为 null 时回落到 claude-sonnet-4-20250514
+     */
     public AnthropicProvider(String apiKey, String model) {
         this.apiKey = apiKey;
         this.defaultModel = model != null ? model : "claude-sonnet-4-20250514";
@@ -46,6 +58,13 @@ public class AnthropicProvider implements LLMProvider {
         this.objectMapper = new ObjectMapper();
     }
 
+    /**
+     * 构造 Anthropic Provider（支持代理）。
+     *
+     * @param apiKey Anthropic API 密钥
+     * @param model  模型名；为 null 时回落到 claude-sonnet-4-20250514
+     * @param proxy  代理 URL（如 http://proxy:8080），null 时回退到环境变量
+     */
     public AnthropicProvider(String apiKey, String model, String proxy) {
         this.apiKey = apiKey;
         this.defaultModel = model != null ? model : "claude-sonnet-4-20250514";
@@ -53,6 +72,10 @@ public class AnthropicProvider implements LLMProvider {
         this.objectMapper = new ObjectMapper();
     }
 
+    /**
+     * 构建 HttpClient，连接超时 30s。
+     * 代理优先级：构造参数 > HTTPS_PROXY/HTTP_PROXY 环境变量；URL 解析失败则忽略代理。
+     */
     private static HttpClient buildHttpClient(String proxy) {
         var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30));
         String proxyUrl = proxy != null ? proxy
@@ -67,6 +90,17 @@ public class AnthropicProvider implements LLMProvider {
         return builder.build();
     }
 
+    /**
+     * 流式对话：在后台线程调用 Anthropic Messages API，逐块发布 {@link ChatChunk}。
+     *
+     * <p>实现要点：system 提示词独立成字段而不进入 messages 数组；模型仅识别
+     * user/assistant 角色，连续同角色消息会被合并；工具调用（tool_use）由各分块的
+     * input_json_delta 累积后组装为完整 {@link ToolCall}。</p>
+     *
+     * @param messages 完整对话历史（含 system 角色消息）
+     * @param options  模型、工具、令牌上限等选项
+     * @return 可订阅的响应流
+     */
     @Override
     @SuppressWarnings("unchecked")
     public Flow.Publisher<ChatChunk> chat(List<Message> messages, ChatOptions options) {
@@ -204,16 +238,37 @@ public class AnthropicProvider implements LLMProvider {
         return publisher;
     }
 
+    /**
+     * 非流式对话。
+     *
+     * <p>当前 Anthropic 实现仅提供流式模式，此方法未实现，调用即抛异常。</p>
+     *
+     * @param messages 对话消息（未使用）
+     * @param options  选项（未使用）
+     * @throws UnsupportedOperationException 始终抛出
+     */
     @Override
     public ChatResponse chatSync(List<Message> messages, ChatOptions options) {
         throw new UnsupportedOperationException("Anthropic 暂不支持同步模式");
     }
 
+    /**
+     * Anthropic 通过 input_schema 工具定义支持 Function Calling。
+     *
+     * @return 始终返回 true
+     */
     @Override
     public boolean supportsFunctionCalling() {
         return true;
     }
 
+    /**
+     * 粗略估算 token 数：按字符数 / 3.5 向上取整（仅统计文本型 content）。
+     *
+     * @param messages 消息列表
+     * @param model    模型名（此估算与模型无关，参数保留以符合接口）
+     * @return 估算的 token 数
+     */
     @Override
     public int countTokens(List<Message> messages, String model) {
         int total = 0;

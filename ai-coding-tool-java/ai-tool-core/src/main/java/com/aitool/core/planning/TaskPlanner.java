@@ -21,10 +21,25 @@ public class TaskPlanner {
     private final LLMProvider provider;
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /**
+     * 构造任务规划器。
+     *
+     * @param provider 用于调用大模型的 LLM 提供方（负责把意图拆解为步骤）
+     */
     public TaskPlanner(LLMProvider provider) {
         this.provider = provider;
     }
 
+    /**
+     * 将任务意图分解为有序、带依赖关系与风险标记的执行步骤。
+     *
+     * <p>调用 LLM 产出 JSON 步骤数组，逐一映射为 {@link PlanStep}，再组装成
+     * {@link ExecutionPlan}（含总复杂度与预估耗时）。LLM 失败或返回非 JSON 时，
+     * 降级到 {@link #fallbackPlan(TaskIntent)} 的单步兜底计划。</p>
+     *
+     * @param intent 由 {@link IntentAnalyzer} 产出的结构化任务意图
+     * @return 可执行步骤组成的有序计划
+     */
     public ExecutionPlan plan(TaskIntent intent) {
         String constraints = intent.getConstraints() != null && !intent.getConstraints().isEmpty()
             ? String.join(", ", intent.getConstraints()) : "无";
@@ -60,14 +75,17 @@ public class TaskPlanner {
                     JsonNode s = array.get(i);
                     PlanStep step = new PlanStep();
                     step.setId(UUID.randomUUID().toString());
+                    // LLM 未给序号时回退到数组下标 +1，保证 index 唯一有序
                     step.setIndex(s.has("index") ? s.get("index").asInt() : i + 1);
                     step.setDescription(s.has("description") ? s.get("description").asText() : "步骤 " + (i + 1));
                     step.setExpectedOutcome(step.getDescription());
+                    // 缺省按最安全假设（safe），宁可低估风险也不误导执行器
                     step.setSafety(normalizeSafety(s.has("safety") ? s.get("safety").asText() : "safe"));
                     step.setComplexity(normalizeComplexity(s.has("complexity") ? s.get("complexity").asInt() : 3));
                     List<String> deps = new ArrayList<>();
                     if (s.has("dependencies")) {
                         for (JsonNode d : s.get("dependencies")) {
+                            // 加前缀避免与显式依赖 ID 冲突，标记为规划器自动推导
                             deps.add("auto-dep-" + d.asText());
                         }
                     }
@@ -79,12 +97,14 @@ public class TaskPlanner {
                 ExecutionPlan plan = new ExecutionPlan();
                 plan.setId(UUID.randomUUID().toString());
                 plan.setSteps(steps);
+                // 把语义化复杂度映射为数值权重：simple=3 / moderate=5 / complex=8
                 plan.setTotalComplexity(steps.stream().mapToInt(s ->
                     switch (s.getComplexity()) {
                         case "simple" -> 3;
                         case "complex" -> 8;
                         default -> 5;
                     }).sum());
+                // 粗估耗时：每步约 5 秒，仅作展示用，不参与执行决策
                 plan.setEstimatedDuration((steps.size() * 5) + "s");
                 return plan;
             }
@@ -95,6 +115,14 @@ public class TaskPlanner {
         return fallbackPlan(intent);
     }
 
+    /**
+     * 把 LLM 返回的安全等级文本归一化为内部枚举值。
+     *
+     * <p>映射：danger/dangerous → dangerous；caution/risky → risky；其余 → safe。</p>
+     *
+     * @param raw LLM 给出的原始安全等级字符串
+     * @return 归一化后的 {@code "safe" | "risky" | "dangerous"}
+     */
     private String normalizeSafety(String raw) {
         return switch (raw.toLowerCase()) {
             case "danger", "dangerous" -> "dangerous";
@@ -103,12 +131,30 @@ public class TaskPlanner {
         };
     }
 
+    /**
+     * 把 LLM 预估的子步骤数（1-10）归并为复杂度档位。
+     *
+     * <p>阈值：≤3 → simple；4-7 → moderate；≥8 → complex。
+     * 分界点的选择决定后续是否触发确认与拆分子任务。</p>
+     *
+     * @param c LLM 给出的预估子步骤数
+     * @return {@code "simple" | "moderate" | "complex"}
+     */
     private String normalizeComplexity(int c) {
         if (c <= 3) return "simple";
         if (c <= 7) return "moderate";
         return "complex";
     }
 
+    /**
+     * 降级计划：LLM 不可用或返回非预期内容时，把整个意图压成单个步骤。
+     *
+     * <p>退化为「一步到位」的计划，安全等级设为 risky（既不盲目信任也不全阻断），
+     * 让上层仍能执行并提示用户确认。</p>
+     *
+     * @param intent 待规划的任务意图
+     * @return 只含一个步骤的兜底执行计划
+     */
     private ExecutionPlan fallbackPlan(TaskIntent intent) {
         ExecutionPlan plan = new ExecutionPlan();
         plan.setId(UUID.randomUUID().toString());
@@ -127,6 +173,15 @@ public class TaskPlanner {
         return plan;
     }
 
+    /**
+     * 以阻塞方式调用 LLM 并收集完整文本响应（规划场景）。
+     *
+     * <p>同 {@link IntentAnalyzer} 的 chat：流式聚合文本，任何异常或超时返回空串，
+     * 由 {@link #plan(TaskIntent)} 决定是否走降级计划。</p>
+     *
+     * @param prompt 发给 LLM 的提示词
+     * @return LLM 的完整文本输出；失败或超时时返回空串
+     */
     private String chat(String prompt) {
         CompletableFuture<String> future = new CompletableFuture<>();
         StringBuilder sb = new StringBuilder();

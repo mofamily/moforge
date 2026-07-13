@@ -14,19 +14,31 @@ import java.util.stream.Collectors;
  */
 public class ContextComposer {
 
+    /** 检测出的项目上下文信息，作为 Agent 理解当前工程的「静态画像」。 */
     public static class ProjectInfo {
+        /** 主语言，来自 LANG_KEYWORDS 命中判断（如 Java / Python） */
         public String language;
+        /** 命中框架（如 Spring Boot / React），可能为 null 表示未识别 */
         public String framework;
+        /** 包管理器（npm / maven / cargo 等） */
         public String packageManager;
+        /** 构建工具（Vite / Maven / Gradle 等） */
         public String buildTool;
+        /** 参与检测的全部文件名清单 */
         public List<String> detectedFiles;
     }
 
+    /** 一段连续对话线程的摘要：把语义相近的相邻消息归并为「话题块」。 */
     public static class ThreadSummary {
+        /** 线程起始轮次（不可变，作为分组边界锚点） */
         public final int turnStart;
+        /** 线程结束轮次，随消息合并向后延伸 */
         public int turnEnd;
+        /** 该线程识别出的主题（来自 TOPIC_KEYWORDS） */
         public String topic;
+        /** 线程内累计去重的关键词集合 */
         public final List<String> keywords;
+        /** 一句话简要描述，由 setBrief 生成 */
         public String brief;
 
         ThreadSummary(int turn, String topic, List<String> keywords) {
@@ -88,7 +100,13 @@ public class ContextComposer {
     }};
 
     /**
-     * 检测项目上下文
+     * 根据工作区路径与文件清单检测项目上下文（语言 / 框架 / 包管理器 / 构建工具）。
+     *
+     * <p>纯规则匹配、不依赖 LLM；首个命中的语言/框架即采纳，故结果偏向「主栈」。</p>
+     *
+     * @param workspacePath 工作区根路径（当前未参与匹配，预留给后续扩展）
+     * @param fileNames     工作区内被扫描到的文件名清单
+     * @return 填充了检测结果的 {@link ProjectInfo}
      */
     public ProjectInfo detectProject(String workspacePath, List<String> fileNames) {
         ProjectInfo info = new ProjectInfo();
@@ -138,7 +156,14 @@ public class ContextComposer {
     }
 
     /**
-     * 对对话历史进行线程分组摘要
+     * 对对话历史进行线程分组摘要。
+     *
+     * <p>按「相邻消息主题是否变化」切分线程：主题变化即开启新线程，相同则合并关键词并延伸结束轮次。
+     * 最后为每个线程生成一句话 brief（主题 + 前 3 个关键词）。</p>
+     *
+     * @param messages     对话消息文本列表（按时间顺序）
+     * @param currentTurn 当前轮次（预留，用于将来按轮次截断，当前未使用）
+     * @return 线程摘要列表；空输入返回空列表
      */
     public List<ThreadSummary> summarizeThreads(List<String> messages, int currentTurn) {
         if (messages == null || messages.isEmpty()) return List.of();
@@ -195,7 +220,12 @@ public class ContextComposer {
     }
 
     /**
-     * 估算 token 数量 (简易版: 1 token ≈ 3 characters for CJK, 1 token ≈ 4 chars for ASCII)
+     * 估算 token 数量（简易版：CJK 字符按 2 token 计，其余按 1 token 计，最后除以 4 取整）。
+     *
+     * <p>这是粗略启发式，仅用于上下文截断前的预算评估，不作为计费的精确依据。</p>
+     *
+     * @param text 待估算的文本，可为 null 或空
+     * @return 估算出的 token 数（空文本返回 0，非空至少 1）
      */
     public int estimateTokens(String text) {
         if (text == null || text.isEmpty()) return 0;
