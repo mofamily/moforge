@@ -95,6 +95,21 @@ function isPureKnowledgeQuery(message: string | any[]): boolean {
   return hasKnowledge && !hasAction;
 }
 
+// 是否包含“动作意图”（创建/修改/运行/帮我…）。无动作意图的纯聊天/提问不进入 plan 模式，
+// 直接运行，缓解“一步卡三步”体感。
+function hasActionIntent(message: string | any[]): boolean {
+  const text = typeof message === 'string' ? message : message.map((b: any) => b.type === 'text' ? b.text : '').join(' ');
+  const actionPatterns = [
+    /创建/, /新建/, /生成/, /编写/, /写(一个|个)/, /添加/, /修改/, /删除/, /移除/,
+    /帮我/, /给我/, /做一个/, /实现/, /格式化/, /重构/,
+    /运行/, /执行/, /启动/, /安装/, /部署/,
+    /查看/, /读取/, /找到/, /搜索/, /检查/,
+    /create/i, /build/i, /write/i, /implement/i, /run/i, /install/i,
+    /fix/i, /debug/i, /refactor/i, /deploy/i,
+  ];
+  return actionPatterns.some((p) => p.test(text));
+}
+
 export class AgentService extends EventEmitter {
   private activeAgents = new Map<string, any>();
   private providerCache = new Map<string, any>();
@@ -283,6 +298,19 @@ export class AgentService extends EventEmitter {
 
     const projectPath = config.projectPath || "/workspace";
 
+    // 缺 API Key 时提前给出清晰提示，避免用 "placeholder" 当 key 触发一堆莫名 401
+    if (!config.apiKey || config.apiKey.trim() === "") {
+      const tip = "⚠️ 尚未配置 API Key，无法调用大模型。请先在设置面板填写 API Key 后重试。";
+      this.emit("agentEvent", sessionId, { type: "error", content: tip } as any);
+      this.addMessage(sessionId, {
+        id: crypto.randomUUID(),
+        role: "system",
+        content: tip,
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
     const configKey = makeConfigKey(config);
     const cachedKey = this.sessionConfigKeys.get(sessionId);
     let agent = this.sessionAgents.get(sessionId);
@@ -466,7 +494,7 @@ export class AgentService extends EventEmitter {
 
     const isKnowledgeQuestion = isPureKnowledgeQuery(message);
 
-    if (IntentAnalyzer && TaskPlanner && provider && !isKnowledgeQuestion) {
+    if (IntentAnalyzer && TaskPlanner && provider && !isKnowledgeQuestion && hasActionIntent(message)) {
       try {
         const analyzer = new IntentAnalyzer(provider);
         const intent = await analyzer.analyze(message);
