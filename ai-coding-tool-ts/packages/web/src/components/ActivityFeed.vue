@@ -21,18 +21,34 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 通知/活动流组件 — 列出系统通知条目，支持点击行动按钮与忽略。
+ *
+ * props：
+ * - items: ActivityItem[] 通知列表。
+ * emits：
+ * - action 点击条目行动按钮（携带 id）。
+ * - dismiss 点击忽略按钮（携带 id）。
+ */
 export interface ActivityItem {
+  /** 通知唯一 id */
   id: string;
+  /** 通知类型（决定圆点颜色） */
   type: "info" | "success" | "warning";
+  /** 标题 */
   title: string;
+  /** 描述 */
   description: string;
+  /** 可选的行动按钮（标签 + 跳转 url） */
   action?: { label: string; url: string };
+  /** 时间戳（毫秒） */
   timestamp: number;
 }
 
 defineProps<{ items: ActivityItem[] }>();
 defineEmits<{ action: [id: string]; dismiss: [id: string] }>();
 
+/** 将时间戳格式化为「刚刚 / N 分钟前 / N 小时前 / 月/日」 */
 function formatTime(ts: number) {
   const d = new Date(ts);
   const now = new Date();

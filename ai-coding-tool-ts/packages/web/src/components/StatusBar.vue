@@ -38,14 +38,21 @@ import { computed, ref, watch } from "vue";
 import { useSettingsStore } from "../stores/settings";
 import { useAgent } from "../composables/useAgent";
 
+/**
+ * 顶部状态栏 — 展示 Agent 就绪态、UI 版本切换、模型选择，以及主题/设置入口。
+ *
+ * 无 props；直接读写 settingsStore 与 agent。emits 无。
+ */
 const settingsStore = useSettingsStore();
 const agent = useAgent();
 
 const agentReady = computed(() => agent.isReady.value);
 
+// 本地回显值，避免直接改写 store 前先同步显示
 const activeId = ref(settingsStore.settings.activeProvider);
 const currentUiVersion = ref(settingsStore.uiVersion);
 
+// 暗色显示太阳（点击切亮），亮色显示月亮（点击切暗）
 const themeBtnIcon = computed(() => settingsStore.settings.theme === "dark" ? "\u2600" : "\u263D");
 const themeBtnTitle = computed(() => settingsStore.settings.theme === "dark" ? "切换亮色主题" : "切换暗色主题");
 

@@ -51,10 +51,17 @@ import { computed } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 
+/**
+ * TaskPanel —— 计划监控面板（侧边栏底部）。
+ * 职责：展示当前任务的执行进度（进度条 + 步骤统计）、暂停横幅与计划确认横幅，
+ * 并逐条列出步骤及其状态图标（pending/running/completed/failed/skipped）。
+ * 当 Agent 请求确认计划时，提供「确认执行 / 取消」按钮。
+ */
 const taskStore = useTaskStore();
 const { planConfirmResponse } = useAgent();
 const completedCount = computed(() => taskStore.steps.filter((step) => step.status === "completed").length);
 
+/** 把步骤状态映射为展示用的图标字符。 */
 function statusIcon(status: string): string {
     switch (status) {
       case "pending": return "○";
@@ -66,14 +73,17 @@ function statusIcon(status: string): string {
     }
   }
 
+  /** 用户确认执行计划。 */
   function handleConfirmPlan() {
     planConfirmResponse(true);
   }
 
+  /** 用户取消计划。 */
   function handleRejectPlan() {
     planConfirmResponse(false);
   }
 
+/** 把步骤状态映射为中文文案。 */
 function statusLabel(status: string): string {
   switch (status) {
     case "pending": return "待执行";

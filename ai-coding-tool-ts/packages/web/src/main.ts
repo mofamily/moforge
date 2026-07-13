@@ -1,3 +1,9 @@
+/**
+ * 应用入口（带 Monaco 编辑器的版本）：配置 Monaco Web Worker 环境后挂载 Vue 应用。
+ *
+ * 通过 `self.MonacoEnvironment.getWorker` 按语言标签返回对应 Worker，
+ * 使代码编辑器在不阻塞主线程的情况下提供语法高亮与校验。
+ */
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import TsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
 import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";

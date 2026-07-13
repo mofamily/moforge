@@ -8,6 +8,12 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 工作区指示器 — 聊天输入框旁的当前项目路径按钮，点击触发选择工作区。
+ *
+ * props：path?: string 当前项目路径（缺省显示提示文案）。
+ * emits：click 用户点击时触发。
+ */
 defineProps<{ path?: string }>();
 defineEmits<{ click: [] }>();
 </script>

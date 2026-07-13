@@ -31,14 +31,30 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 
+/** 右键菜单的单个条目，支持嵌套子菜单形成两级菜单 */
 export interface ContextMenuItem {
+  /** 条目 id */
   id: string;
+  /** 展示文字 */
   label: string;
+  /** 可选图标字符 */
   icon?: string;
+  /** 是否危险操作（标红） */
   danger?: boolean;
+  /** 子菜单项（存在则悬停展开二级菜单） */
   children?: ContextMenuItem[];
 }
 
+/**
+ * 通用右键上下文菜单 — 通过 `open(x, y)` 在指定坐标弹出，支持两级子菜单。
+ *
+ * props：
+ * - items: ContextMenuItem[] 菜单项。
+ * emits：
+ * - select 选中某条目（携带 id 与可选父 id）。
+ * - close 菜单关闭。
+ * 通过 `defineExpose` 暴露 open/close/visible 供父组件命令式调用。
+ */
 const props = defineProps<{
   items: ContextMenuItem[];
 }>();
@@ -64,18 +80,21 @@ const subMenuStyle = computed(() => ({
   top: subPosition.value.y + "px",
 }));
 
+/** 在屏幕坐标 (x, y) 处弹出菜单 */
 function open(x: number, y: number) {
   position.value = { x, y };
   visible.value = true;
   subVisible.value = false;
 }
 
+/** 关闭菜单并通知父组件 */
 function close() {
   visible.value = false;
   subVisible.value = false;
   emit("close");
 }
 
+// 含子菜单的条目展开二级菜单；否则直接选中并关闭
 function handleItem(item: ContextMenuItem) {
   if (item.children?.length) {
     subItems.value = item.children;
@@ -87,6 +106,7 @@ function handleItem(item: ContextMenuItem) {
   }
 }
 
+// 选中二级菜单项，parentId 取当前子菜单首个条目 id
 function handleSubItem(item: ContextMenuItem) {
   emit("select", item.id, subItems.value[0]?.id);
   close();

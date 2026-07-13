@@ -3,46 +3,87 @@ import { ref } from "vue";
 import type { ChatMessage } from "./chat";
 import type { TaskStateSnapshot } from "../api/chat";
 
+/** 时间线中的一条聊天消息节点 */
 export interface TimelineMessageItem {
+  /** 节点类型标识 */
   kind: "message";
+  /** 消息 id */
   id: string;
+  /** 消息角色 */
   role: ChatMessage["role"];
+  /** 文本内容 */
   content: string;
+  /** 附图（可选） */
   images?: { dataUrl: string }[];
+  /** 时间戳 */
   timestamp: number;
+  /** 是否流式输出中 */
   streaming?: boolean;
 }
 
+/** 时间线中内嵌于步骤的单个工具调用记录 */
 export interface TimelineToolCallItem {
+  /** 工具调用 id */
   toolCallId: string;
+  /** 所属步骤 id */
   stepId: string;
+  /** 工具名称 */
   toolName: string;
+  /** 调用状态 */
   status: "running" | "success" | "error";
+  /** 输入参数文本（JSON 缩进，可选） */
   inputText?: string;
+  /** 输出文本（可选） */
   outputText?: string;
+  /** 错误文本（可选） */
   errorText?: string;
 }
 
+/** 时间线中的任务步骤节点，聚合步骤文本与工具调用 */
 export interface TimelineStepItem {
+  /** 节点类型标识 */
   kind: "step";
+  /** 节点 id */
   id: string;
+  /** 所属计划 id */
   planId: string;
+  /** 步骤 id（对应后端） */
   stepId: string;
+  /** 步骤序号 */
   stepIndex: number;
+  /** 步骤标题 */
   title: string;
+  /** 步骤状态 */
   status: "pending" | "running" | "completed" | "failed" | "skipped" | "paused";
+  /** 流式累积的步骤文本 */
   streamedText: string;
+  /** 最终摘要（可选） */
   finalSummary?: string;
+  /** 该步骤下的工具调用列表 */
   toolCalls: TimelineToolCallItem[];
+  /** 卡片是否展开 */
   expanded: boolean;
+  /** 是否在时间线中可见（pending 步骤默认隐藏，避免剧透） */
   visible: boolean;
 }
 
+/** 时间线条目：消息节点或步骤节点的联合类型 */
 export type TimelineItem = TimelineMessageItem | TimelineStepItem;
 
+/** 步骤分隔标记（不可见字符包裹），用于从结构化消息中切分各步骤文本 */
 const STEP_BOUNDARY = "\u2063STEP\u2063";
+/** 摘要分隔标记，用于从结构化消息中切分尾部总结 */
 const SUMMARY_BOUNDARY = "\u2063SUMMARY\u2063";
 
+/**
+ * 解析工具调用响应字符串，提取 output / error 文本。
+ *
+ * 优先按 JSON 读取 `output` 或 `error` 字段；兜底将原始字符串或
+ * 格式化后的 JSON 作为 output 返回，保证任何形态都能展示。
+ *
+ * @param raw 后端下发的 response_json 字符串
+ * @returns 包含可选输出或错误文本的对象
+ */
 function parseToolResponse(raw: string): { outputText?: string; errorText?: string } {
   try {
     const parsed = JSON.parse(raw);
@@ -55,6 +96,12 @@ function parseToolResponse(raw: string): { outputText?: string; errorText?: stri
   }
 }
 
+/**
+ * 解析结构化助理消息：按 STEP/SUMMARY 分隔标记拆出前置摘要、各步骤文本与尾部总结。
+ *
+ * @param content 原始消息内容（可能含特殊分隔标记）
+ * @returns 前置摘要、按 stepId 归类的步骤文本、尾部总结
+ */
 function parseStructuredMessage(content: string): {
   leadSummary: string;
   stepTexts: Record<string, string>;
@@ -96,20 +143,29 @@ function parseStructuredMessage(content: string): {
   };
 }
 
+/** 基于基础消息 id 构造其对应的总结消息 id */
 function buildSummaryMessageId(baseMessageId: string): string {
   return `${baseMessageId}::summary`;
 }
 
+/** 判断某步骤状态是否应被揭示（非 pending 时展示，避免提前剧透未完成步骤） */
 function shouldRevealStep(status?: string): boolean {
   return !!status && status !== "pending";
 }
 
+/**
+ * 时间线 Store — 把聊天消息与任务步骤统一编排成一条可渲染的时间流。
+ *
+ * 它解析后端下发的结构化助理消息（含 STEP/SUMMARY 标记），将步骤文本
+ * 归属到对应步骤节点，并聚合工具调用，使 UI 能够边流式边展示。
+ */
 export const useTimelineStore = defineStore("timeline", () => {
   const sessionId = ref<string | null>(null);
   const items = ref<TimelineItem[]>([]);
   const assistantMessageId = ref<string | null>(null);
   const summaryMessageId = ref<string | null>(null);
 
+  /** 清空整条时间线及当前会话引用 */
   function clear() {
     sessionId.value = null;
     items.value = [];
@@ -117,18 +173,22 @@ export const useTimelineStore = defineStore("timeline", () => {
     summaryMessageId.value = null;
   }
 
+  /** 设置当前时间线所属会话 id */
   function setSession(id: string) {
     sessionId.value = id;
   }
 
+  /** 按 stepId 查找步骤节点 */
   function findStep(stepId: string): TimelineStepItem | undefined {
     return items.value.find((item): item is TimelineStepItem => item.kind === "step" && item.stepId === stepId);
   }
 
+  /** 按 id 查找消息节点 */
   function findMessage(messageId: string): TimelineMessageItem | undefined {
     return items.value.find((item): item is TimelineMessageItem => item.kind === "message" && item.id === messageId);
   }
 
+  /** 新增或更新一条消息节点；若是助理消息则同步刷新 summary 关联 id */
   function upsertMessage(message: ChatMessage) {
     const idx = items.value.findIndex((item) => item.kind === "message" && item.id === message.id);
     const nextItem: TimelineMessageItem = {
@@ -151,16 +211,19 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   }
 
+  /** 向指定消息增量追加文本 */
   function appendMessageContent(id: string, content: string) {
     const target = findMessage(id);
     if (target) target.content += content;
   }
 
+  /** 更新消息的流式状态 */
   function setMessageStreaming(id: string, streaming: boolean) {
     const target = findMessage(id);
     if (target) target.streaming = streaming;
   }
 
+  /** 确保计划步骤节点已存在（缺失则创建，pending 步骤默认隐藏） */
   function ensurePlanSteps(planId: string, steps: Array<{ id: string; index?: number; title: string; status?: string }>) {
     for (const step of steps) {
       const exists = findStep(step.id);
@@ -181,6 +244,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   }
 
+  /** 揭示某步骤（设为可见），并可选择性展开卡片 */
   function revealStep(stepId: string, expanded?: boolean) {
     const target = findStep(stepId);
     if (!target) return;
@@ -188,6 +252,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (expanded !== undefined) target.expanded = expanded;
   }
 
+  /** 更新步骤节点字段；状态变为非 pending 时自动揭示 */
   function updateStep(stepId: string, updates: Partial<Omit<TimelineStepItem, "kind" | "id" | "planId" | "stepId" | "toolCalls">>) {
     const target = findStep(stepId);
     if (!target) return;
@@ -197,6 +262,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   }
 
+  /** 向步骤节点增量追加流式文本并揭示该步骤 */
   function appendStepText(stepId: string, content: string) {
     const target = findStep(stepId);
     if (!target) return;
@@ -204,11 +270,13 @@ export const useTimelineStore = defineStore("timeline", () => {
     target.streamedText += content;
   }
 
+  /** 获取当前正在运行步骤的 id（逆向查找最后一个 running 步骤） */
   function getRunningStepId(): string | null {
     const running = [...items.value].reverse().find((item): item is TimelineStepItem => item.kind === "step" && item.status === "running");
     return running?.stepId || null;
   }
 
+  /** 在指定步骤下开始一个工具调用（已存在则更新为 running） */
   function startToolCall(stepId: string, toolCallId: string, toolName: string, params?: unknown) {
     const target = findStep(stepId);
     if (!target) return;
@@ -230,6 +298,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     });
   }
 
+  /** 标记某个工具调用完成，并写入输出/错误文本、揭示所属步骤 */
   function finishToolCall(toolCallId: string, payload: { success: boolean; output?: string; error?: string }) {
     for (const item of items.value) {
       if (item.kind !== "step") continue;
@@ -243,6 +312,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   }
 
+  /**
+   * 按内容分流累加助理文本：含 SUMMARY 标记则写入总结消息；
+   * 否则有运行中的步骤则累加到该步骤，都没有则累加到普通消息。
+   */
   function appendAssistantText(messageId: string, content: string) {
     if (!content) return;
     if (content.includes(SUMMARY_BOUNDARY)) {
@@ -274,6 +347,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     appendMessageContent(messageId, content);
   }
 
+  /** 从历史事件与任务快照重建整条时间线（切换会话/刷新时调用） */
   function hydrateFromHistory(id: string, messages: ChatMessage[], snapshot: TaskStateSnapshot) {
     sessionId.value = id;
     const nextItems: TimelineItem[] = [];

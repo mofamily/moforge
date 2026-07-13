@@ -1,33 +1,63 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 
+/**
+ * 单个模型提供商的配置项（前端设置面板使用，与后端 ProviderConfig 对应）。
+ */
 export interface ProviderConfig {
+  /** 提供商唯一标识 */
   id: string;
+  /** 展示名称 */
   name: string;
+  /** 服务基址 */
   baseURL: string;
+  /** 访问密钥 */
   apiKey: string;
+  /** 默认模型 */
   model: string;
+  /** 可选描述 */
   description?: string;
 }
 
+/**
+ * 应用设置：模型提供商、界面主题、执行策略等，持久化为单个配置对象。
+ */
 export interface AppSettings {
+  /** 当前选中的提供商 id */
   activeProvider: string;
+  /** 全部提供商列表 */
   providers: ProviderConfig[];
+  /** 界面主题 */
   theme: "dark" | "light";
+  /** UI 字体大小（像素） */
   fontSize: number;
+  /** 单次任务最大对话轮数 */
   maxTurns: number;
+  /** 单个工具调用超时（秒） */
   toolTimeout: number;
+  /** 执行策略分组 */
   execution: {
+    /** 执行模式：直接执行 / 先出计划 */
     mode: "direct" | "plan";
+    /** 是否自动确认安全操作 */
     autoConfirmSafe: boolean;
+    /** 是否自动确认破坏性操作 */
     autoConfirmDestructive: boolean;
+    /** 复杂度阈值（超过需人工确认） */
     complexityThreshold: number;
+    /** 是否允许 Agent 主动中断征询用户 */
     interruptEnabled: boolean;
+    /** 是否自动给出下一步建议 */
     autoSuggest: boolean;
+    /** 最大迭代次数 */
     maxIterations: number;
   };
 }
 
+/**
+ * 设置 Store — 维护模型提供商、主题、执行策略等用户偏好，并负责
+ * 与 localStorage / 后端配置接口的读写同步。
+ */
 export const useSettingsStore = defineStore("settings", () => {
   const isOpen = ref(false);
   const initialized = ref(false);
@@ -90,6 +120,7 @@ export const useSettingsStore = defineStore("settings", () => {
 
   const apiKey = computed(() => activeProvider.value?.apiKey || "");
 
+  /** 启动时加载设置：先读 localStorage 缓存，再与后端配置合并，最后落盘并应用主题 */
   async function loadFromServer() {
     // 优先从 localStorage 恢复（更快）
     try {
@@ -118,6 +149,7 @@ export const useSettingsStore = defineStore("settings", () => {
     initialized.value = true;
   }
 
+  /** 将当前设置写入 localStorage 并同步到后端配置接口 */
   async function saveToServer() {
     try {
       localStorage.setItem("aitool-config", JSON.stringify(settings.value));
@@ -133,21 +165,27 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
+  /** 打开设置面板 */
   function openSettings() { isOpen.value = true; }
+  /** 关闭设置面板 */
   function closeSettings() { isOpen.value = false; }
+  /** 切换设置面板开关状态 */
   function toggleSettings() { isOpen.value = !isOpen.value; }
 
+  /** 将当前主题写入 <html data-theme> 并持久化到 localStorage */
   function applyTheme() {
     document.documentElement.setAttribute("data-theme", settings.value.theme);
     localStorage.setItem("ai-tool-theme", settings.value.theme);
   }
 
+  /** 在 dark/light 主题间切换，并立即生效与保存 */
   function toggleTheme() {
     settings.value.theme = settings.value.theme === "dark" ? "light" : "dark";
     applyTheme();
     saveToServer();
   }
 
+  /** 应用初始化主题：优先使用已保存值，否则跟随系统偏好 */
   function initTheme() {
     const stored = localStorage.getItem("ai-tool-theme") as "dark" | "light" | null;
     if (stored) {
@@ -158,19 +196,23 @@ export const useSettingsStore = defineStore("settings", () => {
     applyTheme();
   }
 
+  /** 以局部字段合并更新设置对象 */
   function updateSettings(partial: Partial<AppSettings>) {
     Object.assign(settings.value, partial);
   }
 
+  /** 切换当前选中的模型提供商 */
   function setActiveProvider(id: string) {
     settings.value.activeProvider = id;
   }
 
+  /** 设置当前 UI 版本（v1/v2），并持久化 */
   function setUiVersion(version: string) {
     uiVersion.value = version;
     localStorage.setItem("ai-tool-ui-version", version);
   }
 
+  /** 按 id 局部更新某个提供商的配置字段 */
   function updateProvider(id: string, partial: Partial<ProviderConfig>) {
     const idx = settings.value.providers.findIndex((p) => p.id === id);
     if (idx !== -1) {

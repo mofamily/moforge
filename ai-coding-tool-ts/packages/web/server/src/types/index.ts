@@ -1,69 +1,127 @@
+/** 聊天请求：标识会话与用户消息。 */
 export interface ChatRequest {
+  /** 会话 ID */
   sessionId: string;
+  /** 用户消息文本 */
   message: string;
 }
 
+/** 聊天响应：服务端对一条消息的回执。 */
 export interface ChatResponse {
+  /** 会话 ID */
   sessionId: string;
+  /** 消息 ID */
   messageId: string;
+  /** 回复内容 */
   content: string;
 }
 
+/** 会话（工作区）元信息。 */
 export interface SessionInfo {
+  /** 会话唯一 ID */
   id: string;
+  /** 会话显示名 */
   name: string;
+  /** 使用的模型 */
   model: string;
+  /** 绑定的项目目录路径 */
   projectPath: string;
+  /** 消息条数 */
   messageCount: number;
+  /** 创建时间（ISO 字符串） */
   createdAt: string;
+  /** 更新时间（ISO 字符串） */
   updatedAt: string;
 }
 
+/** 项目（工作区）信息。 */
 export interface ProjectInfo {
+  /** 工作区根路径 */
   rootPath: string;
+  /** 工作区名称 */
   name: string;
+  /** 工作区类型 */
   type: string;
 }
 
+/** 单个 LLM Provider 的配置。 */
 export interface ProviderConfig {
+  /** Provider 标识（如 deepseek / qwen） */
   id: string;
+  /** 显示名 */
   name: string;
+  /** API 基地址 */
   baseURL: string;
+  /** API Key（敏感，持久化时需注意） */
   apiKey: string;
+  /** 模型名 */
   model: string;
+  /** 补充说明（可选） */
   description?: string;
 }
 
+/** 全局应用配置（对应 config.json）。 */
 export interface AppConfig {
+  /** 可用 Provider 列表 */
   providers: ProviderConfig[];
+  /** 当前激活的 Provider id */
   activeProvider: string;
+  /** Agent 最大轮次 */
   maxTurns: number;
+  /** 工具执行超时（秒） */
   toolTimeout: number;
+  /** 界面字体大小 */
   fontSize: number;
+  /** 主题 */
   theme: "dark" | "light";
 }
 
+/**
+ * Agent 通过 WebSocket 下发的事件消息（与 AgentService 的 agentEvent 一一对应）。
+ * type 决定其余字段的含义，多数字段按事件类型可选。
+ */
 export interface WSMessage {
+  /** 事件类型：文本、工具起止、错误、确认请求、任务计划/步骤/完成/暂停、上下文提示、文件变更等 */
   type: "text" | "tool_start" | "tool_end" | "error" | "done" | "confirm_required" | "context_hint"
     | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close";
+  /** 文本/错误信息内容 */
   content?: string;
+  /** 触发的工具名 */
   toolName?: string;
+  /** 工具调用 ID */
   toolCallId?: string;
+  /** 工具入参 */
   params?: unknown;
+  /** 风险等级（safe/moderate/dangerous） */
   riskLevel?: string;
+  /** 是否需要用户确认 */
   requiresApproval?: boolean;
+  /** 工具/事件结果 */
   result?: unknown;
+  /** 人类可读提示消息 */
   message?: string;
+  /** 确认请求 ID（配合 confirm_result 回传） */
   confirmId?: string;
+  /** 上下文召回提示（已引用轮次/主题） */
   hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
+  /** 任务计划 ID */
   planId?: string;
+  /** 任务步骤列表 */
   steps?: { id: string; index?: number; title: string; description?: string; status?: string; safety?: string; complexity?: string; dependencies?: string[] }[];
+  /** 当前步骤 ID */
   stepId?: string;
+  /** 当前步骤序号 */
   stepIndex?: number;
+  /** 当前步骤描述 */
   stepDescription?: string;
+  /** 状态（pending/running/completed/failed/cancelled 等） */
   status?: string;
+  /** 详情 */
   detail?: string;
+  /** 暂停/失败原因 */
   reason?: string;
+  /** 任务完成总结 */
   summary?: string;
+  /** 发生变更的文件路径 */
   filePath?: string;
 }

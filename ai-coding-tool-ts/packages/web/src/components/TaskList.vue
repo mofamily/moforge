@@ -34,6 +34,14 @@
 <script setup lang="ts">
 import type { TaskEntry } from "./TaskItem.vue";
 
+/**
+ * TaskList —— 任务列表组件（侧边栏分组展示）。
+ * 职责：按分组（活跃 / 草稿 / 已完成）渲染任务项，标注置顶(P)/已完成(C)/草稿(D)/活跃(A) 图标；
+ * 点击选中任务，右键唤起上下文菜单。
+ *
+ * 关键 props：taskGroups（分组任务）、selectedTaskId（当前选中任务）。
+ * 关键 emits：newTask（新建）、selectTask（选中，透传 id）、contextMenu（右键，透传 id 与事件）。
+ */
 interface TaskGroup { key: string; label: string; items: TaskEntry[]; }
 
 defineProps<{

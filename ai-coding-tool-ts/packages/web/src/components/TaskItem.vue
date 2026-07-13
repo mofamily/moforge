@@ -23,14 +23,27 @@
 import { ref } from "vue";
 import ContextMenu, { type ContextMenuItem } from "./ContextMenu.vue";
 
+/** 任务列表项的数据结构 */
 export interface TaskEntry {
+  /** 任务 id */
   id: string;
+  /** 任务名 */
   name: string;
+  /** 是否置顶 */
   pinned: boolean;
+  /** 所属分组 id */
   groupId?: string;
+  /** 任务状态 */
   status?: string;
 }
 
+/**
+ * 任务列表项 — 展示单个任务，支持点击选中、右键菜单（重命名/置顶/分组/导出/
+ * 归档）与拖拽排序。置顶项通过 CSS order 排到最前。
+ *
+ * props：task: TaskEntry、selected?: boolean。
+ * emits：select / rename / pin / group / export / archive / dragstart / drop。
+ */
 const props = defineProps<{
   task: TaskEntry;
   selected?: boolean;
@@ -70,6 +83,7 @@ function showMenu(e: MouseEvent) {
   menuOpen.value = true;
 }
 
+// 将右键菜单选择映射为对应 emit
 function handleMenu(id: string, parentId?: string) {
   switch (id) {
     case "rename": emit("rename", props.task.id); break;

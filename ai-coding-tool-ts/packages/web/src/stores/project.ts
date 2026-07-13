@@ -2,14 +2,28 @@ import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { sessionApi } from "../api/session";
 
+/**
+ * 文件树节点：既可能是文件也可能是目录，目录通过 `children` 嵌套子节点。
+ */
 export interface ProjectFile {
+  /** 完整路径（用于读取内容与定位） */
   path: string;
+  /** 展示名（文件名/目录名） */
   name: string;
+  /** 节点类型 */
   type: "file" | "directory";
+  /** 子节点（仅目录有），用于前端懒加载/展开 */
   children?: ProjectFile[];
+  /** 目录当前是否已展开 */
   expanded?: boolean;
 }
 
+/**
+ * 项目（工作区）Store — 负责当前会话绑定项目的元信息、文件树、文件内容与增删改。
+ *
+ * 所有接口请求都会带上当前会话 id（workspaceId），因此切换会话后需先调用
+ * `setSessionId` 再加载对应项目数据。
+ */
 export const useProjectStore = defineStore("project", () => {
   const rootPath = ref("");
   const projectName = ref("");

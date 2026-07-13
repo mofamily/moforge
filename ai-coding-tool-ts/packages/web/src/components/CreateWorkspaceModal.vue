@@ -79,6 +79,14 @@
 <script setup lang="ts">
 import { ref, nextTick } from "vue";
 
+/**
+ * 新建工作空间弹窗 — 输入名称与项目路径，并内置目录浏览器选择路径。
+ *
+ * 无 props。emits：
+ * - close 取消/关闭。
+ * - confirm 确认（携带 name、path）。
+ * 通过 `defineExpose` 暴露 focus 供父组件聚焦名称输入框。
+ */
 const emit = defineEmits<{
   close: [];
   confirm: [name: string, path: string];
@@ -97,6 +105,7 @@ const browserError = ref("");
 
 defineExpose({ focus: () => nextTick(() => nameInput.value?.focus()) });
 
+// 浏览：请求后端目录列表，渲染当前目录/父目录/子目录
 async function loadDirs(dirPath: string) {
   browserLoading.value = true;
   browserError.value = "";

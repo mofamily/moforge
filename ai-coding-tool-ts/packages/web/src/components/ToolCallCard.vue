@@ -26,6 +26,16 @@
 import { computed } from "vue";
 import type { ToolCall } from "@ai-tool/core";
 
+/**
+ * 工具调用卡片（V1）— 展示单次工具调用的名称、状态、风险等级、入参与结果。
+ *
+ * props：
+ * - toolCall: ToolCall 工具调用原始数据（含 function.name/arguments）。
+ * - status?: "running" | "success" | "error" 执行状态（缺省视为成功）。
+ * - result?: 执行结果（success/output/error）。
+ * - riskLevel?: string 风险等级（safe/moderate/dangerous）。
+ * 本组件无 emits。
+ */
 const props = defineProps<{
   toolCall: ToolCall;
   status?: "running" | "success" | "error";
@@ -62,6 +72,7 @@ const riskLabel = computed(() => {
   return labels[props.riskLevel || ""] || props.riskLevel;
 });
 
+// 解析工具入参 JSON，失败时回退到原始字符串
 const parsedArgs = computed(() => {
   try {
     return JSON.parse(props.toolCall.function.arguments);
@@ -70,12 +81,14 @@ const parsedArgs = computed(() => {
   }
 });
 
+// 取前 3 个入参字段拼成一行摘要
 function formatArgs(): string {
   if (!parsedArgs.value) return props.toolCall.function.arguments;
   const entries = Object.entries(parsedArgs.value).slice(0, 3);
   return entries.map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ");
 }
 
+// 结果输出超 2000 字符截断，避免长文本撑爆卡片
 const truncatedOutput = computed(() => {
   if (!result.value?.output) return "";
   const max = 2000;

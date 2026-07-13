@@ -26,6 +26,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 危险工具确认对话框 — 当聊天 Store 存在 `pendingConfirmation` 时弹出，
+ * 展示待确认工具名、提示信息与风险等级，由用户「确认执行」或「取消」。
+ *
+ * 本组件无 props（数据直接读取 chatStore.pendingConfirmation）。
+ * emits：
+ * - approve 用户确认执行。
+ * - cancel 用户取消（点击遮罩或取消按钮）。
+ */
 import { computed } from "vue";
 import { useChatStore } from "../stores/chat";
 
@@ -41,6 +50,7 @@ const message = computed(() => chatStore.pendingConfirmation?.message || "");
 const toolName = computed(() => chatStore.pendingConfirmation?.toolName || "");
 const riskLevel = computed(() => chatStore.pendingConfirmation?.riskLevel || "safe");
 
+// 将风险等级映射为简短图标
 const riskIcon = computed(() => {
   const icons: Record<string, string> = {
     safe: "i",
@@ -50,6 +60,7 @@ const riskIcon = computed(() => {
   return icons[riskLevel.value] || "?";
 });
 
+// 将风险等级映射为中文标签
 const riskLabel = computed(() => {
   const labels: Record<string, string> = {
     safe: "安全",

@@ -62,6 +62,12 @@ import { useSessionStore } from "../stores/session";
 import CreateWorkspaceModal from "./CreateWorkspaceModal.vue";
 import ConfirmModal from "./ConfirmModal.vue";
 
+/**
+ * 工作空间列表（V1 侧边栏）— 展示/切换/新建/删除/清理会话，并每 5 秒静默刷新。
+ *
+ * 新建时若路径已存在会话，弹出「合并历史」确认；删除会同时清理激活态与消息。
+ * 无 props/emits，交互直接驱动 sessionStore。
+ */
 const sessionStore = useSessionStore();
 
 const workspaces = ref<any[]>([]);
@@ -77,6 +83,7 @@ const deleteTarget = ref<any>(null);
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
+// 带加载态与错误提示的列表拉取
 async function loadWorkspaces() {
   loading.value = true;
   error.value = "";
@@ -94,6 +101,7 @@ async function loadWorkspaces() {
   }
 }
 
+// 无错误提示的后台刷新（不闪烁加载态）
 async function silentRefresh() {
   try {
     const { sessionApi } = await import("../api/session");
@@ -126,6 +134,7 @@ function closeCreateModal() {
   duplicateSession.value = null;
 }
 
+// 新建时检测路径重复：命中则转入「合并确认」流程，否则直接创建
 async function handleCreateConfirm(name: string, projectPath: string) {
   if (projectPath) {
     const existing = workspaces.value.find((w) => w.projectPath === projectPath);
@@ -138,6 +147,7 @@ async function handleCreateConfirm(name: string, projectPath: string) {
   await doCreate(name, projectPath);
 }
 
+// 合并：将已有会话改名为新名并切换到它（历史对话沿用）
 async function confirmMerge() {
   const existing = duplicateSession.value;
   const newName = pendingName.value;
@@ -190,6 +200,7 @@ async function confirmDelete() {
   }
 }
 
+// 批量删除无项目路径的无效会话（清数据不一致）
 async function cleanupInvalid() {
   const invalid = workspaces.value.filter((w) => !w.projectPath);
   if (invalid.length === 0) return;

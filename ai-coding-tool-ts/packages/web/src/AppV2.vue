@@ -87,6 +87,13 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 应用根组件（V2 布局）。
+ *
+ * 职责：新版三栏布局装配 —— 左侧任务/会话侧边栏（SidebarV2）、中部聊天与代码编辑
+ * （ChatPanelV2 + CodeEditor）、右侧带「任务 / 预览 / 通知」选项卡的面板（RightPanelV2），
+ * 并托管设置面板。本组件无 props/emits，仅作为页面装配根，交互通过各 store 串联。
+ */
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import SidebarV2 from "./components/SidebarV2.vue";
 import ChatPanelV2 from "./components/ChatPanelV2.vue";

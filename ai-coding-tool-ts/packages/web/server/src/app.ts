@@ -9,9 +9,19 @@ import { projectRouter } from "./routes/project.js";
 import { configRouter } from "./routes/config.js";
 import { setupWebSocket } from "./ws/chat-ws.js";
 
+/** 前端构建产物（dist）目录，用于托管静态资源与兜底 HTML。 */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const distPath = join(__dirname, "..", "..", "dist");
 
+/**
+ * 创建并配置 Express 应用与 HTTP 服务。
+ *
+ * 挂载 CORS、JSON 解析、四个 REST 路由（chat/session/project/config），
+ * 健康检查 /api/health，静态资源，以及 SPA 兜底路由（* 回退到 index.html）。
+ * 最后初始化 WebSocket 服务（/ws/chat）。
+ *
+ * @returns 已配置好的 Express app 与底层 HTTP server（供 listen 使用）
+ */
 export function createApp() {
   const app = express();
   const httpServer = createServer(app);

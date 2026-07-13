@@ -17,11 +17,17 @@ import type { WSMessage, ChatInputImage, VisionContent } from "../types";
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+/** 是否就绪（可作为初始态展示） */
 const sharedIsReady = ref(true);
+/** 是否有 Agent 任务正在运行 */
 const sharedIsRunning = ref(false);
+/** 任务已运行时长（秒），由计时器累加 */
 const sharedElapsed = ref(0);
+/** 当前正在执行的工具名称（用于状态栏展示） */
 const sharedActiveToolName = ref("");
+/** 当前工具状态（running / awaiting_approval 等） */
 const sharedActiveToolStatus = ref("");
+/** 全局错误信息（展示给用户并转为人话提示） */
 const sharedError = ref<string | null>(null);
 
 export function useAgent() {
@@ -38,11 +44,13 @@ export function useAgent() {
   const taskStore = useTaskStore();
   const timelineStore = useTimelineStore();
 
+  /** 启动运行时长计时器（每 100ms 累加 0.1s） */
   function startElapsedTimer() {
     elapsed.value = 0;
     elapsedTimer = setInterval(() => { elapsed.value += 0.1; }, 100);
   }
 
+  /** 停止并释放时长计时器 */
   function stopElapsedTimer() {
     if (elapsedTimer) {
       clearInterval(elapsedTimer);
@@ -50,10 +58,17 @@ export function useAgent() {
     }
   }
 
+  /** 将共享状态置为就绪（初始化入口） */
   function initialize() {
     isReady.value = true;
   }
 
+  /**
+   * 确保存在一个有效会话 id：若无激活会话则新建，并始终用该 session
+   * 重新初始化工作空间，保证后端 workspaceMap 收录本 session 及其文件树。
+   *
+   * @returns 当前会话 id
+   */
   async function ensureSessionId(): Promise<string> {
     let sessionId = sessionStore.activeSessionId;
     if (!sessionId) {
@@ -87,6 +102,13 @@ export function useAgent() {
     return sessionId;
   }
 
+  /**
+   * 发送一条用户消息并启动 Agent：校验配置后写入消息、建立 WebSocket、
+   * 接收实时事件流，待连接就绪再发 HTTP 请求。
+   *
+   * @param content 文本消息内容
+   * @param images 可选的多模态图片输入
+   */
   async function sendMessage(content: string, images?: ChatInputImage[]) {
     if (isRunning.value) return;
 
@@ -445,6 +467,7 @@ export function useAgent() {
     }
   }
 
+  /** 取消指定（或当前）会话的任务：通知后端并关闭 WS，重置运行态 */
   async function cancelSession(sessionId?: string) {
     const targetSessionId = sessionId || sessionStore.activeSessionId || undefined;
     if (targetSessionId) {
@@ -470,10 +493,12 @@ export function useAgent() {
     chatStore.setPendingConfirmation(null);
   }
 
+  /** 取消当前正在进行的请求（等价于 cancelSession 无参调用） */
   function cancelRequest() {
     void cancelSession();
   }
 
+  /** 回应用户对危险工具的确认：发送结果并同步更新工具调用状态 */
   function confirmResponse(confirmId: string, approved: boolean) {
     if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
       currentWS.ws.send(JSON.stringify({ type: "confirm_result", confirmId, approved }));
@@ -495,6 +520,7 @@ export function useAgent() {
     chatStore.setPendingConfirmation(null);
   }
 
+  /** 回应用户对整个计划的确认：发送结果，拒绝时清空任务 */
   function planConfirmResponse(approved: boolean) {
     if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
       currentWS.ws.send(JSON.stringify({ type: "plan_confirm_result", approved }));
@@ -505,10 +531,12 @@ export function useAgent() {
     }
   }
 
+  /** 清除当前全局错误提示 */
   function clearError() {
     error.value = null;
   }
 
+  /** 清理 WebSocket 与运行态（切换会话前调用，避免事件串台） */
   function cleanupWS() {
     if (currentWS) {
       currentWS.close();
@@ -540,6 +568,15 @@ export function useAgent() {
   };
 }
 
+/**
+ * 将后端/模型的原始错误字符串转换为对用户友好的中文提示。
+ *
+ * 针对常见错误（401/403/404/429/超时/网络不可达等）返回对应的排查建议，
+ * 无法归类时回退为 `模型调用失败: <原始信息>`。
+ *
+ * @param raw 原始错误消息
+ * @returns 人话化的错误提示
+ */
 function friendlyErrorMessage(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower.includes("401") || lower.includes("unauthorized") || lower.includes("invalid api key") || lower.includes("incorrect api key")) {

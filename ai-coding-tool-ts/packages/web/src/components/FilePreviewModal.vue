@@ -38,6 +38,15 @@
 import { ref, computed, watch, onUnmounted } from "vue";
 import { useProjectStore } from "../stores/project";
 
+/**
+ * FilePreviewModal —— 可拖拽 / 可缩放的文件预览弹窗（Teleport 到 body）。
+ * 职责：以只读文本框展示单个文件内容；支持拖拽标题栏移动、四角缩放、最大化还原。
+ *
+ * 关键 props：
+ * - visible：是否显示弹窗
+ * - filePath：要预览的文件路径（内容由 projectStore 按需加载）。
+ * 关键 emits：close（关闭弹窗）。
+ */
 const props = defineProps<{
   visible: boolean;
   filePath: string;
@@ -49,6 +58,7 @@ defineEmits<{
 
 const projectStore = useProjectStore();
 
+// 弹窗几何与状态（拖拽/缩放期间使用 Math.max 保证不越过屏幕左上角）。
 const x = ref(80);
 const y = ref(60);
 const w = ref(700);
@@ -64,14 +74,17 @@ let dragStartH = 0;
 let dragStartLeft = 0;
 let dragStartTop = 0;
 
+/** 从路径末段推导文件名用于标题展示。 */
 const fileName = computed(() => {
   if (!props.filePath) return "";
   const parts = props.filePath.split("/");
   return parts[parts.length - 1];
 });
 
+/** 当前文件内容（未加载到时回退空串）。 */
 const content = computed(() => props.filePath ? projectStore.fileContent[props.filePath] || "" : "");
 
+// 弹窗变为可见时加载文件内容；加载失败或无内容则展示错误信息。
 watch(() => props.visible, async (v) => {
   if (v && props.filePath) {
     loading.value = true;
@@ -89,6 +102,7 @@ watch(() => props.visible, async (v) => {
   }
 });
 
+/** 标题栏拖拽开始（最大化时禁止）。 */
 function startDrag(e: MouseEvent) {
   if (isMax.value) return;
   dragging.value = true;
@@ -101,22 +115,26 @@ function startDrag(e: MouseEvent) {
   e.preventDefault();
 }
 
+/** 跟随鼠标更新弹窗左上角坐标（Math.max 防止拖出可视区）。 */
 function onDrag(e: MouseEvent) {
   if (!dragging.value) return;
   x.value = Math.max(0, dragStartLeft + (e.clientX - dragStartX));
   y.value = Math.max(0, dragStartTop + (e.clientY - dragStartY));
 }
 
+/** 拖拽结束：移除全局监听。 */
 function stopDrag() {
   dragging.value = false;
   document.removeEventListener("mousemove", onDrag);
   document.removeEventListener("mouseup", stopDrag);
 }
 
+/** 切换最大化 / 还原。 */
 function toggleMaximize() {
   isMax.value = !isMax.value;
 }
 
+/** 四角缩放：按方向计算增量并设定最小宽高。 */
 function startResize(_dir: string, e: MouseEvent) {
   if (isMax.value) return;
   dragStartX = e.clientX;
@@ -143,6 +161,7 @@ function startResize(_dir: string, e: MouseEvent) {
   e.preventDefault();
 }
 
+// 卸载时确保移除可能残留的全局拖拽监听，避免内存泄漏。
 onUnmounted(() => {
   stopDrag();
 });

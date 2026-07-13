@@ -16,6 +16,18 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * Agent 状态条 — 任务运行中时显示在聊天区顶部，展示执行/等待确认状态、
+ * 当前工具名、累计耗时，并提供「取消」按钮。
+ *
+ * props：
+ * - isRunning: boolean 是否正在运行。
+ * - elapsed: number 已运行时长（秒）。
+ * - activeToolName: string 当前工具名。
+ * - activeToolStatus: string 工具状态（running / awaiting_approval）。
+ * emits：
+ * - cancel 用户点击取消时触发。
+ */
 import { computed } from "vue";
 
 const props = defineProps<{
@@ -27,6 +39,7 @@ const props = defineProps<{
 
 defineEmits<{ cancel: [] }>();
 
+// 等待确认时用警示色脉冲动画，否则用旋转动画区分状态
 const spinnerClass = computed(() => {
   if (props.activeToolStatus === "awaiting_approval") return "spinner-warn";
   return "spinner-active";

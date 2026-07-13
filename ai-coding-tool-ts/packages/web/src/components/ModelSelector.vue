@@ -10,11 +10,21 @@
 </template>
 
 <script setup lang="ts">
+/** 下拉选项：模型 id 与展示名 */
 interface ModelOption {
   id: string;
   name: string;
 }
 
+/**
+ * 模型选择器 — 受控下拉框，选中后向上 emit select。
+ *
+ * props：
+ * - modelId: string 当前选中模型 id。
+ * - models: ModelOption[] 可选模型列表。
+ * emits：
+ * - select 选中变化（携带模型 id）。
+ */
 const props = defineProps<{
   modelId: string;
   models: ModelOption[];

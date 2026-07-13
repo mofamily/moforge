@@ -12,11 +12,21 @@
 </template>
 
 <script setup lang="ts">
+/** 单个分段选项卡 */
 interface Tab {
   id: string;
   label: string;
 }
 
+/**
+ * 分段切换器 — 一组等宽按钮实现的单选切换，使用 v-model:modelValue 双向绑定。
+ *
+ * props：
+ * - modelValue: string 当前选中 tab id。
+ * - tabs: Tab[] 选项卡列表。
+ * emits：
+ * - update:modelValue 切换选中（携带 tab id）。
+ */
 defineProps<{
   modelValue: string;
   tabs: Tab[];

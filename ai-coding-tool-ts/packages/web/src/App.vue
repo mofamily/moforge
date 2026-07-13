@@ -96,6 +96,14 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 应用根组件（V1 布局）。
+ *
+ * 职责：三栏式 IDE 风格布局 —— 左侧「工作空间 + 项目文件」侧边栏、中部聊天区、
+ * 右侧「任务拆分」面板，并承载可拖拽/缩放的文件预览浮层。
+ * 通过 `settingsStore.uiVersion` 在 V2 布局（<AppV2>）与自身之间切换。
+ * 本组件无 props/emits，仅作为页面装配根。
+ */
 import { ref, watch, onMounted, onUnmounted, computed } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import FileTree from "./components/FileTree.vue";

@@ -20,6 +20,14 @@
 <script setup lang="ts">
 import FileTree from "./FileTree.vue";
 
+/**
+ * RightPanelV2 —— V2 版右侧面板（文件浏览区）。
+ * 职责：展示当前任务的工作目录信息，并内嵌 FileTree 文件树；
+ * 支持折叠（宽度置 0）与自定义宽度。点击文件时向上透传 fileClick 事件。
+ *
+ * 关键 props：width（面板宽度）、collapsed（是否折叠）、taskName（任务名）、workspacePath（工作目录）。
+ * 关键 emits：fileClick（点击文件节点时透传文件路径）。
+ */
 defineProps<{
   width: number;
   collapsed: boolean;

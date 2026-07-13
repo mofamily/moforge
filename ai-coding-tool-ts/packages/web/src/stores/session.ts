@@ -3,12 +3,17 @@ import { ref } from "vue";
 import { sessionApi, type SessionInfo } from "../api/session";
 import { useTimelineStore } from "./timeline";
 
+/**
+ * 会话（工作区）Store — 维护会话列表与当前激活会话，并负责会话切换时的
+ * 跨 store 联动（取消旧会话 WS、加载消息/任务/时间线/项目）。
+ */
 export const useSessionStore = defineStore("session", () => {
   const sessions = ref<SessionInfo[]>([]);
   const activeSessionId = ref<string | null>(null);
   const loading = ref(false);
   const switchError = ref<string | null>(null);
 
+  /** 从后端拉取全部会话列表 */
   async function loadSessions() {
     loading.value = true;
     try {
@@ -20,6 +25,7 @@ export const useSessionStore = defineStore("session", () => {
     }
   }
 
+  /** 创建新会话并立即切换为当前激活会话 */
   async function createSession(name: string, projectPath?: string, model?: string) {
     const session = await sessionApi.create({ name, projectPath, model });
     sessions.value.unshift(session);
@@ -27,6 +33,10 @@ export const useSessionStore = defineStore("session", () => {
     return session;
   }
 
+  /**
+   * 切换到指定会话：先取消/清理旧会话的 WebSocket，再依次加载
+   * 消息、任务计划、时间线、项目信息与文件树，最后按需初始化项目。
+   */
   async function switchSession(id: string) {
     const previousSessionId = activeSessionId.value;
     switchError.value = null;
@@ -105,6 +115,7 @@ export const useSessionStore = defineStore("session", () => {
     }
   }
 
+  /** 删除会话，若删除的是当前激活会话则回退到列表首项 */
   async function deleteSession(id: string) {
     await sessionApi.delete(id);
     sessions.value = sessions.value.filter((s) => s.id !== id);
@@ -121,12 +132,14 @@ export const useSessionStore = defineStore("session", () => {
     }
   }
 
+  /** 按 id 重命名会话并同步更新本地列表 */
   async function updateSessionName(id: string, name: string) {
     const updated = await sessionApi.update(id, { name });
     const idx = sessions.value.findIndex((s) => s.id === id);
     if (idx !== -1) sessions.value[idx] = updated;
   }
 
+  /** 让指定会话的消息计数 +1（发送/接收消息后调用，用于侧边栏展示） */
   function incrementMessageCount(id: string) {
     const session = sessions.value.find((s) => s.id === id);
     if (session) session.messageCount++;

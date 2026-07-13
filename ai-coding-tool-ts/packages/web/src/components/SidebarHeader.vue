@@ -19,6 +19,12 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 侧边栏头部 — 展示品牌标识（WorkBuddy）与「新任务」按钮。
+ *
+ * 无 props。emits：
+ * - newTask 用户点击「新任务」按钮时触发。
+ */
 defineEmits<{ newTask: [] }>();
 </script>
 

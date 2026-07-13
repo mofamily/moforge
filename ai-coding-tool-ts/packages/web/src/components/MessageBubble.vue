@@ -73,6 +73,13 @@ import ToolCallCard from "./ToolCallCard.vue";
 import type { ChatMessage } from "../stores/chat";
 import type { TimelineItem, TimelineMessageItem, TimelineStepItem } from "../stores/timeline";
 
+/**
+ * 消息气泡（V1）— 统一渲染时间线条目：步骤节点渲染为可展开的步骤卡片
+ * （含工具调用明细），消息节点渲染为带角色/时间的气泡（支持代码块与图片）。
+ *
+ * props：item: ChatMessage | TimelineItem（一条时间流条目）。
+ * 本组件无 emits。
+ */
 const props = defineProps<{ item: ChatMessage | TimelineItem }>();
 
 const expandedTools = reactive(new Set<string>());
@@ -82,6 +89,7 @@ const isStepItem = computed((): boolean => (props.item as TimelineItem).kind ===
 const stepItem = computed(() => isStepItem.value ? props.item as TimelineStepItem : null);
 const messageItem = computed(() => isStepItem.value ? null : props.item as ChatMessage | TimelineMessageItem);
 
+// 结构化消息分隔标记（与 timeline store 约定一致）
 const STEP_BOUNDARY = "\u2063STEP\u2063";
 const SUMMARY_BOUNDARY = "\u2063SUMMARY\u2063";
 
@@ -103,6 +111,7 @@ const roleLabel = computed(() => {
   return labels[role] || role;
 });
 
+// 去除 STEP/SUMMARY 标记，提取「前置引导文本 + 尾部总结」作为消息正文展示
 const displayMessageContent = computed(() => {
   const content = messageItem.value?.content || "";
   const summaryMarkerIndex = content.indexOf(SUMMARY_BOUNDARY);
@@ -120,6 +129,7 @@ const hasCodeBlocks = computed(() => /```[\s\S]*?```/.test(displayMessageContent
 const stepText = computed(() => stepItem.value?.streamedText?.trim() || stepItem.value?.finalSummary || "");
 const hasStepBody = computed(() => !!stepText.value || !!stepItem.value?.toolCalls.length);
 
+// 步骤卡片展开态跟随 store 中 step.expanded（初次即时同步）
 watch(
   () => stepItem.value?.expanded,
   (value) => {
@@ -171,6 +181,7 @@ function formatTime(ts: number): string {
   });
 }
 
+// 轻量 Markdown 转义 + 行内 code/粗体/斜体，避免注入的同时支持简单富文本
 function renderText(text: string): string {
   return text
     .replace(/&/g, "&amp;")

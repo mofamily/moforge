@@ -42,6 +42,13 @@ import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 import FileTreeNode from "./FileTreeNode.vue";
 
+/**
+ * FileTree —— 工作空间文件树组件（侧边栏用）。
+ * 职责：展示当前工作目录的文件树（递归渲染 FileTreeNode），
+ * 提供工作空间路径输入、刷新、使用默认工作区等入口。
+ * 文件树内容来源为 projectStore（已隐藏 .git / node_modules 等目录并限制层级）。
+ */
+
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 const workspaceInput = ref(projectStore.rootPath || "");
@@ -52,10 +59,12 @@ watch(() => projectStore.rootPath, (newPath) => {
   }
 });
 
+/** 重新拉取文件树（不改工作目录）。 */
 function refreshFiles() {
   projectStore.loadFileTree();
 }
 
+/** 按输入框中的路径切换工作目录，并同步输入框显示。 */
 async function setWorkspace() {
   const path = workspaceInput.value.trim();
   if (!path) return;
@@ -63,6 +72,7 @@ async function setWorkspace() {
   workspaceInput.value = projectStore.rootPath || path;
 }
 
+/** 一键使用默认工作区 /workspace。 */
 async function createDefaultWorkspace() {
   const defaultPath = "/workspace";
   await projectStore.setWorkspace(defaultPath);
@@ -71,6 +81,7 @@ async function createDefaultWorkspace() {
 
 onMounted(() => {
   const sid = sessionStore.activeSessionId;
+  // 进入时先加载项目信息；若已有工作目录则展示文件树，否则回退到默认工作区。
   projectStore.loadProjectInfo(sid || undefined).then(() => {
     if (projectStore.rootPath) {
       workspaceInput.value = projectStore.rootPath;

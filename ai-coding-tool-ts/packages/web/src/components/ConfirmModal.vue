@@ -13,6 +13,15 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 通用确认弹窗 — 居中显示一段提示文案，提供「确定 / 取消」按钮。
+ *
+ * props：
+ * - message: string 弹窗正文。
+ * emits：
+ * - confirm 用户点击确定。
+ * - cancel 用户点击取消或遮罩。
+ */
 defineProps<{ message: string }>();
 const emit = defineEmits<{ confirm: []; cancel: [] }>();
 </script>

@@ -79,6 +79,23 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * ChatPanelV2 —— V2 版对话主面板组件。
+ * 职责：根据消息列表是否为空，在「欢迎页（模式切换 + 快捷操作）」与「消息流」两种布局间切换，
+ * 统一管理底部输入框（TaskInputCard）与工具调用确认弹窗（ConfirmDialog）。
+ *
+ * 关键 props：
+ * - messages：对话消息列表
+ * - isStreaming：是否正在流式生成
+ * - activeToolCalls：当前正在进行的工具调用（用于状态徽标）
+ * - modelId / modelOptions：当前模型与可选模型列表
+ * - workspacePath：当前工作目录路径
+ * - modes / currentMode：可选模式与当前模式
+ * - quickActions：欢迎页快捷操作
+ *
+ * 关键 emits：send（发送内容）、stop（中止生成）、update:mode（切换模式）、
+ * quickAction（触发快捷操作）、pickWorkspace（唤起工作目录选择）。
+ */
 import { ref, watch, nextTick, computed } from "vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import TaskInputCard from "./TaskInputCard.vue";
@@ -88,8 +105,11 @@ import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
 import type { ActiveToolCall } from "../types";
 
+/** 单个运行模式（如「默认 / 计划模式」）。 */
 interface ModeOption { id: string; label: string; }
+/** 欢迎页快捷操作项。 */
 interface QuickAction { id: string; label: string; }
+/** 模型下拉选项。 */
 interface ModelOption { id: string; name: string; }
 
 const props = defineProps<{
@@ -118,11 +138,13 @@ const inputCardRef = ref();
 const chatStore = useChatStore();
 const agent = useAgent();
 
+/** 取最后一条消息是否已标记为流式生成中，用于决定是否显示「正在生成」提示。 */
 const lastStreaming = computed(() => {
   const last = props.messages[props.messages.length - 1];
   return last?.streaming ?? false;
 });
 
+// 消息条数变化时，等 DOM 更新后再滚动到底部，保证新消息始终可见。
 watch(() => props.messages.length, () => nextTick(scrollToBottom));
 
 function scrollToBottom() {
@@ -131,6 +153,7 @@ function scrollToBottom() {
   }
 }
 
+/** 用户同意工具调用：把 chatStore 中的待确认项转化为 confirmResponse(true)。 */
 function handleConfirmApprove() {
   const confirm = chatStore.pendingConfirmation;
   if (confirm) {
@@ -138,6 +161,7 @@ function handleConfirmApprove() {
   }
 }
 
+/** 用户拒绝工具调用：同上，但传 false。 */
 function handleConfirmCancel() {
   const confirm = chatStore.pendingConfirmation;
   if (confirm) {

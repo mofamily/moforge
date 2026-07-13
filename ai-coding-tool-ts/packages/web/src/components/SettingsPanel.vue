@@ -90,6 +90,11 @@
 import { ref, computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
 
+/**
+ * SettingsPanel —— 设置弹窗。
+ * 职责：编辑模型配置（当前模型 / API Key / Base URL）、Agent 配置（最大对话轮数 / 工具超时）
+ * 与外观（字体大小），并持久化到 localStorage 与后端（settingsStore.saveToServer）。
+ */
 const emit = defineEmits<{ close: [] }>();
 
 const settingsStore = useSettingsStore();
@@ -98,14 +103,17 @@ const activeProviderId = ref(settingsStore.settings.activeProvider);
 const saving = ref(false);
 const saveStatus = ref<"" | "success" | "error">("");
 
+/** 当前选中的 Provider 配置对象。 */
 const currentProvider = computed(() =>
   settingsStore.settings.providers.find((p) => p.id === activeProviderId.value)
 );
 
+/** 切换当前模型 Provider。 */
 function handleProviderChange() {
   settingsStore.setActiveProvider(activeProviderId.value);
 }
 
+/** 修改 API Key：更新到当前 Provider。 */
 function handleApiKeyChange(e: Event) {
   const target = e.target as HTMLInputElement;
   const provider = currentProvider.value;
@@ -114,6 +122,7 @@ function handleApiKeyChange(e: Event) {
   }
 }
 
+/** 修改 Base URL：更新到当前 Provider。 */
 function handleBaseURLChange(e: Event) {
   const target = e.target as HTMLInputElement;
   const provider = currentProvider.value;
@@ -122,21 +131,25 @@ function handleBaseURLChange(e: Event) {
   }
 }
 
+/** 修改最大对话轮数（解析失败回退默认 30）。 */
 function handleMaxTurnsChange(e: Event) {
   const target = e.target as HTMLInputElement;
   settingsStore.updateSettings({ maxTurns: parseInt(target.value) || 30 });
 }
 
+/** 修改工具超时秒数（解析失败回退默认 120）。 */
 function handleToolTimeoutChange(e: Event) {
   const target = e.target as HTMLInputElement;
   settingsStore.updateSettings({ toolTimeout: parseInt(target.value) || 120 });
 }
 
+/** 修改字体大小（解析失败回退默认 14）。 */
 function handleFontSizeChange(e: Event) {
   const target = e.target as HTMLInputElement;
   settingsStore.updateSettings({ fontSize: parseInt(target.value) || 14 });
 }
 
+/** 保存：先写 localStorage 兜底，再同步到后端；成功后 800ms 自动关闭。 */
 async function handleSave() {
   saving.value = true;
   saveStatus.value = "";

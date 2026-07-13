@@ -1,6 +1,7 @@
 import { EventEmitter } from "events";
 import type { WSMessage } from "../types/index.js";
 
+/** 以下均为核心包（@ai-tool/core）按需懒加载的模块引用，避免服务端启动即强依赖。 */
 let AgentLoop: any = null;
 let createProviderFn: any = null;
 let ToolRegistry: any = null;
@@ -20,6 +21,11 @@ let LLM_PROVIDERS: any = null;
 let getSessionManagerFn: any = null;
 let bashTool: any = null;
 
+/**
+ * 懒加载核心包（@ai-tool/core）并缓存其导出。
+ *
+ * 在服务首次需要时才 import，降低启动耦合；已加载过则直接返回。
+ */
 async function loadCore() {
   if (AgentLoop) return;
   const core = await import("@ai-tool/core");
@@ -43,11 +49,17 @@ async function loadCore() {
   Evaluator = (core as any).Evaluator;
 }
 
+/** 持久化到会话中的一条消息（含工具调用与结果），是 Agent 与对话历史的统一载体。 */
 export interface StoredMessage {
+  /** 消息唯一 ID */
   id: string;
+  /** 角色：用户 / 助手 / 系统 / 工具 */
   role: "user" | "assistant" | "system" | "tool";
+  /** 文本内容 */
   content: string;
+  /** 助手消息附带的工具调用（OpenAI 格式） */
   toolCalls?: { id: string; function: { name: string; arguments: string } }[];
+  /** 工具执行结果列表，按步骤关联 */
   toolResults?: {
     toolCallId?: string;
     name: string;
@@ -56,9 +68,17 @@ export interface StoredMessage {
     stepTitle?: string;
     stepIndex?: number;
   }[];
+  /** 时间戳（毫秒） */
   timestamp: number;
 }
 
+/**
+ * 生成配置的缓存键：仅取会影响 Provider 实例的字段
+ * （providerId/model/baseURL/两类自动确认开关），配置变了才重建 Agent。
+ *
+ * @param config 运行配置
+ * @returns 用于 Map 缓存的字符串键
+ */
 function makeConfigKey(config: {
   providerId: string;
   apiKey: string;
@@ -72,6 +92,15 @@ function makeConfigKey(config: {
   return `${config.providerId}|${config.model}|${config.baseURL}|${config.execution?.autoConfirmSafe ? 1 : 0}|${config.execution?.autoConfirmDestructive ? 1 : 0}`;
 }
 
+/**
+ * 判断是否为「纯知识问答」（只有提问/了解意图，无动作意图）。
+ *
+ * 纯知识问答不需要进入任务规划（plan）流程，按经典对话模式直接运行即可，
+ * 既能省去无意义的步骤编排，也避免把简单问答误判成需要多步执行的任务。
+ *
+ * @param message 用户消息（字符串或多模态内容块数组）
+ * @returns 是否纯知识问答
+ */
 function isPureKnowledgeQuery(message: string | any[]): boolean {
   const text = typeof message === 'string' ? message : message.map((b: any) => b.type === 'text' ? b.text : '').join(' ');
   const knowledgePatterns = [
@@ -97,6 +126,15 @@ function isPureKnowledgeQuery(message: string | any[]): boolean {
 
 // 是否包含“动作意图”（创建/修改/运行/帮我…）。无动作意图的纯聊天/提问不进入 plan 模式，
 // 直接运行，缓解“一步卡三步”体感。
+/**
+ * 判断消息是否包含「动作意图」（创建/修改/运行/部署/查看…等需要落地操作的诉求）。
+ *
+ * 用于决定走 plan 模式还是经典模式：仅当存在动作意图时才编排任务计划，
+ * 否则直接对话式执行，避免对简单/纯咨询类请求做过度规划。
+ *
+ * @param message 用户消息（字符串或多模态内容块数组）
+ * @returns 是否包含动作意图
+ */
 function hasActionIntent(message: string | any[]): boolean {
   const text = typeof message === 'string' ? message : message.map((b: any) => b.type === 'text' ? b.text : '').join(' ');
   const actionPatterns = [
@@ -111,23 +149,40 @@ function hasActionIntent(message: string | any[]): boolean {
 }
 
 export class AgentService extends EventEmitter {
+  /** 当前正在运行（活跃）的 Agent 实例，按 sessionId 索引。 */
   private activeAgents = new Map<string, any>();
+  /** Provider 实例缓存，按 "providerId-model" 索引，避免重复创建。 */
   private providerCache = new Map<string, any>();
+  /** 每个会话对应的 AgentLoop 实例（配置未变时复用）。 */
   private sessionAgents = new Map<string, any>();
+  /** 每个会话最近一次使用的配置键，用于判断是否需要重建 Agent。 */
   private sessionConfigKeys = new Map<string, string>();
+  /** 每个会话的对话线程管理器（记忆/上下文用）。 */
   private threadManagers = new Map<string, any>();
+  /** 每个会话的上下文编排器实例。 */
   private contextComposers = new Map<string, any>();
+  /** 全局 RAG 服务（语义检索），初始化失败时保持 null。 */
   private ragService: any = null;
+  /** 全局 Embedding Provider，用于 RAG 向量化。 */
   private embeddingProvider: any = null;
+  /** 是否已初始化（RAG 等只初始化一次）。 */
   private initialized_ = false;
+  /** 待用户确认的工具审批：confirmId -> resolve + sessionId。 */
   private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string }>();
+  /** 待用户确认的任务计划：sessionId -> resolve。 */
   private pendingPlanConfirmations = new Map<string, { resolve: (approved: boolean) => void }>();
+  /** 会话管理器（延迟从 core 取得）。 */
   private sessionManager: any = null;
+  /** 每个会话的任务步骤状态缓存：sessionId -> (stepId -> 状态/详情/结果)。 */
   private sessionSteps = new Map<string, Map<string, { status: string; detail?: string; result?: string }>>();
+  /** 每个会话的任务意图（目标/风险等级）。 */
   private sessionIntents = new Map<string, { goal: string; riskLevel: string }>();
+  /** 每个会话当前正在执行的步骤指针（用于把事件/工具结果关联到步骤）。 */
   private sessionCurrentStep = new Map<string, { planId?: string; stepId: string; stepIndex: number; stepTitle: string }>();
+  /** 每个会话的步骤标题表：sessionId -> (stepId -> title)。 */
   private sessionStepTitles = new Map<string, Map<string, string>>();
 
+  /** 延迟获取会话管理器（core 懒加载后才可用）。 */
   private getSessionMgr(): any {
     if (!this.sessionManager && getSessionManagerFn) {
       this.sessionManager = getSessionManagerFn();
@@ -135,6 +190,12 @@ export class AgentService extends EventEmitter {
     return this.sessionManager;
   }
 
+  /**
+   * 读取会话历史消息并规整为 StoredMessage 列表。
+   *
+   * @param sessionId 会话 ID
+   * @returns 历史消息数组（无会话管理器时返回空数组）
+   */
   async getMessages(sessionId: string): Promise<StoredMessage[]> {
     await loadCore();
     const mgr = this.getSessionMgr();
@@ -152,6 +213,7 @@ export class AgentService extends EventEmitter {
     return [];
   }
 
+  /** 向会话追加一条消息并持久化（标题/项目路径缺失时回退到消息自身）。 */
   private addMessage(sessionId: string, msg: StoredMessage) {
     const mgr = this.getSessionMgr();
     if (mgr) {
@@ -167,6 +229,14 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /**
+   * 初始化 RAG 与 Embedding（仅一次）。
+   *
+   * 从配置读取激活 Provider 的 baseURL/key 作为 Embedding 凭据。失败安全：
+   * RAG 初始化失败不阻断主流程，ragService 保持 null，后续语义检索降级为空。
+   *
+   * @param workspacePath 工作区路径，缺省 "/workspace"
+   */
   async initialize(workspacePath?: string) {
     if (this.initialized_) return;
     await loadCore();
@@ -204,6 +274,14 @@ export class AgentService extends EventEmitter {
     this.initialized_ = true;
   }
 
+  /**
+   * 清理会话的全部运行时状态。
+   *
+   * 包括 Agent 实例、缓存、待确认、任务步骤/意图等，并解除会话管理器中的会话。
+   * 待确认（工具/计划）的 Promise 会被 resolve(false) 以免悬挂。
+   *
+   * @param sessionId 会话 ID
+   */
   clearSession(sessionId: string) {
     this.sessionAgents.delete(sessionId);
     this.sessionConfigKeys.delete(sessionId);
@@ -226,6 +304,7 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /** 处理用户对工具执行的确认结果（approved 决定工具是否放行）。 */
   confirmApproval(confirmId: string, approved: boolean): void {
     const entry = this.pendingConfirmations.get(confirmId);
     if (entry) {
@@ -234,6 +313,7 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /** 处理用户对任务计划的确认结果（approved 决定计划是否继续执行）。 */
   approvePlan(sessionId: string, approved: boolean): void {
     const entry = this.pendingPlanConfirmations.get(sessionId);
     if (entry) {
@@ -242,6 +322,16 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /**
+   * 获取（或创建）会话的上下文编排器。
+   *
+   * 依赖 RAG/ThreadManager/MemoryRetriever/ContextComposer 任一缺失则返回 null，
+   * 此时 Agent 退化为无记忆增强模式，不阻断执行。
+   *
+   * @param sessionId 会话 ID
+   * @param provider LLM Provider 实例
+   * @returns 上下文编排器，或 null
+   */
   private async getOrCreateContextComposer(sessionId: string, provider: any): Promise<any> {
     if (this.contextComposers.has(sessionId)) {
       return this.contextComposers.get(sessionId);
@@ -265,6 +355,14 @@ export class AgentService extends EventEmitter {
     return composer;
   }
 
+  /**
+   * 获取（或创建）会话的后处理器（基于 RAG 做结果后处理）。
+   *
+   * 依赖缺失时返回 null（降级为无后处理），不阻断主流程。
+   *
+   * @param sessionId 会话 ID
+   * @returns 后处理器，或 null
+   */
   private async getOrCreatePostProcessor(sessionId: string): Promise<any> {
     if (!this.ragService || !ThreadManager || !PostProcessor) return null;
 
@@ -277,6 +375,16 @@ export class AgentService extends EventEmitter {
     return new PostProcessor(this.ragService, threadMgr);
   }
 
+  /**
+   * 启动一个 Agent 会话并驱动其执行（异步，通过 emit("agentEvent") 推送进度）。
+   *
+   * 执行流程：校验 API Key → 复用/创建 AgentLoop（含工具注册与历史加载）
+   * → 判断是否走 plan 模式（#28）→ 执行并转发事件 → 收尾持久化。
+   *
+   * @param sessionId 会话 ID
+   * @param message 用户消息（纯文本或多模态内容块）
+   * @param config 运行配置（Provider/模型/路径/执行策略等）
+   */
   async runAgent(
     sessionId: string,
     message: string | { type: string; text?: string; image_url?: { url: string } }[],
@@ -298,7 +406,9 @@ export class AgentService extends EventEmitter {
 
     const projectPath = config.projectPath || "/workspace";
 
-    // 缺 API Key 时提前给出清晰提示，避免用 "placeholder" 当 key 触发一堆莫名 401
+    // 【#27 缺 API Key 早返回】
+    // 没有 Key 时若继续，代码会用 "placeholder" 兜底创建 Provider，导致一连串莫名 401，
+    // 用户体验极差。因此在此提前拦截，发出清晰可操作的中文提示后直接返回，绝不进入执行。
     if (!config.apiKey || config.apiKey.trim() === "") {
       const tip = "⚠️ 尚未配置 API Key，无法调用大模型。请先在设置面板填写 API Key 后重试。";
       this.emit("agentEvent", sessionId, { type: "error", content: tip } as any);
@@ -494,6 +604,10 @@ export class AgentService extends EventEmitter {
 
     const isKnowledgeQuestion = isPureKnowledgeQuery(message);
 
+    // 【#28 简单任务跳过 plan】
+    // 仅当同时存在 IntentAnalyzer/TaskPlanner/provider，且「不是纯知识问答」且「含动作意图」时，
+    // 才进入任务规划流程。否则（纯咨询、闲聊、无明确动作）直接走经典 run()，避免过度编排、
+    // 缓解「一步卡三步」的笨重体感。plan 生成失败（catch）也安全降级为经典模式。
     if (IntentAnalyzer && TaskPlanner && provider && !isKnowledgeQuestion && hasActionIntent(message)) {
       try {
         const analyzer = new IntentAnalyzer(provider);
@@ -684,6 +798,14 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /**
+   * 处理 Agent 产生的单个事件，转换为 WSMessage 并推送给客户端，
+   * 同时把工具结果/步骤状态等持久化到会话管理器。
+   *
+   * @param sessionId 会话 ID
+   * @param event Agent 原始事件
+   * @param assistantMsg 当前助手消息（用于累积 text 内容与工具结果）
+   */
   private processAgentEvent(sessionId: string, event: any, assistantMsg: StoredMessage): void {
     const wsMsg: WSMessage = {
       type: event.type as WSMessage["type"],
@@ -976,6 +1098,14 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /**
+   * 取消某会话正在运行的 Agent。
+   *
+   * 调用底层 agent.cancel()，并解除活跃标记；若正处于「计划确认」等待中，
+   * 把 Promise resolve(false) 解除悬挂。
+   *
+   * @param sessionId 会话 ID
+   */
   cancelAgent(sessionId: string) {
     const agent = this.activeAgents.get(sessionId);
     if (agent) {
@@ -990,4 +1120,5 @@ export class AgentService extends EventEmitter {
   }
 }
 
+/** 全局单例：所有路由/WS 共享同一个 AgentService 实例。 */
 export const agentService = new AgentService();

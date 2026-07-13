@@ -13,6 +13,14 @@
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import * as monaco from "monaco-editor";
 
+/**
+ * CodeEditor —— 基于 Monaco Editor 的文件编辑器封装。
+ * 职责：按文件扩展名自动识别语言、渲染只读/编辑态代码；支持开始编辑、保存（回传内容）、取消（还原）；
+ * 内容或路径变化后与外部 props 双向同步。compact 模式下默认只读，需显式 startEdit 进入编辑。
+ *
+ * 关键 props：filePath（文件路径）、content（文件内容）、compact（是否紧凑只读模式）。
+ * 关键 emits：close（关闭）、change（内容变更）、save（保存，透传路径与内容）。
+ */
 const props = withDefaults(defineProps<{
   filePath: string;
   content: string;
@@ -35,6 +43,7 @@ const language = ref("plaintext");
 const isEditing = ref(false);
 const originalContent = ref("");
 
+/** 文件扩展名到 Monaco 语言 id 的映射表。 */
 const LANG_MAP: Record<string, string> = {
   ts: "typescript",
   tsx: "typescript",
@@ -71,6 +80,7 @@ const LANG_MAP: Record<string, string> = {
   xml: "xml",
 };
 
+/** 从路径推断 Monaco 语言 id（先匹配后缀，再兜底 contains 匹配，最后回退 plaintext）。 */
 function detectLanguage(path: string): string {
   const lower = path.toLowerCase();
   for (const [ext, lang] of Object.entries(LANG_MAP)) {
@@ -80,6 +90,7 @@ function detectLanguage(path: string): string {
   return "plaintext";
 }
 
+/** 从路径末段提取文件名（兼容反斜杠路径）。 */
 function extractFileName(path: string): string {
   const parts = path.replace(/\\/g, "/").split("/");
   return parts[parts.length - 1] || path;
@@ -109,10 +120,12 @@ onMounted(async () => {
     bracketPairColorization: { enabled: true },
   });
 
+  // 兜底：若初始创建的值与实际传入不一致，强制同步一次。
   if (editor.getValue() !== props.content) {
     editor.setValue(props.content);
   }
 
+  // 编辑器内容变化即向上 emit change，供父组件实时保存/回写。
   editor.onDidChangeModelContent(() => {
     if (editor) {
       emit("change", editor.getValue());
@@ -120,6 +133,7 @@ onMounted(async () => {
   });
 });
 
+// 路径变化：重建文件名/语言并重置模型内容与语言。
 watch(
   () => props.filePath,
   (newPath) => {
@@ -136,6 +150,7 @@ watch(
   }
 );
 
+// 外部内容变化：仅在确实不同步时才 setValue，避免打断用户光标。
 watch(
   () => props.content,
   (newContent) => {
@@ -145,6 +160,7 @@ watch(
   }
 );
 
+/** 进入编辑态：记录原始内容并解除只读。 */
 function startEdit() {
   isEditing.value = true;
   originalContent.value = props.content;
@@ -153,6 +169,7 @@ function startEdit() {
   }
 }
 
+/** 保存：回传路径与当前内容，并回到只读态。 */
 function handleSave() {
   if (editor) {
     const content = editor.getValue();
@@ -163,6 +180,7 @@ function handleSave() {
   }
 }
 
+/** 取消编辑：还原到进入编辑前的原始内容并回到只读态。 */
 function cancelEdit() {
   isEditing.value = false;
   if (editor) {
@@ -171,6 +189,7 @@ function cancelEdit() {
   }
 }
 
+// 卸载时释放 Monaco 实例，防止内存泄漏。
 onBeforeUnmount(() => {
   editor?.dispose();
 });

@@ -47,8 +47,17 @@ import { ref, nextTick } from "vue";
 import ModelSelector from "./ModelSelector.vue";
 import WorkspaceIndicator from "./WorkspaceIndicator.vue";
 
+/** 模型选项 */
 interface ModelOption { id: string; name: string; }
 
+/**
+ * 任务输入卡片 — V2 聊天区的输入区：自动增高文本域 + 工具栏（附件/引用/技能/
+ * 模型选择/工作区）+ 发送或停止按钮。Enter 发送、Shift+Enter 换行。
+ *
+ * props：modelId / models / workspacePath / running / placeholder（均为可选）。
+ * emits：send（内容）、stop、attach、reference、skill、pickWorkspace、update:modelId。
+ * 通过 defineExpose 暴露 content 与 focus 供父组件访问。
+ */
 defineProps<{
   modelId?: string;
   models?: ModelOption[];
@@ -71,6 +80,7 @@ const content = ref("");
 const isFocused = ref(false);
 const editorRef = ref<HTMLTextAreaElement>();
 
+// 输入时按内容高度自动增高，最高 360px 后滚动
 function autoResize() {
   nextTick(() => {
     const el = editorRef.value;
@@ -80,6 +90,7 @@ function autoResize() {
   });
 }
 
+// Enter 发送并清空（Shift+Enter 换行）；发送后复位高度
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();

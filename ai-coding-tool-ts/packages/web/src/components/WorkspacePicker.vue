@@ -32,6 +32,13 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 
+/**
+ * WorkspacePicker —— 工作目录选择弹窗。
+ * 职责：让用户手动输入目录路径或一键使用默认目录；确认后把路径回传给父组件。
+ *
+ * 关键 props：visible（是否显示）、defaultPath（默认目录）。
+ * 关键 emits：close（关闭）、confirm（确认，透传路径）、useDefault（使用默认目录）。
+ */
 const props = defineProps<{
   visible: boolean;
   defaultPath: string;
@@ -45,15 +52,18 @@ const emit = defineEmits<{
 
 const path = ref(props.defaultPath || "/workspace");
 
+// 每次弹窗打开时重置输入框为默认路径，避免残留上次输入。
 watch(() => props.visible, (v) => {
   if (v) path.value = props.defaultPath || "/workspace";
 });
 
+/** 确认：trim 后非空才向上回传路径。 */
 function confirm() {
   const p = path.value.trim();
   if (p) emit("confirm", p);
 }
 
+/** 使用默认目录：直接触发 useDefault 事件。 */
 function useDefault() {
   emit("useDefault");
 }

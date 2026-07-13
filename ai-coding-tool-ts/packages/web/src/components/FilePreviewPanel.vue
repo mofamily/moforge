@@ -33,8 +33,15 @@
 import { ref, computed } from "vue";
 import { useProjectStore } from "../stores/project";
 
+/**
+ * FilePreviewPanel —— 多标签页文件预览面板（侧边栏用）。
+ * 职责：维护一组已打开文件的标签页，展示当前文件内容（纯文本只读预览），
+ * 支持切换 / 关闭标签；文件内容由 projectStore.loadFileContent 按需加载。
+ * 通过 defineExpose 暴露 openFile，供父组件在点击文件树节点时调用。
+ */
 const projectStore = useProjectStore();
 
+/** 已打开的标签页项。 */
 interface OpenFile {
   path: string;
   name: string;
@@ -43,17 +50,20 @@ interface OpenFile {
 const openFiles = ref<OpenFile[]>([]);
 const activeFilePath = ref<string | null>(null);
 
+/** 当前激活文件的内容（未加载到时回退为空串）。 */
 const activeContent = computed(() => {
   if (!activeFilePath.value) return "";
   const content = projectStore.fileContent[activeFilePath.value];
   return content !== undefined ? content : "";
 });
 
+/** 内容尚未加载完成（store 中无对应键）时视为加载中。 */
 const isLoading = computed(() => {
   if (!activeFilePath.value || openFiles.value.length === 0) return false;
   return projectStore.fileContent[activeFilePath.value] === undefined;
 });
 
+/** 打开文件：未打开过则新增标签页，并触发内容加载。 */
 function openFile(filePath: string) {
   if (!openFiles.value.find((f) => f.path === filePath)) {
     const name = filePath.split("/").pop() || filePath;
@@ -63,6 +73,7 @@ function openFile(filePath: string) {
   projectStore.loadFileContent(filePath);
 }
 
+/** 关闭标签：若关掉的是当前标签，则回退到最后一个标签。 */
 function closeTab(filePath: string) {
   openFiles.value = openFiles.value.filter((f) => f.path !== filePath);
   if (activeFilePath.value === filePath) {
@@ -70,6 +81,7 @@ function closeTab(filePath: string) {
   }
 }
 
+/** 切换标签时重新确保该文件内容已加载。 */
 function selectTab(filePath: string) {
   activeFilePath.value = filePath;
   projectStore.loadFileContent(filePath);

@@ -14,6 +14,14 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 代码块组件 — 将含 Markdown 围栏（```lang ... ```）的原始文本解析为
+ * 文本段与代码段，并对代码做轻量正则高亮（关键字/字符串/注释/数字）。
+ *
+ * props：
+ * - content: string 待渲染的原始文本（可能包含多个代码围栏）。
+ * 本组件无 emits。
+ */
 import { computed } from "vue";
 
 const props = defineProps<{ content: string }>();
@@ -29,6 +37,7 @@ interface TextBlock {
   content: string;
 }
 
+// 解析：用围栏正则切分文本/代码段，文本段先转义再换行转 <br> 防止 XSS
 const parsedBlocks = computed(() => {
   const blocks: (CodeBlock | TextBlock)[] = [];
   const regex = /```(\w*)\n?([\s\S]*?)```/g;
@@ -66,6 +75,7 @@ const parsedBlocks = computed(() => {
   return blocks;
 });
 
+/** 将 HTML 特殊字符转义，避免注入 */
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -73,6 +83,7 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+/** 纯前端正则语法高亮（非完整解析器，仅覆盖常见关键字/字面量），返回带 span 的 HTML */
 function highlightCode(code: string, lang: string): string {
   const escaped = escapeHtml(code);
 

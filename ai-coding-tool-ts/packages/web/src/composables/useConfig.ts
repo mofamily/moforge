@@ -1,6 +1,14 @@
 import { watch } from "vue";
 import { useSettingsStore } from "../stores/settings";
 
+/**
+ * 配置 Composable — 对设置 Store 的轻封装，并自动监听设置变化落盘。
+ *
+ * 通过 `watch(..., { deep: true })` 在任意设置字段变更后调用
+ * `saveToServer`，免去组件手动保存。
+ *
+ * @returns 设置相关状态与操作方法的集合
+ */
 export function useConfig() {
   const store = useSettingsStore();
 

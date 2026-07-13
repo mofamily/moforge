@@ -2,9 +2,16 @@ import { Router } from "express";
 import { agentService } from "../services/agent-service.js";
 import { getSessionManager } from "@ai-tool/core";
 
+/**
+ * 聊天相关的 REST 路由处理器集合。
+ *
+ * 注意：真实的 Agent 执行是异步的，/send 在接收后立即返回 accepted，
+ * 后续事件通过 WebSocket（/ws/chat）推送给客户端。
+ */
 export const chatRouter = Router();
 const sessionManager = getSessionManager();
 
+/** GET /messages?sessionId= — 拉取某会话的完整历史消息。 */
 chatRouter.get("/messages", async (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
@@ -12,6 +19,7 @@ chatRouter.get("/messages", async (req, res) => {
   res.json(messages);
 });
 
+/** GET /task-state?sessionId= — 获取该会话最近一次任务计划的状态快照。 */
 chatRouter.get("/task-state", (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
@@ -19,6 +27,15 @@ chatRouter.get("/task-state", (req, res) => {
   res.json(snapshot);
 });
 
+/**
+ * POST /send — 接收用户消息并启动 Agent（异步）。
+ *
+ * 先做参数校验（sessionId/message 必填、非空、需指定 provider），
+ * 校验通过后立即返回 accepted，真正的执行在后台进行并通过 WS 推送事件。
+ *
+ * @param req 请求体含 sessionId / message / config
+ * @param res 立即返回 accepted 状态
+ */
 chatRouter.post("/send", async (req, res) => {
   const { sessionId, message, config } = req.body;
 
@@ -61,6 +78,7 @@ chatRouter.post("/send", async (req, res) => {
   });
 });
 
+/** POST /cancel — 取消某会话正在运行的 Agent 任务。 */
 chatRouter.post("/cancel", (req, res) => {
   const { sessionId } = req.body;
   agentService.cancelAgent(sessionId);

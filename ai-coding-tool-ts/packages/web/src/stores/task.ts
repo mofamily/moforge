@@ -1,33 +1,58 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 
+/** 单个任务步骤的展示模型（由后端 TaskStateSnapshot 转换而来） */
 export interface TaskStepItem {
+  /** 步骤唯一标识 */
   id: string;
+  /** 步骤标题 */
   title: string;
+  /** 步骤描述（可选） */
   description?: string;
+  /** 执行状态 */
   status: "pending" | "running" | "completed" | "failed" | "skipped";
+  /** 安全等级（可选） */
   safety?: "safe" | "risky" | "dangerous";
+  /** 复杂度（可选） */
   complexity?: "simple" | "moderate" | "complex";
+  /** 依赖的步骤 id 列表 */
   dependencies?: string[];
+  /** 执行详情 */
   detail?: string;
+  /** 执行结果 */
   result?: string;
+  /** 重试次数 */
   retryCount?: number;
+  /** 父步骤 id（用于子任务） */
   parentStepId?: string;
+  /** 嵌套深度 */
   depth?: number;
+  /** 关联文件路径（可选） */
   path?: string;
 }
 
+/** 当前计划的轻量摘要 */
 export interface TaskPlanItem {
+  /** 计划 id */
   planId: string;
+  /** 计划状态（字符串透传后端） */
   status: string;
 }
 
+/** 计划确认弹窗所需的数据 */
 export interface PlanConfirmData {
+  /** 总步骤数 */
   stepsCount: number;
+  /** 待确认步骤数 */
   pendingCount: number;
+  /** 待确认步骤列表（含原因） */
   pendingSteps: Array<{ index: number; title: string; reason: string }>;
 }
 
+/**
+ * 任务（计划）Store — 维护当前 Agent 任务的计划与步骤列表、暂停状态、
+ * 进度以及计划确认弹窗数据，是任务面板的数据源。
+ */
 export const useTaskStore = defineStore("task", () => {
   const plan = ref<TaskPlanItem | null>(null);
   const steps = ref<TaskStepItem[]>([]);
@@ -48,6 +73,7 @@ export const useTaskStore = defineStore("task", () => {
   });
   const runningStep = computed(() => steps.value.find((s) => s.status === "running"));
 
+  /** 新建计划：写入 planId 与步骤列表，并重置暂停/确认状态 */
   function setPlan(planId: string, stepsList: TaskStepItem[]) {
     plan.value = { planId, status: "running" };
     steps.value = stepsList;
@@ -57,6 +83,7 @@ export const useTaskStore = defineStore("task", () => {
     planConfirming.value = false;
   }
 
+  /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划 */
   function hydratePlan(planInfo: { planId: string; status: string } | null, stepsList: TaskStepItem[] = []) {
     plan.value = planInfo ? { planId: planInfo.planId, status: planInfo.status } : null;
     steps.value = stepsList;
@@ -66,6 +93,7 @@ export const useTaskStore = defineStore("task", () => {
     planConfirming.value = false;
   }
 
+  /** 按 id 更新某步骤的状态/详情/结果/重试次数 */
   function updateStep(stepId: string, status: string, detail?: string, result?: string, retryCount?: number) {
     const s = steps.value.find((x) => x.id === stepId);
     if (s) {
@@ -76,18 +104,21 @@ export const useTaskStore = defineStore("task", () => {
     }
   }
 
+  /** 暂停任务，记录暂停原因与提示信息 */
   function setPause(reason: string, message: string) {
     paused.value = true;
     pauseReason.value = reason;
     pauseMessage.value = message;
   }
 
+  /** 标记计划完成并解除暂停/确认态 */
   function setDone() {
     if (plan.value) plan.value.status = "completed";
     paused.value = false;
     planConfirming.value = false;
   }
 
+  /** 进入/退出计划确认态，并可选写入确认弹窗数据 */
   function setPlanConfirming(confirming = true, confirmData?: PlanConfirmData) {
     planConfirming.value = confirming;
     if (confirmData) {
@@ -97,12 +128,14 @@ export const useTaskStore = defineStore("task", () => {
     }
   }
 
+  /** 将仍处于 running 的步骤回退为 pending（恢复执行前调用） */
   function resetRunning() {
     for (const s of steps.value) {
       if (s.status === "running") s.status = "pending";
     }
   }
 
+  /** 清空计划与所有步骤及相关临时状态 */
   function clear() {
     plan.value = null;
     steps.value = [];

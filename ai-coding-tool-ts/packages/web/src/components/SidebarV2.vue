@@ -49,6 +49,14 @@ import TaskList from "./TaskList.vue";
 import TaskPanel from "./TaskPanel.vue";
 import type { TaskEntry } from "./TaskItem.vue";
 
+/**
+ * SidebarV2 —— V2 版左侧侧边栏。
+ * 职责：顶部品牌区 + 新建任务按钮；中部可上下拖拽分栏，上为任务列表（TaskList），
+ * 下为「计划监控」面板（TaskPanel）。支持折叠与自定义宽度。
+ *
+ * 关键 props：width（宽度）、collapsed（是否折叠）、taskGroups（分组任务列表）、selectedTaskId（选中任务）。
+ * 关键 emits：newTask（新建）、selectTask（选中任务）、contextMenu（右键任务项，透传 id 与事件）。
+ */
 interface TaskGroup { key: string; label: string; items: TaskEntry[]; }
 
 defineProps<{
@@ -68,6 +76,7 @@ const sidebarInnerRef = ref<HTMLElement | null>(null);
 const bottomHeight = ref(200);
 const isDragging = ref(false);
 
+/** 拖拽分栏手柄：实时调整下方面板高度，并在 [minH, maxH] 区间内钳制。 */
 function startVerticalResize(e: MouseEvent) {
   e.preventDefault();
   isDragging.value = true;

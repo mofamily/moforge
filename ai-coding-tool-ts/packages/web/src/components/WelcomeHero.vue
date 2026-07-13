@@ -49,6 +49,12 @@ interface QuickAction {
   label: string;
 }
 
+/**
+ * 欢迎英雄区 — 空聊天时的首屏引导：标题/副标题、模式切换、快捷操作入口。
+ *
+ * props：title / subtitle / modes / currentMode / quickActions（均可选）。
+ * emits：update:mode（切换模式）、action（点击快捷操作）。
+ */
 defineProps<{
   title?: string;
   subtitle?: string;

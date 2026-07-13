@@ -26,6 +26,14 @@
 <script setup lang="ts">
 import { useProjectStore, type ProjectFile } from "../stores/project";
 
+/**
+ * 文件树节点 — 递归渲染单个文件/目录条目，按 depth 缩进。
+ *
+ * props：
+ * - file: ProjectFile 节点数据（来自 projectStore.files）。
+ * - depth: number 嵌套层级（控制缩进）。
+ * 本组件无 emits：点击目录切换展开，点击文件触发 projectStore.selectFile。
+ */
 const props = defineProps<{ file: ProjectFile; depth: number }>();
 const projectStore = useProjectStore();
 

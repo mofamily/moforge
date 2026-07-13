@@ -22,6 +22,14 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 差异查看器 — 以行级着色展示 Git 风格 diff 文本（+/−/@@ 分别标色）。
+ *
+ * props：
+ * - diffContent?: string 原始 diff 文本（无内容时显示空态）。
+ * emits：
+ * - close 用户点击关闭按钮时触发。
+ */
 import { computed } from "vue";
 
 const props = defineProps<{
@@ -37,6 +45,7 @@ const diffLines = computed(() => {
   return props.diffContent.split("\n");
 });
 
+/** 按行首符号判定增/删/hunk 行对应的着色类名 */
 function lineClass(line: string): string {
   if (line.startsWith("+")) return "line-added";
   if (line.startsWith("-")) return "line-removed";

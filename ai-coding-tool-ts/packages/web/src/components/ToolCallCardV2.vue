@@ -26,6 +26,19 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
+/**
+ * 工具调用卡片（V2）— 用原生 <details> 折叠展示单次工具调用，含状态图标、
+ * 名称、一行摘要，展开后显示入参与结果。运行中（running）或显式指定时默认展开。
+ *
+ * props：
+ * - toolName: string 工具名。
+ * - status: "pending" | "running" | "done" | "error" 状态。
+ * - summary?: string 顶部一行摘要。
+ * - toolArgs?: string 入参文本（通常已 JSON 字符串化）。
+ * - toolResult?: string 结果文本。
+ * - defaultOpen?: boolean 是否默认展开。
+ * 本组件无 emits。
+ */
 const props = defineProps<{
   toolName: string;
   status: "pending" | "running" | "done" | "error";
@@ -35,6 +48,7 @@ const props = defineProps<{
   defaultOpen?: boolean;
 }>();
 
+// 运行中或显式指定时展开卡片，便于用户实时观察
 const isOpen = computed(() => props.defaultOpen ?? props.status === "running");
 
 const statusClass = computed(() => `status-${props.status}`);

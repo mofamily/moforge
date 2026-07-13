@@ -51,6 +51,11 @@ import { ref, nextTick } from "vue";
 import { useSession, type SessionMeta } from "../composables/useSession";
 import { useSettingsStore } from "../stores/settings";
 
+/**
+ * 会话列表 — 渲染会话侧边栏：列表项点击切换会话、双击重命名、按钮新建/删除。
+ *
+ * 无 props；通过 useSession 访问会话 Store。emits 无（交互直接驱动 store）。
+ */
 const sessionMgr = useSession();
 const settingsStore = useSettingsStore();
 
@@ -67,6 +72,7 @@ function handleNewSession() {
   );
 }
 
+// 进入重命名态：记录 id 与初始名，下一帧聚焦并全选输入框
 function startRename(session: SessionMeta) {
   renamingId.value = session.id;
   renameText.value = session.name;
@@ -76,6 +82,7 @@ function startRename(session: SessionMeta) {
   });
 }
 
+// 提交重命名（回车或失焦），空值则取消
 function finishRename(id: string) {
   if (renameText.value.trim()) {
     sessionMgr.updateSessionName(id, renameText.value.trim());

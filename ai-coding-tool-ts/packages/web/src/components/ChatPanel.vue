@@ -156,6 +156,10 @@ import { useSessionStore } from "../stores/session";
 import { useTaskStore } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 
+/**
+ * 聊天面板（V1）— 消息流 + 右侧对话记录导航 + 输入区 + 进行中工具/状态条/
+ * 计划确认与危险工具确认条。无 props；通过各 store 与 agent 串联交互。
+ */
 const chatStore = useChatStore();
 const agent = useAgent();
 const settingsStore = useSettingsStore();
@@ -178,6 +182,7 @@ interface ConversationEntry {
   preview: string;
 }
 
+// 由消息条目派生对话记录列表（仅 user/assistant，取前 40 字作预览）
 const conversationEntries = computed<ConversationEntry[]>(() => {
   return renderItems.value
     .filter((entry: any) => entry.kind === 'message' && (entry.role === 'user' || entry.role === 'assistant'))
@@ -188,6 +193,7 @@ const conversationEntries = computed<ConversationEntry[]>(() => {
     }));
 });
 
+// 优先渲染时间线（含步骤节点）；时间线为空时退化为普通消息列表（剔除 tool 消息）
 const visibleMessages = computed(() => chatStore.messages.filter((m) => m.role !== 'tool'));
 const renderItems = computed(() => {
   if (timelineStore.items.length > 0) {
@@ -217,6 +223,7 @@ onMounted(() => {
   agent.initialize();
 });
 
+// 消息数量或最后一条内容变化时，自动滚到底部
 watch(
   () => chatStore.messages.length,
   () => { nextTick(() => scrollToBottom()); }
@@ -242,6 +249,7 @@ function toolStatusIcon(status: string): string {
   return icons[status] || "\u25CF";
 }
 
+// 输入时按内容高度自动增高，最高 200px
 function autoResize() {
   nextTick(() => {
     if (inputEl.value) {
@@ -273,6 +281,7 @@ function handleCancel() {
   agent.cancelRequest();
 }
 
+// 选择图片（最多 5 张），转 dataUrl 加入待发送列表
 function handleImageSelect(e: Event) {
   const input = e.target as HTMLInputElement;
   if (!input.files) return;
@@ -293,6 +302,7 @@ function handleImageSelect(e: Event) {
   input.value = "";
 }
 
+// 粘贴图片直接加入待发送列表
 function handlePaste(e: ClipboardEvent) {
   const items = e.clipboardData?.items;
   if (!items) return;
