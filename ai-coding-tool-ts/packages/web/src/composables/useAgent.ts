@@ -306,6 +306,10 @@ export function useAgent() {
               safety: s.safety,
               complexity: s.complexity,
               dependencies: s.dependencies,
+              // P2-2 嵌套元数据：透传后端 task_plan 事件携带的层级字段，供 TaskPanel 递归渲染
+              parentStepId: s.parentStepId ?? null,
+              depth: s.depth ?? 0,
+              path: s.path ?? '',
             })));
             timelineStore.ensurePlanSteps(msg.planId || "", msg.steps.map((s: any) => ({
               id: s.id,

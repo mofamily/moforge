@@ -73,10 +73,15 @@ export const useSessionStore = defineStore("session", () => {
               dependencies: s.dependencies_json ? JSON.parse(s.dependencies_json) : [],
               detail: s.result_summary || undefined,
               result: s.result_summary || undefined,
-            }))
+              parentStepId: s.parent_step_id ?? null,
+              depth: s.depth ?? 0,
+              path: s.path ?? "",
+            })),
+            snapshot.simpleTaskDone ?? false
           );
         } else {
           taskStore.clear();
+          if (snapshot.simpleTaskDone) taskStore.setSimpleTaskDone(true);
         }
         timelineStore.hydrateFromHistory(id, chatStore.messages, snapshot);
       } catch {

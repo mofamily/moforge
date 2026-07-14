@@ -26,22 +26,22 @@
     </div>
 
     <div class="task-list">
-      <div
-        v-for="(step, idx) in taskStore.steps"
-        :key="step.id"
-        class="task-item"
-        :class="`status-${step.status}`"
-      >
-        <div class="task-row">
-          <span class="step-index">{{ idx + 1 }}</span>
-          <span class="task-icon" :class="`icon-${step.status}`">{{ statusIcon(step.status) }}</span>
-          <div class="task-body">
-            <span class="task-title">{{ step.title }}</span>
-            <span class="task-status-label">{{ statusLabel(step.status) }}</span>
-          </div>
-          <span v-if="typeof step.retryCount === 'number' && step.retryCount > 0" class="retry-badge">重试 {{ step.retryCount }}</span>
-        </div>
-      </div>
+      <!-- P2-2 递归渲染嵌套步骤树：只渲染根步骤，子步骤由 TaskStepNode 按 parentStepId 递归展开 -->
+      <TaskStepNode
+        v-for="root in rootSteps"
+        :key="root.id"
+        :step="root"
+        :depth="0"
+      />
+    </div>
+  </div>
+
+  <!-- P2-1 简单任务态：无 Plan 但在当前会话完成过一次助手回复时，展示「已完成」卡片，避免面板空白 -->
+  <div v-else-if="taskStore.simpleTaskDone" class="task-panel">
+    <div class="task-header">任务执行</div>
+    <div class="simple-task-card">
+      <span class="simple-icon">✓</span>
+      <span class="simple-text">简单任务 · 已完成</span>
     </div>
   </div>
 </template>
@@ -50,6 +50,7 @@
 import { computed } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
+import TaskStepNode from "./TaskStepNode.vue";
 
 /**
  * TaskPanel —— 计划监控面板（侧边栏底部）。
@@ -60,18 +61,8 @@ import { useAgent } from "../composables/useAgent";
 const taskStore = useTaskStore();
 const { planConfirmResponse } = useAgent();
 const completedCount = computed(() => taskStore.steps.filter((step) => step.status === "completed").length);
-
-/** 把步骤状态映射为展示用的图标字符。 */
-function statusIcon(status: string): string {
-    switch (status) {
-      case "pending": return "○";
-      case "running": return "⟳";
-      case "completed": return "✓";
-      case "failed": return "✗";
-      case "skipped": return "→";
-      default: return "?";
-    }
-  }
+/** 根步骤（无 parentStepId），作为嵌套树入口（P2-2）。 */
+const rootSteps = computed(() => taskStore.steps.filter((s) => !s.parentStepId));
 
   /** 用户确认执行计划。 */
   function handleConfirmPlan() {
@@ -82,18 +73,6 @@ function statusIcon(status: string): string {
   function handleRejectPlan() {
     planConfirmResponse(false);
   }
-
-/** 把步骤状态映射为中文文案。 */
-function statusLabel(status: string): string {
-  switch (status) {
-    case "pending": return "待执行";
-    case "running": return "执行中";
-    case "completed": return "已完成";
-    case "failed": return "失败";
-    case "skipped": return "跳过";
-    default: return status;
-  }
-}
 </script>
 
 <style scoped>
