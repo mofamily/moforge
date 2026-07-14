@@ -29,6 +29,12 @@ export const sessionApi = {
   /** 创建新会话，可指定名称、项目路径与模型 */
   create: (data: { name: string; projectPath?: string; model?: string }) =>
     api.post<SessionInfo>("/workspaces", data),
+  /**
+   * 按目录打开工作区（幂等）：该目录已有会话则复用最近一个，否则新建。
+   * 返回体附带 `reused` 标记，用于前端区分"切换到已有"还是"新建"。
+   */
+  open: (data: { path: string; name?: string; model?: string }) =>
+    api.post<SessionInfo & { reused?: boolean }>("/workspaces/open", data),
   /** 按 id 获取单个会话详情 */
   get: (id: string) => api.get<SessionInfo>(`/workspaces/${id}`),
   /** 按 id 局部更新会话（如改名、切换模型） */

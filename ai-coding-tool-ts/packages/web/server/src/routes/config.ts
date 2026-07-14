@@ -9,7 +9,7 @@ import { homedir } from "os";
  * 提供 GET / 读取配置、PUT / 更新配置，配置持久化在用户主目录
  * ~/.ai-coding-tool/config.json。
  */
-export const configRouter = Router();
+export const configRouter: Router = Router();
 
 /** 配置目录：~/.ai-coding-tool */
 const CONFIG_DIR = join(homedir(), ".ai-coding-tool");

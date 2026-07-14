@@ -8,7 +8,7 @@ import { getSessionManager } from "@ai-tool/core";
  * 注意：真实的 Agent 执行是异步的，/send 在接收后立即返回 accepted，
  * 后续事件通过 WebSocket（/ws/chat）推送给客户端。
  */
-export const chatRouter = Router();
+export const chatRouter: Router = Router();
 const sessionManager = getSessionManager();
 
 /** GET /messages?sessionId= — 拉取某会话的完整历史消息。 */

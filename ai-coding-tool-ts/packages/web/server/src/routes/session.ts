@@ -11,7 +11,7 @@ import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js"
  * 会话 = 一个独立的 Agent 对话上下文，绑定一个项目目录（projectPath）。
  * 创建会话时可指定 projectPath，未指定则自动在 /tmp 下生成临时工作区。
  */
-export const sessionRouter = Router();
+export const sessionRouter: Router = Router();
 
 const sessionManager = getSessionManager();
 
@@ -55,6 +55,41 @@ sessionRouter.post("/", (req, res) => {
   setWorkspaceForSession(id, effectivePath, name || `workspace-${id.substring(0, 8)}`);
   const meta = sessionManager.getSessionMeta(id);
   res.json({ ...meta, projectPath: effectivePath });
+});
+
+/**
+ * POST /open — 按目录打开工作区（幂等），落地 "1 目录 : N 任务 / per_workspace" 决策。
+ *
+ * 与 project 的 POST /init 关键区别：**绝不改写既有会话的 project_path**，
+ * 从根源上避免"选 A 工作区却显示 B 数据"的 bug。
+ * - 该目录已有会话（按规范化路径匹配）→ 复用最近更新的会话（reused=true）；
+ * - 否则新建一个绑定该目录的会话（reused=false）。
+ * 前端拿到会话后走 switchSession，即可正确切换消息/任务/文件树。
+ */
+sessionRouter.post("/open", (req, res) => {
+  const { path: projectPath, name, model } = req.body || {};
+  if (!projectPath) return res.status(400).json({ error: "path is required" });
+  try {
+    if (!existsSync(projectPath)) {
+      mkdirSync(projectPath, { recursive: true });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+
+  const existing = sessionManager.findLatestSessionByPath(projectPath);
+  if (existing) {
+    setWorkspaceForSession(existing.id, existing.projectPath, existing.name);
+    return res.json({ ...existing, reused: true });
+  }
+
+  const id = sessionManager.generateId();
+  const parts = projectPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  const wsName = name || parts[parts.length - 1] || `会话 ${sessionManager.listSessions().length + 1}`;
+  sessionManager.saveSession(id, wsName, [], projectPath, model || "unknown");
+  setWorkspaceForSession(id, projectPath, wsName);
+  const meta = sessionManager.getSessionMeta(id);
+  res.json({ ...meta, reused: false });
 });
 
 /** GET /:id — 获取会话元信息；若存在 projectPath 则同步刷新工作区映射。 */

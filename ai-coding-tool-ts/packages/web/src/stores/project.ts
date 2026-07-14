@@ -136,28 +136,32 @@ export const useProjectStore = defineStore("project", () => {
     return false;
   }
 
+  /**
+   * 选择/切换工作区目录（per_workspace 语义）。
+   *
+   * 关键修复：不再"改写当前会话的 project_path"（那会导致选 A 却显示 B 的历史数据），
+   * 而是按目录**切/建会话**：
+   * - 该目录已有会话 → 复用并 switchSession（自动加载其消息/任务/文件树）；
+   * - 否则新建一个绑定该目录的会话再切换。
+   * 由 switchSession 统一联动各 store，避免"假切换"。
+   *
+   * @param path 目标工作区目录
+   */
   async function setWorkspace(path: string): Promise<void> {
-    const sessionId = currentSessionId;
-    const res = await fetch("/api/project/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, workspaceId: sessionId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      rootPath.value = data.rootPath || path;
-      projectName.value = data.name || path;
-      projectType.value = data.type || "unknown";
-      files.value = data.files || [];
-      if (sessionId) {
-        try {
-          await sessionApi.get(sessionId);
-        } catch {
-          // ignore
-        }
+    try {
+      const ws = await sessionApi.open({ path });
+      const { useSessionStore } = await import("./session");
+      const sessionStore = useSessionStore();
+      // 新建的会话需要出现在侧边栏，先刷新列表再切换
+      await sessionStore.loadSessions();
+      await sessionStore.switchSession(ws.id);
+      // 兜底同步展示字段（switchSession 正常已设置，这里防御空值）
+      if (!rootPath.value) {
+        rootPath.value = ws.projectPath || path;
+        projectName.value = ws.name || path;
       }
-    }
-    if (!rootPath.value) {
+    } catch {
+      // 网络/后端异常兜底：至少更新展示，不阻断输入
       rootPath.value = path;
       projectName.value = path;
     }

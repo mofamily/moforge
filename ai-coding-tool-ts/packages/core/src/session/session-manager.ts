@@ -23,6 +23,28 @@ import type { Message } from '../index';
 const DB_PATH = path.join(os.homedir(), '.ai-coding-tool', 'sessions.db');
 
 /**
+ * 规范化工作区路径，用于"同一目录"归一比较。
+ *
+ * 处理三类差异，使 `C:\Proj\`、`c:/Proj`、`C:/Proj` 归一为同一 key：
+ * - 反斜杠统一为正斜杠；
+ * - 去除结尾多余斜杠；
+ * - Windows 盘符统一小写。
+ *
+ * 注：刻意不使用 path.resolve（避免受进程 cwd 影响），仅做确定性字符串归一，
+ * 保证跨端/跨调用比较结果稳定。
+ *
+ * @param p 原始路径
+ * @returns 归一化后的路径（空输入返回空串）
+ */
+export function normalizeProjectPath(p: string): string {
+  if (!p) return '';
+  let s = p.trim().replace(/\\/g, '/');
+  s = s.replace(/\/+$/, '');
+  s = s.replace(/^([a-zA-Z]):\//, (_m, d) => `${d.toLowerCase()}:/`);
+  return s;
+}
+
+/**
  * 会话元数据（不含完整消息）
  */
 export interface SessionMeta {
@@ -81,17 +103,28 @@ export class SessionManager {
         content TEXT NOT NULL DEFAULT '',
         tool_calls TEXT,
         tool_results TEXT,
+        plan_id TEXT,
         tokens INTEGER DEFAULT 0,
         created_at TEXT NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_plan ON messages(plan_id);
     `);
 
     // 迁移旧表：增加 tool_results 列（SQLite 不支持 IF NOT EXISTS，用 try-catch）
     try {
       this.db.exec(`ALTER TABLE messages ADD COLUMN tool_results TEXT`);
     } catch { /* 列已存在 */ }
+
+    // 迁移旧表：增加 plan_id 列（软关联到 task_plans.id，可空；用于回放时联动"某条回复由哪个 Plan 产出"）
+    try {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN plan_id TEXT`);
+    } catch { /* 列已存在 */ }
+    // 旧库可能缺该索引，补建（幂等）
+    try {
+      this.db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_plan ON messages(plan_id)`);
+    } catch { /* ignore */ }
 
     // Task execution tables
     this.db.exec(`
@@ -263,8 +296,8 @@ export class SessionManager {
       this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
 
       const insertMsg = this.db.prepare(`
-        INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, tokens, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, plan_id, tokens, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const m of messages) {
@@ -279,6 +312,7 @@ export class SessionManager {
           typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
           m.tool_calls ? JSON.stringify(m.tool_calls) : null,
           (m as any).toolResults ? JSON.stringify((m as any).toolResults) : null,
+          (m as any).planId ?? null,
           Math.ceil((typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length) / 3.5),
           msgTimestamp,
         );
@@ -293,13 +327,13 @@ export class SessionManager {
    */
   loadSession(id: string): Message[] {
     const rows = this.db.prepare(`
-      SELECT id, role, content, tool_calls, tool_results, tokens, created_at
+      SELECT id, role, content, tool_calls, tool_results, plan_id, tokens, created_at
       FROM messages
       WHERE conversation_id = ?
       ORDER BY created_at ASC
     `).all(id) as Array<{
       id: string; role: string; content: string; tool_calls: string | null;
-      tool_results: string | null; tokens: number; created_at: string;
+      tool_results: string | null; plan_id: string | null; tokens: number; created_at: string;
     }>;
 
     return rows.map((r) => ({
@@ -308,6 +342,7 @@ export class SessionManager {
       tool_calls: r.tool_calls ? JSON.parse(r.tool_calls) : undefined,
       id: r.id,
       toolResults: r.tool_results ? JSON.parse(r.tool_results) : undefined,
+      planId: r.plan_id ?? undefined,
       timestamp: new Date(r.created_at).getTime(),
     }));
   }
@@ -436,6 +471,42 @@ export class SessionManager {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       messageCount: row.message_count,
+    };
+  }
+
+  /**
+   * 按（规范化后的）项目路径查找最近更新的会话。
+   *
+   * 落地"1 目录 : N 任务 / per_workspace"决策：选目录时用它判断该目录是否
+   * 已有会话——已有则切换到最近一个，避免改写既有会话路径造成"选 A 显示 B"。
+   * 归一比较交由 {@link normalizeProjectPath}，可容忍盘符大小写/斜杠差异。
+   *
+   * @param projectPath 目标目录路径（任意书写形式）
+   * @returns 命中的会话元信息；无匹配返回 null
+   */
+  findLatestSessionByPath(projectPath: string): SessionMeta | null {
+    const target = normalizeProjectPath(projectPath);
+    if (!target) return null;
+    const rows = this.db.prepare(`
+      SELECT c.*, COUNT(m.id) as message_count
+      FROM conversations c
+      LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
+      GROUP BY c.id
+      ORDER BY c.updated_at DESC, c.id DESC
+    `).all() as Array<{
+      id: string; name: string; project_path: string; model: string;
+      created_at: string; updated_at: string; message_count: number;
+    }>;
+    const match = rows.find((r) => normalizeProjectPath(r.project_path) === target);
+    if (!match) return null;
+    return {
+      id: match.id,
+      name: match.name,
+      projectPath: match.project_path,
+      model: match.model,
+      createdAt: match.created_at,
+      updatedAt: match.updated_at,
+      messageCount: match.message_count,
     };
   }
 

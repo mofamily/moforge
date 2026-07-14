@@ -9,7 +9,7 @@ import { getSessionManager } from "@ai-tool/core";
  * 提供项目初始化、文件树/目录浏览、文件读取与写入能力。
  * 真正的工作区根路径来自 Session 侧登记的 workspaceMap（按 sessionId 索引）。
  */
-export const projectRouter = Router();
+export const projectRouter: Router = Router();
 
 /** 文件树遍历时应跳过的目录名（依赖/构建产物/版本控制等）。 */
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "target", ".git", ".next", ".turbo", "__pycache__", ".cache", "coverage", "tmp"]);

@@ -1,6 +1,6 @@
-import express from "express";
+import express, { type Express } from "express";
 import cors from "cors";
-import { createServer } from "http";
+import { createServer, type Server } from "http";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { chatRouter } from "./routes/chat.js";
@@ -22,7 +22,7 @@ const distPath = join(__dirname, "..", "..", "dist");
  *
  * @returns 已配置好的 Express app 与底层 HTTP server（供 listen 使用）
  */
-export function createApp() {
+export function createApp(): { app: Express; httpServer: Server } {
   const app = express();
   const httpServer = createServer(app);
 

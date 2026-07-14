@@ -18,6 +18,12 @@ export interface Message {
   tool_call_id?: string;
   tool_calls?: ToolCall[];
   name?: string;
+  /** 消息唯一 ID（持久化时使用；内存态可空） */
+  id?: string;
+  /** 消息时间戳（毫秒） */
+  timestamp?: number;
+  /** 软关联的任务计划 ID（回放时联动该回复由哪个 Plan 产出，可空） */
+  planId?: string;
 }
 
 export interface ContentBlock {
@@ -368,7 +374,7 @@ export { createEnvCheckTool, previewTool } from './tools/utility-tools';
 export { createCodeGenTools } from './tools/code-gen-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';
-export { getSessionManager } from './session/session-manager';
+export { getSessionManager, normalizeProjectPath } from './session/session-manager';
 export type { SessionMeta } from './session/session-manager';
 export { encryptApiKey, decryptApiKey, logOperation, readOperationLog } from './security/security-manager';
 export type { OperationLogEntry } from './security/security-manager';
