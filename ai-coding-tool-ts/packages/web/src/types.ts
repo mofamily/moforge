@@ -12,7 +12,8 @@ export interface WSMessage {
     | "intent_analyzed" | "plan_created"
     | "confirm_required" | "step_started" | "step_completed" | "step_failed"
     | "execution_completed" | "execution_suggestion"
-    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close";
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close"
+    | "task_simple";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */

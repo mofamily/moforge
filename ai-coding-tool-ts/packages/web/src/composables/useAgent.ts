@@ -393,6 +393,19 @@ export function useAgent() {
           }
           projectStore.loadFileTree();
           break;
+        case "task_simple":
+          // P2-1 简单任务信号：无 Plan，标记已完成态，让 TaskPanel 展示「简单任务·已完成」卡片
+          taskStore.setSimpleTaskDone(true);
+          chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          activeToolName.value = "";
+          activeToolStatus.value = "";
+          currentWS?.close();
+          currentWS = null;
+          break;
         case "file_changed":
           projectStore.loadFileTree();
           if (msg.filePath) {

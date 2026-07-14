@@ -376,6 +376,38 @@ const rootSteps = computed(() => taskStore.steps.filter((s) => !s.parentStepId))
   background: rgba(239,68,68,0.04);
 }
 
+.simple-task-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin: 10px 14px;
+  background: rgba(34,197,94,0.08);
+  border: 1px solid rgba(34,197,94,0.25);
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.simple-icon {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #16a34a;
+  background: rgba(34,197,94,0.18);
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.simple-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: #16a34a;
+}
+
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

@@ -56,6 +56,8 @@ export interface PlanConfirmData {
 export const useTaskStore = defineStore("task", () => {
   const plan = ref<TaskPlanItem | null>(null);
   const steps = ref<TaskStepItem[]>([]);
+  /** 简单任务标记：无 Plan 但已在当前会话完成过一次助手回复时为 true */
+  const simpleTaskDone = ref(false);
   const paused = ref(false);
   const pauseReason = ref("");
   const pauseMessage = ref("");
@@ -84,13 +86,19 @@ export const useTaskStore = defineStore("task", () => {
   }
 
   /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划 */
-  function hydratePlan(planInfo: { planId: string; status: string } | null, stepsList: TaskStepItem[] = []) {
+  function hydratePlan(planInfo: { planId: string; status: string } | null, stepsList: TaskStepItem[] = [], simpleTaskDoneFlag = false) {
     plan.value = planInfo ? { planId: planInfo.planId, status: planInfo.status } : null;
     steps.value = stepsList;
+    simpleTaskDone.value = simpleTaskDoneFlag;
     paused.value = false;
     pauseReason.value = "";
     pauseMessage.value = "";
     planConfirming.value = false;
+  }
+
+  /** 标记/清除简单任务完成态（无 Plan 但已完成一次助手回复时由 task_simple 事件触发） */
+  function setSimpleTaskDone(v: boolean) {
+    simpleTaskDone.value = v;
   }
 
   /** 按 id 更新某步骤的状态/详情/结果/重试次数 */
@@ -139,6 +147,7 @@ export const useTaskStore = defineStore("task", () => {
   function clear() {
     plan.value = null;
     steps.value = [];
+    simpleTaskDone.value = false;
     paused.value = false;
     pauseReason.value = "";
     pauseMessage.value = "";
@@ -146,9 +155,9 @@ export const useTaskStore = defineStore("task", () => {
   }
 
   return {
-    plan, steps, paused, pauseReason, pauseMessage, planConfirming,
+    plan, steps, simpleTaskDone, paused, pauseReason, pauseMessage, planConfirming,
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
     pendingSteps, completedSteps, progress, runningStep,
-    setPlan, hydratePlan, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear,
+    setPlan, hydratePlan, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear,
   };
 });

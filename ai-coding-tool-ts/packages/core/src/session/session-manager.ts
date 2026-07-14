@@ -751,13 +751,24 @@ export class SessionManager {
       stepsCount: number; startedAt?: string; completedAt?: string;
     } | null;
     steps: unknown[];
+    /** 嵌套树（按 parent_step_id 组装），供前端递归渲染折叠面板（P2-2） */
+    stepsTree: unknown[];
     toolCalls: unknown[];
+    /** 简单任务标记：无 plan 记录且会话已有 assistant 回复时为真（P2-1 修复空白面板） */
+    simpleTaskDone: boolean;
   } {
     const plan = this.getLatestTaskPlan(sessionId);
-    if (!plan) return { plan: null, steps: [], toolCalls: [] };
+    if (!plan) {
+      // 简单任务/纯问答场景：无 plan 记录。若该会话已有 assistant 回复，则视为「简单任务已完成」
+      const cnt = (this.db.prepare(
+        `SELECT COUNT(*) AS c FROM messages WHERE session_id = ? AND role = 'assistant'`
+      ).get(sessionId) as { c: number });
+      return { plan: null, steps: [], stepsTree: [], toolCalls: [], simpleTaskDone: cnt.c > 0 };
+    }
     const steps = this.getTaskSteps(plan.id);
+    const stepsTree = this.getTaskStepsTree(plan.id);
     const toolCalls = this.getTaskToolCalls(plan.id);
-    return { plan, steps, toolCalls };
+    return { plan, steps, stepsTree, toolCalls, simpleTaskDone: false };
   }
 
   /**

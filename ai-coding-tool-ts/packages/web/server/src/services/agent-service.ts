@@ -804,6 +804,10 @@ export class AgentService extends EventEmitter {
           }
           this.processAgentEvent(sessionId, event, assistantMsg);
         }
+        // 简单任务（有动作 + 不建 plan）执行完成：补发 task_simple 事件，前端展示「简单任务·已完成」（修复空白面板）
+        if (isSimpleTask) {
+          this.emit("agentEvent", sessionId, { type: "task_simple", label: "简单任务已完成" } as any);
+        }
       }
     } finally {
       const mgr = this.getSessionMgr();
