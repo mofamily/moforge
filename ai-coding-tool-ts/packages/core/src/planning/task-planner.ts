@@ -22,11 +22,12 @@ export class TaskPlanner {
    * @returns 任务计划（含步骤、总复杂度、预估耗时）
    */
   async plan(intent: TaskIntent): Promise<TaskPlan> {
-    const prompt = `将以下任务分解为有序执行步骤，每个步骤包含:
+    const prompt = `将以下任务分解为有序执行步骤（支持多级嵌套拆分）。每个步骤包含:
 - description: 步骤描述（中文）
 - 安全等级: "safe"(只读操作/搜索), "caution"(写文件/执行脚本), "danger"(删除文件/系统操作)
 - complexity: 预估子步骤数(1-10)
 - dependencies: 依赖的步骤序号列表(从1开始)，无依赖则为空数组
+- subSteps（可选）: 若该步骤可继续细分为子步骤，给出嵌套数组（结构与顶层步骤一致，可再嵌套 subSteps）
 
 任务目标: ${intent.goal}
 约束条件: ${intent.constraints.join(', ') || '无'}
@@ -37,7 +38,8 @@ export class TaskPlanner {
   "description": "步骤描述",
   "safety": "safe/caution/danger",
   "complexity": 3,
-  "dependencies": []
+  "dependencies": [],
+  "subSteps": []
 }]
 `;
 
@@ -51,26 +53,16 @@ export class TaskPlanner {
       const jsonMatch = content.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
-        const steps: TaskStep[] = (parsed as any[]).map((s, idx) => ({
-          id: crypto.randomUUID(),
-          index: s.index ?? idx + 1,
-          description: s.description || `步骤 ${idx + 1}`,
-          safety: {
-            level: this.normalizeSafety(s.safety || s.safetyLevel),
-          },
-          // 复杂度裁剪到 1-10 区间，缺失时默认 3
-          complexity: Math.min(Math.max(s.complexity || 3, 1), 10),
-          dependencies: s.dependencies || [],
-          status: 'pending' as const,
-          requiresConfirm: false,
-        }));
-
-        return {
-          id: crypto.randomUUID(),
-          steps,
-          totalComplexity: steps.reduce((sum, s) => sum + s.complexity, 0),
-          estimatedDuration: `${steps.length * 5}s`,
-        };
+        // 递归展开嵌套步骤，分配全局扁平 index + depth/path/parentStepId
+        const steps = this.flattenSteps(parsed);
+        if (steps.length > 0) {
+          return {
+            id: crypto.randomUUID(),
+            steps,
+            totalComplexity: steps.reduce((sum, s) => sum + s.complexity, 0),
+            estimatedDuration: `${steps.length * 5}s`,
+          };
+        }
       }
     } catch { /* fall through */ }
 
@@ -89,7 +81,7 @@ export class TaskPlanner {
       .map((s) => `${s.index}. [${s.safety.level}] ${s.description}`)
       .join('\n');
 
-    const prompt = `修改以下任务计划。修改要求: ${userChanges}
+    const prompt = `修改以下任务计划（允许嵌套 subSteps）。修改要求: ${userChanges}
 
 当前计划:
 ${currentSteps}
@@ -100,7 +92,8 @@ ${currentSteps}
   "description": "步骤描述",
   "safety": "safe/caution/danger",
   "complexity": 3,
-  "dependencies": []
+  "dependencies": [],
+  "subSteps": []
 }]`;
 
     try {
@@ -113,26 +106,15 @@ ${currentSteps}
       const jsonMatch = content.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
-        const steps: TaskStep[] = (parsed as any[]).map((s, idx) => ({
-          id: crypto.randomUUID(),
-          index: s.index ?? idx + 1,
-          description: s.description || `步骤 ${idx + 1}`,
-          safety: {
-            level: this.normalizeSafety(s.safety || s.safetyLevel),
-          },
-          // 复杂度裁剪到 1-10 区间，缺失时默认 3
-          complexity: Math.min(Math.max(s.complexity || 3, 1), 10),
-          dependencies: s.dependencies || [],
-          status: 'pending' as const,
-          requiresConfirm: false,
-        }));
-
-        return {
-          id: plan.id,
-          steps,
-          totalComplexity: steps.reduce((sum, s) => sum + s.complexity, 0),
-          estimatedDuration: `${steps.length * 5}s`,
-        };
+        const steps = this.flattenSteps(parsed);
+        if (steps.length > 0) {
+          return {
+            id: plan.id,
+            steps,
+            totalComplexity: steps.reduce((sum, s) => sum + s.complexity, 0),
+            estimatedDuration: `${steps.length * 5}s`,
+          };
+        }
       }
     } catch { /* fall through */ }
 
@@ -151,6 +133,47 @@ ${currentSteps}
     // 含 caution/注意/write/modify 视为需谨慎
     if (lower.includes('caution') || lower.includes('注意') || lower.includes('write') || lower.includes('modify')) return 'caution';
     return 'safe';
+  }
+
+  /**
+   * 递归展开嵌套步骤数组，分配全局扁平 index 与 depth/path/parentStepId。
+   *
+   * LLM 可能返回带 subSteps/children/steps 的多级结构；这里将其拍平为
+   * 一维 TaskStep[]（每个步骤携带层级元数据），既满足 AgentLoop 的扁平顺序执行，
+   * 又能在 UI/回放时按 parentStepId 重新组装成树（见 session-manager.getTaskStepsTree）。
+   *
+   * @param parsed LLM 解析出的原始步骤数组（可能含嵌套）
+   * @returns 扁平化、带嵌套元数据的 TaskStep[]
+   */
+  private flattenSteps(parsed: any[]): TaskStep[] {
+    const all: TaskStep[] = [];
+    let counter = 0;
+    const walk = (items: any[], depth: number, parentPath: string, parentId: string | null) => {
+      (items || []).forEach((item, i) => {
+        counter += 1;
+        const path = parentPath ? `${parentPath}.${i + 1}` : `${i + 1}`;
+        const id = crypto.randomUUID();
+        all.push({
+          id,
+          index: counter,
+          description: item.description || `步骤 ${counter}`,
+          safety: { level: this.normalizeSafety(item.safety || item.safetyLevel) },
+          complexity: Math.min(Math.max(item.complexity || 3, 1), 10),
+          dependencies: item.dependencies || [],
+          status: 'pending',
+          requiresConfirm: false,
+          parentStepId: parentId ?? undefined,
+          depth,
+          path,
+        });
+        const children = item.subSteps || item.children || item.steps;
+        if (Array.isArray(children) && children.length > 0) {
+          walk(children, depth + 1, path, id);
+        }
+      });
+    };
+    walk(parsed, 0, '', null);
+    return all;
   }
 
   /**
@@ -177,6 +200,9 @@ ${currentSteps}
         dependencies: [],
         status: 'pending',
         requiresConfirm: false,
+        parentStepId: undefined,
+        depth: 0,
+        path: '1',
       }],
       totalComplexity: 3,
       estimatedDuration: '5s',

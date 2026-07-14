@@ -41,6 +41,8 @@ export class IntentAnalyzer {
     "operations": ["操作类型: read/write/delete/search/run/install"],
     "riskLevel": "low/medium/high"
   },
+  "complexity": "simple/moderate/complex（任务复杂度，simple=单步可直接完成；moderate=几步；complex=多步需规划）",
+  "requiresPlan": true/false（是否复杂到需要先拆成多步计划再执行；单步能搞定的简单任务填 false）,
   "constraints": ["约束条件"],
   "missingInfo": ["缺少的信息，用户未明确提供"]
 }
@@ -61,20 +63,55 @@ ${contextText}
       const jsonMatch = content.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
+        const operations: string[] = parsed.scope?.operations || [];
         return {
           goal: parsed.goal || message,
           scope: {
             files: parsed.scope?.files || [],
-            operations: parsed.scope?.operations || [],
+            operations,
             riskLevel: parsed.scope?.riskLevel || 'medium',
           },
           constraints: parsed.constraints || [],
           missingInfo: parsed.missingInfo || [],
+          complexity: this.normalizeComplexity(parsed.complexity),
+          // LLM 明确给出 requiresPlan 则采用；否则用启发式兜底（避免 LLM 漏字段导致误判）
+          requiresPlan: typeof parsed.requiresPlan === 'boolean'
+            ? parsed.requiresPlan
+            : this.inferRequiresPlan(operations, parsed.complexity),
         };
       }
     } catch { /* fall through to fallback */ }
 
     return this.fallbackIntent(message);
+  }
+
+  /**
+   * 将任意复杂度描述归一为 simple/moderate/complex 三级。
+   *
+   * @param c 原始复杂度标识（可能含中英文关键词）
+   * @returns 归一后的复杂度；缺失时默认 moderate
+   */
+  private normalizeComplexity(c: string): 'simple' | 'moderate' | 'complex' {
+    const lower = (c || '').toLowerCase();
+    if (lower.includes('simple') || lower.includes('简单')) return 'simple';
+    if (lower.includes('complex') || lower.includes('复杂')) return 'complex';
+    return 'moderate';
+  }
+
+  /**
+   * 启发式推断是否需要分步计划：有明确「改变世界」的动作（写/删/运行/安装/构建/重构）
+   * 或多步复杂度时判定为需要规划；纯读取/搜索/问询类视为简单任务。
+   *
+   * @param operations 已识别的操作类型
+   * @param complexity 复杂度（可选）
+   * @returns 是否需要 plan
+   */
+  private inferRequiresPlan(operations: string[], complexity?: string): boolean {
+    const c = (complexity || '').toLowerCase();
+    if (c === 'complex') return true;
+    if (c === 'simple') return false;
+    const worldChanging = ['write', 'delete', 'run', 'install', 'build', 'modify', 'create', 'refactor'];
+    return operations.some((op) => worldChanging.includes(op.toLowerCase()));
   }
 
   /**
@@ -143,6 +180,8 @@ ${contextText}
       },
       constraints: [],
       missingInfo: [],
+      complexity: this.inferRequiresPlan(operations) ? 'moderate' : 'simple',
+      requiresPlan: this.inferRequiresPlan(operations),
     };
   }
 }

@@ -601,14 +601,20 @@ export class AgentService extends EventEmitter {
     let plan: any = null;
     let rawPlan: any = null;
     let useExecutePlan = false;
+    // 提升作用域，供下方 agent.run / agent.executePlan 分支判断「简单任务」并补发 task_simple 事件
+    let shouldExecute = false;
+    let needsPlan = false;
+    let isSimpleTask = false;
 
-    const isKnowledgeQuestion = isPureKnowledgeQuery(message);
-
-    // 【#28 简单任务跳过 plan】
-    // 仅当同时存在 IntentAnalyzer/TaskPlanner/provider，且「不是纯知识问答」且「含动作意图」时，
-    // 才进入任务规划流程。否则（纯咨询、闲聊、无明确动作）直接走经典 run()，避免过度编排、
-    // 缓解「一步卡三步」的笨重体感。plan 生成失败（catch）也安全降级为经典模式。
-    if (IntentAnalyzer && TaskPlanner && provider && !isKnowledgeQuestion && hasActionIntent(message)) {
+    // 【P1-1 简单/复杂任务分流 + #28 跳过 plan】
+    // 三维决策（替代原先「纯知识问答 + 动作意图」的粗糙二分）：
+    //  - 维度1（是否执行）：hasActionIntent(message) 决定是否让 Agent 用工具执行（否则纯 LLM 问答）。
+    //  - 维度2（是否规划）：IntentAnalyzer.requiresPlan（LLM 判复杂度）决定是否先拆多步 plan。
+    // 组合：
+    //   - 纯知识问答 / 闲聊        → 不执行不建 plan，走经典 LLM 答；
+    //   - 有动作 + 简单任务(requiresPlan=false) → 不建 plan，直接 agent.run 执行（缓解「一步卡三步」）；
+    //   - 有动作 + 复杂任务(requiresPlan=true)  → 建多步 plan，走 executePlan（P1-2 嵌套步骤已生成）。
+    if (IntentAnalyzer && TaskPlanner && provider) {
       try {
         const analyzer = new IntentAnalyzer(provider);
         const intent = await analyzer.analyze(message);
@@ -616,61 +622,76 @@ export class AgentService extends EventEmitter {
           goal: intent.goal || message,
           riskLevel: intent.scope?.riskLevel || 'medium',
         });
-        const planner = new TaskPlanner(provider);
-        rawPlan = await planner.plan(intent);
-        if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
-          // Convert planner TaskStep[] to PlanStep[] for AgentLoop
-          plan = {
-            id: rawPlan.id,
-            totalComplexity: rawPlan.totalComplexity,
-            estimatedDuration: rawPlan.estimatedDuration,
-            steps: rawPlan.steps.map((s: any) => ({
-              id: s.id,
-              index: s.index,
-              description: s.description,
-              expectedOutcome: s.description,
-              safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky') as any,
-              complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3) as any,
-              dependencies: (s.dependencies || []).map((d: number) => {
-                const depStep = rawPlan.steps.find((ds: any) => ds.index === d)
-                  || rawPlan.steps[d - 1];
-                return depStep?.id || `step-${d}`;
-              }),
-              status: 'pending',
-            })),
-          };
-          useExecutePlan = true;
 
-          // 立即保存计划到数据库（确认前已持久化，历史对话可展示）
-          try {
-            const mgr = this.getSessionMgr();
-            if (mgr) {
-              mgr.saveTaskPlan({
-                id: rawPlan.id,
-                sessionId,
-                userMessage: messageText,
-                goal: this.sessionIntents.get(sessionId)?.goal || messageText,
-                scope: 'auto',
-                constraints: [],
-                stepsCount: rawPlan.steps.length,
-                status: 'pending',
-                startedAt: new Date().toISOString(),
-              });
-              mgr.saveTaskSteps(rawPlan.id, rawPlan.steps.map((s: any) => ({
+        shouldExecute = hasActionIntent(message); // 维度1
+        needsPlan = !!intent.requiresPlan;         // 维度2
+
+        if (shouldExecute && needsPlan) {
+          const planner = new TaskPlanner(provider);
+          rawPlan = await planner.plan(intent);
+          if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
+            // Convert planner TaskStep[] to PlanStep[] for AgentLoop（保留嵌套元数据）
+            plan = {
+              id: rawPlan.id,
+              totalComplexity: rawPlan.totalComplexity,
+              estimatedDuration: rawPlan.estimatedDuration,
+              steps: rawPlan.steps.map((s: any) => ({
                 id: s.id,
                 index: s.index,
-                title: s.description,
-                description: s.expectedOutcome || s.description,
+                description: s.description,
+                expectedOutcome: s.description,
+                safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky') as any,
+                complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3) as any,
+                dependencies: (s.dependencies || []).map((d: number) => {
+                  const depStep = rawPlan.steps.find((ds: any) => ds.index === d)
+                    || rawPlan.steps[d - 1];
+                  return depStep?.id || `step-${d}`;
+                }),
                 status: 'pending',
-                safety: (s.safety?.level || 'safe'),
-                complexity: (s.complexity && s.complexity <= 3 ? 'simple' : s.complexity <= 7 ? 'moderate' : 'complex'),
-                dependencies: (s.dependencies || []).map((d: number) => `step-${d}`),
-              })));
+                parentStepId: s.parentStepId ?? null, // P1-2 嵌套
+                depth: s.depth ?? 0,
+                path: s.path ?? '',
+              })),
+            };
+            useExecutePlan = true;
+
+            // 立即保存计划到数据库（确认前已持久化，历史对话可展示）
+            try {
+              const mgr = this.getSessionMgr();
+              if (mgr) {
+                mgr.saveTaskPlan({
+                  id: rawPlan.id,
+                  sessionId,
+                  userMessage: messageText,
+                  goal: this.sessionIntents.get(sessionId)?.goal || messageText,
+                  scope: 'auto',
+                  constraints: intent.constraints || [],
+                  stepsCount: rawPlan.steps.length,
+                  status: 'pending',
+                  startedAt: new Date().toISOString(),
+                });
+                mgr.saveTaskSteps(rawPlan.id, rawPlan.steps.map((s: any) => ({
+                  id: s.id,
+                  index: s.index,
+                  title: s.description,
+                  description: s.expectedOutcome || s.description,
+                  status: 'pending',
+                  safety: (s.safety?.level || 'safe'),
+                  complexity: (s.complexity && s.complexity <= 3 ? 'simple' : s.complexity <= 7 ? 'moderate' : 'complex'),
+                  dependencies: (s.dependencies || []).map((d: number) => `step-${d}`),
+                  parentStepId: s.parentStepId ?? null, // P1-2 嵌套
+                  depth: s.depth ?? 0,
+                  path: s.path ?? '',
+                })));
+              }
+            } catch (e) {
+              console.error('[AgentService] 保存计划到数据库失败:', e);
             }
-          } catch (e) {
-            console.error('[AgentService] 保存计划到数据库失败:', e);
           }
         }
+        // 有动作但简单任务（needsPlan=false）或纯问答（shouldExecute=false）：
+        // useExecutePlan 保持 false，后续走经典 agent.run（带工具）或纯 LLM 答，不建 plan。
+        isSimpleTask = shouldExecute && !needsPlan;
       } catch { /* task planning is optional */ }
     }
 

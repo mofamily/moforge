@@ -676,6 +676,10 @@ export class AgentLoop {
         title: s.description, description: s.expectedOutcome,
         safety: s.safety, complexity: s.complexity,
         dependencies: s.dependencies,
+        // P1-2 嵌套元数据：供前端按 depth/path 递归渲染折叠面板
+        parentStepId: s.parentStepId ?? null,
+        depth: s.depth ?? 0,
+        path: s.path ?? '',
       })),
     };
 

@@ -545,6 +545,8 @@ export class SessionManager {
   saveTaskSteps(planId: string, steps: Array<{
     id: string; index: number; title: string; description: string;
     safety: string; complexity: string; dependencies: string[];
+    /** 嵌套字段（P1-2）：来自 TaskPlanner 生成的 parentStepId/depth/path */
+    parentStepId?: string; depth?: number; path?: string;
   }>): void {
     const stmt = this.db.prepare(`
       INSERT OR REPLACE INTO task_steps (id, plan_id, parent_step_id, depth, path,
@@ -663,12 +665,49 @@ export class SessionManager {
   }
 
   /**
-   * 获取某计划的所有步骤（按 step_index 排序）。
+   * 获取某计划的所有步骤（按 step_index 排序，扁平）。
    */
   getTaskSteps(planId: string): unknown[] {
     return this.db.prepare(
       `SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`
     ).all(planId) as unknown[];
+  }
+
+  /**
+   * 获取某计划的所有步骤，并按下级关系组装为嵌套树。
+   *
+   * 扁平顺序仍按 step_index（便于 AgentLoop 顺序执行）；树结构（children 数组）
+   * 供前端按 depth/path 递归渲染折叠面板（P2-2）。
+   */
+  getTaskStepsTree(planId: string): unknown[] {
+    const flat = this.db.prepare(
+      `SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`
+    ).all(planId) as Array<Record<string, unknown>>;
+    return this.buildTaskStepTree(flat);
+  }
+
+  /**
+   * 将扁平步骤列表按 parent_step_id 组装为嵌套树（children 数组）。
+   *
+   * @param flat 按 step_index 升序的扁平步骤行
+   * @returns 根步骤数组，每个节点带 children（递归）
+   */
+  private buildTaskStepTree(flat: Array<Record<string, unknown>>): unknown[] {
+    const byId = new Map<string, any>();
+    const roots: any[] = [];
+    for (const row of flat) {
+      byId.set(row.id as string, { ...row, children: [] });
+    }
+    for (const row of flat) {
+      const node = byId.get(row.id as string);
+      const parentId = (row.parent_step_id as string) || null;
+      if (parentId && byId.has(parentId)) {
+        byId.get(parentId).children.push(node);
+      } else {
+        roots.push(node);
+      }
+    }
+    return roots;
   }
 
   /**

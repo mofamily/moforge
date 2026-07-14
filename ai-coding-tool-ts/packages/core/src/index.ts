@@ -160,6 +160,14 @@ export interface PlanStep {
   complexity: 'simple' | 'moderate' | 'complex';
   dependencies: string[];
   status?: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  /** 上级步骤 ID（NULL=一级 Step）；支持任意深度嵌套 */
+  parentStepId?: string;
+  /** 层级深度：0=一级, 1=二级（子步骤）… */
+  depth?: number;
+  /** 编号路径：'1' / '1.1' / '1.1.1' */
+  path?: string;
+  /** 运行期组装的嵌套子步骤（不持久化） */
+  children?: PlanStep[];
 }
 
 export interface TaskStepRecord {
@@ -239,6 +247,10 @@ export interface TaskIntent {
     operations: string[];
     riskLevel: 'low' | 'medium' | 'high';
   };
+  /** 复杂度分级（simple=单步可直接；moderate=几步；complex=多步需规划） */
+  complexity?: 'simple' | 'moderate' | 'complex';
+  /** 是否需要先拆成多步计划再执行（简单任务为 false，直接执行不建 plan） */
+  requiresPlan?: boolean;
   constraints: string[];
   missingInfo: string[];
 }
@@ -252,6 +264,14 @@ export interface TaskStep {
   dependencies: number[];
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'paused';
   requiresConfirm: boolean;
+  /** 上级步骤 ID（NULL=一级 Step）；支持任意深度嵌套 */
+  parentStepId?: string;
+  /** 层级深度：0=一级, 1=二级（子步骤）… */
+  depth?: number;
+  /** 编号路径：'1' / '1.1' / '1.1.1'，便于 UI 缩进与回放 */
+  path?: string;
+  /** 运行期组装的嵌套子步骤（不持久化，由读取侧按 parentStepId 组装） */
+  children?: TaskStep[];
 }
 
 export interface TaskPlan {
