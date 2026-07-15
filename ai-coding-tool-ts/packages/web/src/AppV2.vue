@@ -43,6 +43,7 @@
           @update:mode="(m: string) => currentMode = m"
           @quick-action="handleQuickAction"
           @pick-workspace="handlePickWorkspace"
+          @select-model="(id: string) => settingsStore.setActiveProvider(id)"
         />
         <CodeEditor
           v-if="projectStore.selectedFile"
@@ -61,23 +62,7 @@
     <RightPanelV2
       :width="rightWidth"
       :collapsed="rightCollapsed"
-      :tabs="rightTabs"
-      :model-value="rightTab"
-      @update:model-value="(tab: string) => rightTab = tab"
-    >
-      <template #task>
-        <TaskPanel />
-      </template>
-      <template #preview>
-        <FilePreviewPanel ref="previewPanelRef" />
-      </template>
-      <template #activities>
-        <ActivityFeed
-          :items="activityItems"
-          @dismiss="(id: string) => dismissActivity(id)"
-        />
-      </template>
-    </RightPanelV2>
+    />
 
     <SettingsPanel
       v-if="settingsStore.isOpen"
@@ -102,9 +87,6 @@ import CodeEditor from "./components/CodeEditor.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import StatusBar from "./components/StatusBar.vue";
 import SessionList from "./components/SessionList.vue";
-import TaskPanel from "./components/TaskPanel.vue";
-import FilePreviewPanel from "./components/FilePreviewPanel.vue";
-import ActivityFeed from "./components/ActivityFeed.vue";
 import { useChatStore } from "./stores/chat";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
@@ -124,9 +106,7 @@ const taskMetaStore = useTaskMetaStore();
 const agent = useAgent();
 
 const chatPanelRef = ref();
-const previewPanelRef = ref();
 const selectedTaskId = ref<string>();
-const rightTab = ref("task");
 const currentMode = ref("code");
 
 const modes = [
@@ -142,17 +122,6 @@ const quickActions = [
   { id: "deploy", label: "部署上线" },
   { id: "docs", label: "生成文档" },
 ];
-
-const rightTabs = [
-  { id: "task", label: "任务" },
-  { id: "preview", label: "预览" },
-  { id: "activities", label: "通知" },
-];
-
-const activityItems = ref<Array<{
-  id: string; type: "info" | "success" | "warning";
-  title: string; description: string; timestamp: number;
-}>>([]);
 
 const modelOptions = computed(() => {
   const providers = settingsStore.settings?.providers || [];
@@ -229,12 +198,6 @@ function stopResize() {
 
 watch(sidebarCollapsed, (v) => localStorage.setItem("sidebar-collapsed-v2", String(v)));
 watch(rightCollapsed, (v) => localStorage.setItem("right-collapsed-v2", String(v)));
-watch(() => projectStore.selectedFile, (fp) => {
-  if (fp && previewPanelRef.value) {
-    previewPanelRef.value.openFile(fp);
-    rightTab.value = "preview";
-  }
-});
 
 async function handleSend(content: string) {
   await agent.sendMessage(content);
@@ -285,10 +248,6 @@ function handleQuickAction(id: string) {
 
 function handlePickWorkspace() {
   projectStore.loadFileTree();
-}
-
-function dismissActivity(id: string) {
-  activityItems.value = activityItems.value.filter((a) => a.id !== id);
 }
 
 onMounted(async () => {
@@ -366,5 +325,15 @@ onUnmounted(() => {
   flex: 1;
   display: flex;
   overflow: hidden;
+}
+
+/* 文件查看器：点击左列文件树文件时，在对话区右侧以固定宽度面板展示 */
+.main-content > .code-editor-panel {
+  width: 46%;
+  min-width: 360px;
+  max-width: 720px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-secondary);
 }
 </style>

@@ -35,8 +35,8 @@
         />
 
         <div class="sidebar-bottom-section" :style="{ flex: `0 0 ${bottomHeight}px` }">
-          <div class="section-label">计划监控</div>
-          <TaskPanel />
+          <div class="section-label">文件树</div>
+          <FileTree />
         </div>
       </div>
     </div>
@@ -46,13 +46,13 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import TaskList from "./TaskList.vue";
-import TaskPanel from "./TaskPanel.vue";
+import FileTree from "./FileTree.vue";
 import type { TaskEntry } from "./TaskItem.vue";
 
 /**
  * SidebarV2 —— V2 版左侧侧边栏。
  * 职责：顶部品牌区 + 新建任务按钮；中部可上下拖拽分栏，上为任务列表（TaskList），
- * 下为「计划监控」面板（TaskPanel）。支持折叠与自定义宽度。
+ * 下为工作区文件树（FileTree，点击文件即在中间区 CodeEditor 查看）。支持折叠与自定义宽度。
  *
  * 关键 props：width（宽度）、collapsed（是否折叠）、taskGroups（分组任务列表）、selectedTaskId（选中任务）。
  * 关键 emits：newTask（新建）、selectTask（选中任务）、contextMenu（右键任务项，透传 id 与事件）。

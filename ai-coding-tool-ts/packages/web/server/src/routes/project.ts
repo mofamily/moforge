@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { mkdirSync, readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join, basename, dirname } from "path";
+import { execFileSync } from "child_process";
 import { getSessionManager } from "@ai-tool/core";
 
 /**
@@ -193,5 +194,125 @@ projectRouter.get("/dirs", (req, res) => {
     res.json({ dirs, parent, current: dirPath });
   } catch {
     res.json({ dirs: [], parent: null, current: dirPath });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// Git 变更记录相关端点（P2-4：右列「变更记录」可展开查看 diff / log）
+// ----------------------------------------------------------------------------
+
+/** 在指定仓库目录下执行 git 命令；成功返回 stdout，失败（非仓库/无输出）返回空串。 */
+function runGitCommand(args: string[], cwd: string): string {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 });
+  } catch {
+    return "";
+  }
+}
+
+/** 解析 git status --porcelain 输出，将未提交改动归类。 */
+function parseGitStatus(porcelain: string): {
+  modified: string[]; added: string[]; deleted: string[]; untracked: string[]; renamed: string[];
+} {
+  const result: { modified: string[]; added: string[]; deleted: string[]; untracked: string[]; renamed: string[] } = {
+    modified: [], added: [], deleted: [], untracked: [], renamed: [],
+  };
+  for (const raw of porcelain.split("\n")) {
+    if (!raw.trim() || raw.startsWith("##")) continue;
+    const x = raw[0];
+    const y = raw[1];
+    const filePath = raw.slice(3).trim();
+    if (x === "?" && y === "?") result.untracked.push(filePath);
+    else if (x === "R" || y === "R") result.renamed.push(filePath);
+    else if (x === "D" || y === "D") result.deleted.push(filePath);
+    else if (x === "A" || y === "A") result.added.push(filePath);
+    else result.modified.push(filePath);
+  }
+  return result;
+}
+
+/** 解析 git log --shortstat 批量输出（按 \x1e 拆分记录）。 */
+function parseGitCommits(logRaw: string): Array<{
+  hash: string; author: string; date: string; message: string; shortstat: string;
+}> {
+  const records = logRaw.split("\x1e").map((r) => r.trim()).filter(Boolean);
+  return records.map((rec) => {
+    const parts = rec.split("\x1f");
+    const hash = parts[0] || "";
+    const author = parts[1] || "";
+    const date = parts[2] || "";
+    const rest = parts.slice(3).join("\x1f");
+    const m = rest.match(/^(.*?)(?:\n\s*(\d+ files? changed[^\n]*))?$/s);
+    const message = (m?.[1] || rest).trim();
+    const shortstat = m?.[2]?.trim() || "";
+    return { hash, author, date, message, shortstat };
+  });
+}
+
+/** 解析 git show --stat 输出，提取变更文件路径列表。 */
+function parseShowStat(statRaw: string): string[] {
+  const files: string[] = [];
+  const re = /^\s*(.+?)\s*\|\s*\d+/gm;
+  let mt: RegExpExecArray | null;
+  while ((mt = re.exec(statRaw)) !== null) {
+    files.push(mt[1].trim());
+  }
+  return files;
+}
+
+/** 解析仓库根路径：优先 repo 查询参数，其次按 workspaceId 从映射表取。 */
+function resolveRepoRoot(req: any): string {
+  const repo = req.query.repo as string | undefined;
+  if (repo) return repo;
+  const wsId = req.query.workspaceId as string | undefined;
+  if (wsId) return getWorkspace(wsId).rootPath;
+  return "";
+}
+
+/**
+ * GET /git/changes — 返回未提交改动（status + diff）与最近提交历史。
+ * 非 Git 仓库时返回 isRepo:false 的空结构，前端据此提示。
+ */
+projectRouter.get("/git/changes", (req, res) => {
+  const root = resolveRepoRoot(req);
+  if (!root || !existsSync(join(root, ".git"))) {
+    return res.json({
+      rootPath: root,
+      isRepo: false,
+      status: { modified: [], added: [], deleted: [], untracked: [], renamed: [] },
+      diff: "",
+      commits: [],
+    });
+  }
+  try {
+    const limit = Math.max(1, Math.min(50, parseInt((req.query.limit as string) || "20", 10)));
+    const porcelain = runGitCommand(["status", "--porcelain", "-b"], root);
+    const status = parseGitStatus(porcelain);
+    const diff = runGitCommand(["diff", "HEAD"], root);
+    const logRaw = runGitCommand(
+      ["log", `-n${limit}`, "--shortstat", "--date=short", "--pretty=format:%H%x1f%an%x1f%ad%x1f%s%x1e"],
+      root,
+    );
+    const commits = parseGitCommits(logRaw);
+    res.json({ rootPath: root, isRepo: true, status, diff, commits });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * GET /git/commit — 返回某次提交的完整 diff 与变更文件列表（供变更记录展开查看）。
+ */
+projectRouter.get("/git/commit", (req, res) => {
+  const root = resolveRepoRoot(req);
+  const hash = req.query.hash as string;
+  if (!root || !hash) return res.status(400).json({ error: "repo and hash are required" });
+  try {
+    const diff = runGitCommand(["show", "--format=", hash], root);
+    const statRaw = runGitCommand(["show", "--stat", "--format=", hash], root);
+    const files = parseShowStat(statRaw);
+    res.json({ hash, diff, files });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
   }
 });
