@@ -108,56 +108,94 @@ export const chatApi = {
 /**
  * 创建与后端的聊天 WebSocket 长连接，用于实时接收 Agent 流式事件。
  *
- * 连接就绪前需等待服务器下发 `connected` 消息（见 `wsReady`），
- * 连接在未就绪前被关闭会 reject。返回的句柄提供事件订阅、取消任务与关闭能力。
+ * 连接就绪前需等待服务器下发 `connected` 消息；若等待期间连接断开，
+ * 会自动尝试重连（最多 5 次），仅当所有重连均失败才 reject。返回的句柄
+ * 提供事件订阅、取消任务、关闭能力与 `whenReady()` 就绪等待。
  *
  * @param sessionId 要订阅的会话 id
- * @returns 包含原生 ws、就绪 Promise 及事件收发/关闭方法的句柄
+ * @returns 包含原生 ws、事件收发/关闭方法与 whenReady() 的句柄
  */
 export function createChatWS(sessionId: string): {
   ws: WebSocket;
-  wsReady: Promise<void>;
+  whenReady: () => Promise<void>;
   onEvent: (handler: (msg: WSMessage) => void) => void;
   offEvent: (handler: (msg: WSMessage) => void) => void;
   sendCancel: () => void;
+  sendRaw: (obj: unknown) => void;
   close: () => void;
 } {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const wsUrl = `${protocol}//${location.host}/ws/chat?sessionId=${sessionId}`;
-  const ws = new WebSocket(wsUrl);
-
-  let wsClosed = false;
-  let resolveReady: () => void;
-  let rejectReady: (err: Error) => void;
-  const wsReady = new Promise<void>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
 
   const handlers = new Set<(msg: WSMessage) => void>();
+  let ws: WebSocket | null = null;
+  let wsReady: Promise<void>;
+  let resolveReady: () => void;
+  let rejectReady: (err: Error) => void;
+  let closedByUser = false;
+  let reconnectAttempts = 0;
+  const MAX_RECONNECT = 5;
+  const RECONNECT_DELAY = 1500;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  ws.addEventListener("open", () => {
-    // 等待服务器发送 connected 确认后 resolve
-  });
+  function makeReady() {
+    wsReady = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+  }
 
-  ws.addEventListener("message", (event) => {
-    const msg: WSMessage = JSON.parse(event.data);
-    if (msg.type === "connected") {
-      resolveReady();
-    }
-    handlers.forEach((h) => h(msg));
-  });
+  function connect() {
+    makeReady();
+    const socket = new WebSocket(wsUrl);
+    ws = socket;
 
-  ws.addEventListener("error", () => {
-    rejectReady(new Error("WebSocket connection failed"));
-  });
+    socket.addEventListener("open", () => {
+      // 等待服务器发送 connected 确认后 resolve
+    });
 
-  ws.addEventListener("close", () => {
-    wsClosed = true;
-    rejectReady(new Error("WebSocket closed before ready"));
-    // 通知所有 handler WS 已关闭，以便上层兜底重置状态
-    handlers.forEach((h) => h({ type: "close" } as WSMessage));
-  });
+    socket.addEventListener("message", (event) => {
+      let msg: WSMessage;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (msg.type === "connected") {
+        resolveReady();
+      }
+      handlers.forEach((h) => h(msg));
+    });
+
+    socket.addEventListener("error", () => {
+      // WebSocket 错误通常紧接着触发 close，重连逻辑统一在 close 处理（最多重试 5 次）。
+      // 此处仅做可见化日志便于排查，不在此 reject，避免与 close 的重连竞争导致误报。
+      if (!closedByUser) {
+        console.warn("[chat-ws] WebSocket 连接出错，将尝试自动重连（失败会通知上层）");
+      }
+    });
+
+    socket.addEventListener("close", () => {
+      if (closedByUser) {
+        // 用户主动关闭：不再重连，通知上层兜底清理
+        handlers.forEach((h) => h({ type: "close" } as WSMessage));
+        return;
+      }
+      // 意外断开：尝试自动重连（#113）
+      if (reconnectAttempts < MAX_RECONNECT) {
+        reconnectAttempts++;
+        handlers.forEach((h) =>
+          h({ type: "reconnecting", attempt: reconnectAttempts } as WSMessage),
+        );
+        reconnectTimer = setTimeout(connect, RECONNECT_DELAY);
+      } else {
+        rejectReady(new Error("WebSocket 连接已断开，重连失败"));
+        handlers.forEach((h) => h({ type: "close" } as WSMessage));
+      }
+    });
+  }
+
+  connect();
 
   function onEvent(handler: (msg: WSMessage) => void) {
     handlers.add(handler);
@@ -168,14 +206,36 @@ export function createChatWS(sessionId: string): {
   }
 
   function sendCancel() {
-    if (ws.readyState === WebSocket.OPEN) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "cancel" }));
     }
   }
 
-  function close() {
-    ws.close();
+  /** 透传任意 JSON 对象（确认结果等），连接不可用时静默忽略 */
+  function sendRaw(obj: unknown) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(obj));
+    }
   }
 
-  return { ws, wsReady, onEvent, offEvent, sendCancel, close };
+  function close() {
+    closedByUser = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    ws?.close();
+  }
+
+  return {
+    get ws() {
+      return ws!;
+    },
+    whenReady: () => wsReady,
+    onEvent,
+    offEvent,
+    sendCancel,
+    sendRaw,
+    close,
+  };
 }

@@ -85,6 +85,38 @@ export const useTaskStore = defineStore("task", () => {
     planConfirming.value = false;
   }
 
+  /**
+   * 合并更新计划步骤（#113 plan_resplit 用）：按 id 增量合并，
+   * 已存在的步骤保留其执行状态（避免覆盖 completed/failed），
+   * 仅用新数据补全标题/描述/依赖/嵌套元数据；新增步骤直接追加。
+   *
+   * @param incoming 后端下发的（部分/全部）步骤列表
+   */
+  function mergePlanSteps(incoming: TaskStepItem[]) {
+    if (!plan.value) {
+      // 兜底：若尚未建 plan，用首个步骤的 plan 标记无法获得，则不处理
+      return;
+    }
+    const byId = new Map(steps.value.map((s) => [s.id, s]));
+    for (const inc of incoming) {
+      const existing = byId.get(inc.id);
+      if (existing) {
+        // 保留执行状态，仅补全结构信息
+        existing.title = inc.title;
+        existing.description = inc.description ?? existing.description;
+        existing.dependencies = inc.dependencies ?? existing.dependencies;
+        existing.parentStepId = inc.parentStepId ?? existing.parentStepId;
+        existing.depth = inc.depth ?? existing.depth;
+        existing.path = inc.path ?? existing.path;
+        existing.safety = inc.safety ?? existing.safety;
+        existing.complexity = inc.complexity ?? existing.complexity;
+      } else {
+        byId.set(inc.id, { ...inc });
+      }
+    }
+    steps.value = Array.from(byId.values());
+  }
+
   /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划 */
   function hydratePlan(planInfo: { planId: string; status: string } | null, stepsList: TaskStepItem[] = [], simpleTaskDoneFlag = false) {
     plan.value = planInfo ? { planId: planInfo.planId, status: planInfo.status } : null;
@@ -158,6 +190,6 @@ export const useTaskStore = defineStore("task", () => {
     plan, steps, simpleTaskDone, paused, pauseReason, pauseMessage, planConfirming,
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
     pendingSteps, completedSteps, progress, runningStep,
-    setPlan, hydratePlan, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear,
+    setPlan, hydratePlan, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
   };
 });

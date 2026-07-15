@@ -12,8 +12,14 @@ export interface WSMessage {
     | "intent_analyzed" | "plan_created"
     | "confirm_required" | "step_started" | "step_completed" | "step_failed"
     | "execution_completed" | "execution_suggestion"
-    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close"
-    | "task_simple";
+  | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close"
+  | "task_simple"
+  /** 上下文用量统计（P2-7：token 拆解，配合 context_hint 的轮次/主题） */
+  | "context_usage"
+  /** 计划动态调整/再拆分（#113：执行中后端发现需重排步骤时下发） */
+  | "plan_resplit"
+  /** WebSocket 正在尝试自动重连（#113，仅前端内部流转，不持久化） */
+  | "reconnecting";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */
@@ -64,6 +70,23 @@ export interface WSMessage {
   filePath?: string;
   /** 计划总步数（task_plan_confirm 事件） */
   stepsCount?: number;
+  /** 上下文用量统计（context_usage 事件）：按来源拆分的 token 估算 */
+  usage?: {
+    /** 历史对话占用的 token */
+    historyTokens?: number;
+    /** 本次检索召回（RAG/记忆）注入的 token */
+    retrievedTokens?: number;
+    /** 系统提示等固定上下文 token */
+    contextTokens?: number;
+    /** 上述合计（≈ 单轮请求 prompt token） */
+    totalTokens?: number;
+    /** 本次召回的历史轮次数量 */
+    retrievedTurns?: number;
+    /** 本次召回涉及的话题 */
+    topics?: string[];
+  };
+  /** 重连尝试次数（reconnecting 事件） */
+  attempt?: number;
 }
 
 /** 当前正在进行的工具调用（状态栏/进行中工具列表展示用） */

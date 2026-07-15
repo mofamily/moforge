@@ -29,6 +29,32 @@ const sharedActiveToolName = ref("");
 const sharedActiveToolStatus = ref("");
 /** 全局错误信息（展示给用户并转为人话提示） */
 const sharedError = ref<string | null>(null);
+/** 上下文用量统计（P2-7）：由 context_hint/context_usage 事件累积更新 */
+const sharedContextUsage = ref<{
+  /** 历史对话占用的 token */
+  historyTokens: number;
+  /** 本次检索召回注入的 token */
+  retrievedTokens: number;
+  /** 系统提示等固定上下文 token */
+  contextTokens: number;
+  /** 合计（≈ 单轮 prompt token） */
+  totalTokens: number;
+  /** 召回的历史轮次数量 */
+  retrievedTurns: number;
+  /** 召回涉及的话题 */
+  topics: string[];
+}>({
+  historyTokens: 0,
+  retrievedTokens: 0,
+  contextTokens: 0,
+  totalTokens: 0,
+  retrievedTurns: 0,
+  topics: [],
+});
+/** 是否正在自动重连（#113） */
+const sharedReconnecting = ref(false);
+/** 当前重连尝试次数（#113，用于提示条展示） */
+const sharedReconnectAttempt = ref(0);
 
 export function useAgent() {
   const isReady = sharedIsReady;
@@ -159,6 +185,16 @@ export function useAgent() {
     activeToolName.value = "";
     activeToolStatus.value = "";
     error.value = null;
+    sharedReconnecting.value = false;
+    sharedReconnectAttempt.value = 0;
+    sharedContextUsage.value = {
+      historyTokens: 0,
+      retrievedTokens: 0,
+      contextTokens: 0,
+      totalTokens: 0,
+      retrievedTurns: 0,
+      topics: [],
+    };
 
     const assistantId = chatStore.addMessage({
       role: "assistant",
@@ -177,6 +213,53 @@ export function useAgent() {
       switch (msg.type) {
         case "connected":
           // WebSocket ready - no action needed, wsReady promise resolves
+          sharedReconnecting.value = false;
+          sharedReconnectAttempt.value = 0;
+          break;
+        case "reconnecting":
+          // #113 自动重连中：提示用户等待，不重置运行态（Agent 仍在服务端执行）
+          sharedReconnecting.value = true;
+          sharedReconnectAttempt.value = (msg.attempt as number) || 0;
+          break;
+        case "context_hint":
+          // P2-7 / P1-4 上下文提示：累积召回轮次与话题
+          if (msg.hint) {
+            sharedContextUsage.value.retrievedTurns = msg.hint.turnCount || 0;
+            if (msg.hint.topics?.length) {
+              const merged = [...sharedContextUsage.value.topics];
+              for (const t of msg.hint.topics) {
+                if (!merged.includes(t)) merged.push(t);
+              }
+              sharedContextUsage.value.topics = merged.slice(0, 8);
+            }
+          }
+          break;
+        case "context_usage":
+          // P2-7 上下文用量统计：按来源拆分的 token 估算
+          if (msg.usage) {
+            sharedContextUsage.value = { ...sharedContextUsage.value, ...msg.usage };
+          }
+          break;
+        case "plan_resplit":
+          // #113 计划动态调整：合并新步骤到任务面板，不清空已完成步骤
+          if (msg.steps && msg.steps.length > 0) {
+            taskStore.mergePlanSteps(msg.steps.map((s: any) => ({
+              id: s.id,
+              title: s.title,
+              description: s.description,
+              status: s.status || "pending",
+              safety: s.safety,
+              complexity: s.complexity,
+              dependencies: s.dependencies,
+              parentStepId: s.parentStepId ?? null,
+              depth: s.depth ?? 0,
+              path: s.path ?? "",
+            })));
+            chatStore.addMessage({
+              role: "system",
+              content: `🔁 计划已动态调整（${msg.steps.length} 步）：${msg.reason || "根据实际执行情况重新分解"}`,
+            });
+          }
           break;
         case "text":
           chatStore.appendContent(assistantId, msg.content || "");
@@ -427,6 +510,8 @@ export function useAgent() {
           break;
         case "close":
           // WebSocket 意外关闭时的兜底清理
+          sharedReconnecting.value = false;
+          sharedReconnectAttempt.value = 0;
           if (isRunning.value) {
             chatStore.updateMessage(assistantId, { streaming: false });
           timelineStore.setMessageStreaming(assistantId, false);
@@ -446,7 +531,7 @@ export function useAgent() {
 
     try {
       // 等待 WebSocket 连接就绪后再发送 HTTP 请求，确保 task_plan 等事件不丢失
-      await currentWS.wsReady;
+      await currentWS.whenReady();
 
       const res = await fetch("/api/chat/send", {
         method: "POST",
@@ -517,9 +602,7 @@ export function useAgent() {
 
   /** 回应用户对危险工具的确认：发送结果并同步更新工具调用状态 */
   function confirmResponse(confirmId: string, approved: boolean) {
-    if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
-      currentWS.ws.send(JSON.stringify({ type: "confirm_result", confirmId, approved }));
-    }
+    currentWS?.sendRaw({ type: "confirm_result", confirmId, approved });
     const info = chatStore.pendingConfirmation;
     if (info?.toolName) {
       const matchingTool = chatStore.activeToolCalls.find(
@@ -539,9 +622,7 @@ export function useAgent() {
 
   /** 回应用户对整个计划的确认：发送结果，拒绝时清空任务 */
   function planConfirmResponse(approved: boolean) {
-    if (currentWS?.ws && currentWS.ws.readyState === WebSocket.OPEN) {
-      currentWS.ws.send(JSON.stringify({ type: "plan_confirm_result", approved }));
-    }
+    currentWS?.sendRaw({ type: "plan_confirm_result", approved });
     taskStore.setPlanConfirming(false);
     if (!approved) {
       taskStore.clear();
@@ -560,6 +641,7 @@ export function useAgent() {
       currentWS = null;
     }
     isRunning.value = false;
+    sharedReconnecting.value = false;
     stopElapsedTimer();
     activeToolName.value = "";
     activeToolStatus.value = "";
@@ -574,6 +656,9 @@ export function useAgent() {
     activeToolName: readonly(activeToolName),
     activeToolStatus: readonly(activeToolStatus),
     error: readonly(error),
+    contextUsage: readonly(sharedContextUsage),
+    reconnecting: readonly(sharedReconnecting),
+    reconnectingAttempt: readonly(sharedReconnectAttempt),
     initialize,
     sendMessage,
     cancelRequest,

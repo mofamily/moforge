@@ -126,7 +126,9 @@ export type AgentEvent =
   | { type: 'task_plan_confirm'; planId: string; stepsCount: number }
   | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string }
   | { type: 'task_pause'; planId: string; stepId: string; reason: string; message: string }
-  | { type: 'task_done'; planId: string; status?: string; summary?: string };
+  | { type: 'task_done'; planId: string; status?: string; summary?: string }
+  /** 计划动态调整/再拆分：执行中发现需重排步骤时下发（前端合并刷新任务面板） */
+  | { type: 'plan_resplit'; planId: string; steps: TaskStepEvent[]; reason?: string };
 
 export interface TaskStepEvent {
   id: string;
