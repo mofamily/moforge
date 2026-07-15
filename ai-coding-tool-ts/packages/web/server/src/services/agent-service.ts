@@ -49,6 +49,65 @@ async function loadCore() {
   Evaluator = (core as any).Evaluator;
 }
 
+/**
+ * 余弦相似度：两向量夹角余弦，范围 [-1, 1]，越接近 1 越相似。
+ * 用于 P1-5 语义搜索对消息向量与查询向量排序。
+ */
+export function cosineSimilarity(a: number[], b: number[]): number {
+  if (!a?.length || !b?.length || a.length !== b.length) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+/** context_info 事件的元数据（来自 core ContextComposer.compose().metadata）。 */
+export interface ContextInfoMeta {
+  /** 语义化 token 拆解（recentMessages/memoryTurns/systemPrompt/topicSummaries/total…） */
+  tokenBreakdown?: Record<string, number>;
+  /** 本次召回的历史轮次 id 列表 */
+  turnsRetrieved?: number[];
+  /** 本次引用到的话题 id 列表 */
+  topicsReferenced?: string[];
+}
+
+/**
+ * 将 core 的 context_info 元数据映射为前端用量面板的 token 分类（P2-7）。
+ *
+ * 把「近期对话 / 检索召回 / 系统&话题 / 合计」四类 token 拆解并附带召回轮次与话题，
+ * 单个函数被 executePlan 与经典 run 两个分支共用，避免重复与漂移。
+ */
+export function mapContextUsage(meta: ContextInfoMeta) {
+  const tb = meta.tokenBreakdown || {};
+  return {
+    historyTokens: tb.recentMessages || 0,
+    retrievedTokens: tb.memoryTurns || 0,
+    contextTokens: (tb.systemPrompt || 0) + (tb.topicSummaries || 0),
+    totalTokens: tb.total || 0,
+    retrievedTurns: (meta.turnsRetrieved?.length) || 0,
+    topics: meta.topicsReferenced || [],
+  };
+}
+
+/**
+ * 将 core 的 context_info 元数据映射为前端「已引用 X 轮历史」提示（P1-4 / P2-7）。
+ */
+export function mapContextHint(meta: ContextInfoMeta) {
+  const n = (meta.turnsRetrieved?.length) || 0;
+  return {
+    label: `已引用 ${n} 轮历史`,
+    topics: meta.topicsReferenced || [],
+    turnCount: n,
+    keyFactCount: 0,
+  };
+}
+
 /** 持久化到会话中的一条消息（含工具调用与结果），是 Agent 与对话历史的统一载体。 */
 export interface StoredMessage {
   /** 消息唯一 ID */
@@ -211,6 +270,72 @@ export class AgentService extends EventEmitter {
       }));
     }
     return [];
+  }
+
+  /**
+   * 语义搜索当前会话的历史消息（P1-5 聊天记录语义搜索后端）。
+   *
+   * 用 Embedding Provider 将每条用户/助手消息与查询向量化，按余弦相似度排序返回
+   * top-k。无 Embedding 能力（RAG 初始化失败）时降级为空结果，由前端回退关键词匹配。
+   *
+   * @param sessionId 会话 ID
+   * @param q 查询文本
+   * @param limit 返回条数上限
+   * @returns 命中消息（含相似度分数与预览）
+   */
+  async semanticSearchMessages(
+    sessionId: string,
+    q: string,
+    limit = 10,
+  ): Promise<{ results: Array<{ id: string; role: string; content: string; score: number; preview: string }>; degraded: boolean }> {
+    await this.initialize();
+    const mgr = this.getSessionMgr();
+    const empty = { results: [] as Array<{ id: string; role: string; content: string; score: number; preview: string }>, degraded: false };
+    if (!mgr) return empty;
+    const raw = mgr.loadSession(sessionId);
+    const messages = (raw || [])
+      .filter((m: any) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim().length > 0);
+    if (messages.length === 0) return empty;
+
+    // 无 embedding 能力：降级为关键词匹配，并显式标记 degraded 让前端提示「语义检索未启用」
+    if (!this.embeddingProvider) {
+      const lower = q.toLowerCase();
+      const results = messages
+        .filter((m: any) => m.content.toLowerCase().includes(lower))
+        .slice(0, limit)
+        .map((m: any) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          score: 0,
+          preview: m.content.slice(0, 40),
+        }));
+      return { results, degraded: true };
+    }
+
+    try {
+      const [queryEmb, ...msgEmbs] = await Promise.all([
+        this.embeddingProvider.embed([q]),
+        ...messages.map((m: any) => this.embeddingProvider.embed([m.content]).catch(() => null)),
+      ]);
+      const queryVec = queryEmb?.[0];
+      if (!queryVec) return { results: [], degraded: false };
+      const results = messages
+        .map((m: any, idx: number) => ({ m, emb: msgEmbs[idx]?.[0] || null }))
+        .filter((x: any) => x.emb)
+        .map((x: any) => ({
+          id: x.m.id,
+          role: x.m.role,
+          content: x.m.content,
+          score: cosineSimilarity(queryVec, x.emb),
+          preview: x.m.content.slice(0, 40),
+        }))
+        .sort((a: any, b: any) => b.score - a.score)
+        .slice(0, limit);
+      return { results, degraded: false };
+    } catch {
+      return { results: [], degraded: false };
+    }
   }
 
   /** 向会话追加一条消息并持久化（标题/项目路径缺失时回退到消息自身）。 */
@@ -775,14 +900,17 @@ export class AgentService extends EventEmitter {
 
         for await (const event of agent.executePlan(message, plan)) {
           if (event.type === "context_info") {
+            const meta = (event as any).metadata || {};
+            // core 的 tokenBreakdown 使用语义化 key（recentMessages/memoryTurns/systemPrompt/topicSummaries/total），
+            // 通过 mapContextUsage / mapContextHint 映射为前端用量面板与「已引用 X 轮历史」提示
             this.emit("agentEvent", sessionId, {
               type: "context_hint",
-              hint: {
-                label: `已引用 ${(event as any).metadata?.turnsRetrieved?.length || 0} 轮历史`,
-                topics: (event as any).metadata?.topicsReferenced || [],
-                turnCount: (event as any).metadata?.turnsRetrieved?.length || 0,
-                keyFactCount: 0,
-              },
+              hint: mapContextHint(meta),
+            } as WSMessage);
+            // P2-7 上下文用量：把 token 拆解透传给前端用量面板
+            this.emit("agentEvent", sessionId, {
+              type: "context_usage",
+              usage: mapContextUsage(meta),
             } as WSMessage);
             continue;
           }
@@ -791,14 +919,17 @@ export class AgentService extends EventEmitter {
       } else {
         for await (const event of agent.run(message)) {
           if (event.type === "context_info") {
+            const meta = (event as any).metadata || {};
+            // core 的 tokenBreakdown 使用语义化 key（recentMessages/memoryTurns/systemPrompt/topicSummaries/total），
+            // 通过 mapContextUsage / mapContextHint 映射为前端用量面板与「已引用 X 轮历史」提示
             this.emit("agentEvent", sessionId, {
               type: "context_hint",
-              hint: {
-                label: `已引用 ${(event as any).metadata?.turnsRetrieved?.length || 0} 轮历史`,
-                topics: (event as any).metadata?.topicsReferenced || [],
-                turnCount: (event as any).metadata?.turnsRetrieved?.length || 0,
-                keyFactCount: 0,
-              },
+              hint: mapContextHint(meta),
+            } as WSMessage);
+            // P2-7 上下文用量：把 token 拆解透传给前端用量面板
+            this.emit("agentEvent", sessionId, {
+              type: "context_usage",
+              usage: mapContextUsage(meta),
             } as WSMessage);
             continue;
           }
@@ -937,6 +1068,29 @@ export class AgentService extends EventEmitter {
         content: planSummary,
       } as WSMessage);
 
+      return;
+    }
+
+    // #113 计划动态调整：转发 plan_resplit 给前端，并补全步骤标题表供后续 task_step 关联
+    if (event.type === "plan_resplit") {
+      if (event.steps && event.steps.length > 0) {
+        const titles = new Map<string, string>();
+        for (const s of event.steps) {
+          titles.set(s.id, s.title || s.description || '');
+        }
+        const existing = this.sessionStepTitles.get(sessionId);
+        if (existing) {
+          for (const [id, t] of titles) existing.set(id, t);
+        } else {
+          this.sessionStepTitles.set(sessionId, titles);
+        }
+      }
+      this.emit("agentEvent", sessionId, {
+        type: "plan_resplit",
+        planId: event.planId,
+        steps: event.steps,
+        reason: event.reason,
+      } as any);
       return;
     }
 

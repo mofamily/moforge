@@ -28,6 +28,26 @@ chatRouter.get("/task-state", (req, res) => {
 });
 
 /**
+ * GET /semantic-search?sessionId=&q=&limit= — 语义搜索会话历史消息（P1-5）。
+ *
+ * 后端用 Embedding 将消息与查询向量化并按相似度排序；无 embedding 能力时返回空 results
+ * 并带 `degraded: true`，前端据此回退关键词匹配并提示。
+ */
+chatRouter.get("/semantic-search", async (req, res) => {
+  const sessionId = req.query.sessionId as string;
+  const q = (req.query.q as string) || "";
+  const limit = parseInt((req.query.limit as string) || "10", 10) || 10;
+  if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
+  if (!q.trim()) return res.json({ results: [], degraded: false });
+  try {
+    const data = await agentService.semanticSearchMessages(sessionId, q, limit);
+    res.json({ results: data.results, degraded: data.degraded });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/**
  * POST /send — 接收用户消息并启动 Agent（异步）。
  *
  * 先做参数校验（sessionId/message 必填、非空、需指定 provider），

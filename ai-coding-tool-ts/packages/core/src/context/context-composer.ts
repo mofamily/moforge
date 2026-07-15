@@ -79,7 +79,7 @@ export class ContextComposer {
       .length > 0 ? [] : undefined;
 
     const topicSection = await this.buildTopicSection(sessionId, currentThread);
-    const memorySection = await this.buildMemorySection(
+    const memory = await this.buildMemorySection(
       sessionId, currentMessage, currentThread, undefined
     );
     const recentSection = this.buildRecentSection(recentMessages);
@@ -88,7 +88,7 @@ export class ContextComposer {
     const assembled: Message[] = [
       ...(systemMsg ? [systemMsg] : []),
       ...(topicSection ? [topicSection] : []),
-      ...memorySection,
+      ...memory.messages,
       ...recentSection,
       currentSection,
     ];
@@ -99,24 +99,24 @@ export class ContextComposer {
       totalTokens = await this.provider.countTokens(assembled, '');
       breakdown.currentMessage = await this.provider.countTokens([currentSection], '');
       breakdown.recentMessages = await this.provider.countTokens(recentSection, '');
-      breakdown.memoryTurns = await this.provider.countTokens(memorySection, '');
+      breakdown.memoryTurns = await this.provider.countTokens(memory.messages, '');
       breakdown.topicSummaries = topicSection ? await this.provider.countTokens([topicSection], '') : 0;
       breakdown.total = totalTokens;
     } catch { /* countTokens fallback */ }
 
     // 超过 90% 预算时，将历史记忆压缩为单条摘要，节省 token 给当前上下文
-    if (totalTokens > this.config.maxContextTokens * 0.9 && memorySection.length > 0) {
+    if (totalTokens > this.config.maxContextTokens * 0.9 && memory.messages.length > 0) {
       assembled.splice(
-        assembled.indexOf(memorySection[0]),
-        memorySection.length,
+        assembled.indexOf(memory.messages[0]),
+        memory.messages.length,
         {
           role: 'user',
-          content: `[历史参考，共 ${memorySection.length} 轮相关对话，因空间限制已摘要]`,
+          content: `[历史参考，共 ${memory.messages.length} 轮相关对话，因空间限制已摘要]`,
         }
       );
     }
 
-    const turnsRetrieved: number[] = [];
+    const turnsRetrieved = memory.turnIds;
     const topicsReferenced = currentThread ? [currentThread.id] : [];
 
     return {
@@ -178,15 +178,19 @@ export class ContextComposer {
     query: string,
     currentThread?: ConversationThread,
     recentTurnIds?: number[]
-  ): Promise<Message[]> {
+  ): Promise<{ messages: Message[]; turnIds: number[] }> {
     const { turns } = await this.memoryRetriever.retrieve(
       sessionId, query, currentThread, recentTurnIds
     );
 
-    return turns.map((t) => ({
-      role: 'user' as const,
-      content: `[历史参考，轮次 ${t.turnId}] ${t.summary.slice(0, 800)}`,
-    }));
+    return {
+      messages: turns.map((t) => ({
+        role: 'user' as const,
+        content: `[历史参考，轮次 ${t.turnId}] ${t.summary.slice(0, 800)}`,
+      })),
+      // 把召回的轮次 id 透出，供 context_info 的 turnsRetrieved 统计（P1-4 展示「已引用 X 轮历史」）
+      turnIds: turns.map((t) => t.turnId),
+    };
   }
 
   /**

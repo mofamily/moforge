@@ -338,7 +338,10 @@ export class AgentLoop {
         const assembly = await this.contextComposer.compose(
           this.sessionId,
           userText,
-          this.messages,
+          // compose() 会自行把 currentMessage 作为 currentSection 追加到末尾，
+          // 因此这里传入的 recentMessages 必须排除「当前这条用户消息」，
+          // 否则当前问题会在组装结果里出现两次（既在近期段落又在 currentSection）。
+          this.messages.slice(0, -1),
           this.turnCounter
         );
         activeMessages = assembly.messages;
@@ -781,6 +784,28 @@ export class AgentLoop {
           status: 'failed',
           detail: `步骤失败: ${lastError}\n\n已尝试 ${maxRetries} 次同方式重试 + ${maxAlternativeRetries} 次替代方式。`,
         };
+        // #113 计划动态调整：步骤失败后，将尚未执行的剩余步骤作为「调整后计划」下发，
+        // 前端据此合并刷新任务面板（plan_resplit 事件），让用户看到计划已根据实际执行情况重排。
+        const remainingSteps = plan.steps.slice(i + 1);
+        if (remainingSteps.length > 0) {
+          yield {
+            type: 'plan_resplit',
+            planId: plan.id,
+            reason: '步骤失败后已重新评估剩余步骤',
+            steps: remainingSteps.map((s) => ({
+              id: s.id,
+              index: s.index,
+              title: s.description,
+              description: s.expectedOutcome,
+              safety: s.safety,
+              complexity: s.complexity,
+              dependencies: s.dependencies,
+              parentStepId: s.parentStepId ?? null,
+              depth: s.depth ?? 0,
+              path: s.path ?? '',
+            })),
+          };
+        }
         yield {
           type: 'task_pause', planId: plan.id, stepId: step.id,
           reason: 'step_failed_exhausted', message: lastError,

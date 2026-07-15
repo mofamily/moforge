@@ -83,7 +83,11 @@ export interface AppConfig {
 export interface WSMessage {
   /** 事件类型：文本、工具起止、错误、确认请求、任务计划/步骤/完成/暂停、上下文提示、文件变更等 */
   type: "text" | "tool_start" | "tool_end" | "error" | "done" | "confirm_required" | "context_hint"
-    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close";
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close"
+    /** 上下文用量统计（P2-7：token 拆解） */
+    | "context_usage"
+    /** 计划动态调整/再拆分（#113） */
+    | "plan_resplit";
   /** 文本/错误信息内容 */
   content?: string;
   /** 触发的工具名 */
@@ -124,4 +128,19 @@ export interface WSMessage {
   summary?: string;
   /** 发生变更的文件路径 */
   filePath?: string;
+  /** 上下文用量统计（context_usage 事件）：按来源拆分的 token 估算 */
+  usage?: {
+    /** 历史对话占用的 token */
+    historyTokens?: number;
+    /** 本次检索召回（RAG/记忆）注入的 token */
+    retrievedTokens?: number;
+    /** 系统提示等固定上下文 token */
+    contextTokens?: number;
+    /** 上述合计（≈ 单轮请求 prompt token） */
+    totalTokens?: number;
+    /** 本次召回的历史轮次数量 */
+    retrievedTurns?: number;
+    /** 本次召回涉及的话题 */
+    topics?: string[];
+  };
 }
