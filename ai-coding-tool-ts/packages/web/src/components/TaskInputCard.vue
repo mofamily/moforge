@@ -28,7 +28,7 @@
       <div class="toolbar-right">
         <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
         <div class="toolbar-divider" />
-        <WorkspaceIndicator :path="workspacePath" @click="$emit('pickWorkspace')" />
+        <WorkspaceIndicator :path="workspacePath" :clickable="!workspaceReadonly" @click="workspaceReadonly ? undefined : $emit('pickWorkspace')" />
         <button
           class="send-btn"
           :class="{ ready: content.trim() || running }"
@@ -62,6 +62,7 @@ defineProps<{
   modelId?: string;
   models?: ModelOption[];
   workspacePath?: string;
+  workspaceReadonly?: boolean;
   running?: boolean;
   placeholder?: string;
 }>();

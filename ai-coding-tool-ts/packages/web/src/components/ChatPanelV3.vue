@@ -6,7 +6,7 @@
         <span>{{ sessionStore.activeSessionId ? currentSessionName : "新对话" }}</span>
       </div>
       <div class="cp-actions">
-        <WorkspaceIndicator :path="projectStore.rootPath" @click="workspacePickerVisible = true" />
+        <WorkspaceIndicator :path="projectStore.rootPath" :clickable="false" />
         <el-button text size="small" :icon="Clock" :type="historyOpen ? 'primary' : 'default'" @click="historyOpen = !historyOpen">
           聊天记录
         </el-button>
@@ -73,6 +73,7 @@
         :model-id="settingsStore.settings.activeProvider"
         :models="modelOptions"
         :workspace-path="projectStore.rootPath"
+        workspace-readonly
         :running="agent.isRunning.value"
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
         @send="(c: string) => onSend(c)"

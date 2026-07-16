@@ -3,18 +3,7 @@
     <SidebarV3
       :width="sidebarWidth"
       :collapsed="sidebarCollapsed"
-      :task-groups="taskGroups"
-      :selected-task-id="selectedTaskId"
-      :workspace-path="projectStore.rootPath"
       @new-task="createModalVisible = true"
-      @select-task="(id: string) => handleSelectTask(id)"
-      @rename-task="(id: string) => handleRenameTask(id)"
-      @pin-task="(id: string) => taskMetaStore.pinTask(id)"
-      @group-task="(id: string, gid?: string) => handleGroupTask(id, gid)"
-      @export-task="(id: string) => handleExportTask(id)"
-      @archive-task="(id: string) => taskMetaStore.archiveTask(id)"
-      @pick-workspace="handlePickWorkspace"
-      @context-menu="(id: string, event: MouseEvent) => handleContextMenu(id, event)"
     />
 
     <div class="resize-handle" v-if="!sidebarCollapsed" @mousedown="startResize('sidebar', $event)" />

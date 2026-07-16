@@ -4,21 +4,14 @@
     :style="{ width: collapsed ? '0px' : width + 'px', minWidth: collapsed ? '0' : '200px' }"
   >
     <div v-show="!collapsed" class="rp-inner">
-      <el-tabs v-model="activeTab" class="rp-tabs">
-        <el-tab-pane label="任务拆分" name="task" />
-        <el-tab-pane label="变更记录" name="changes" />
-        <el-tab-pane label="通知" name="notify" />
-      </el-tabs>
-
-      <div class="rp-content">
-        <div v-show="activeTab === 'task'" class="rp-pane">
-          <TaskPanel />
+      <!-- 通知条：默认收起，有内容时显示角标并可展开 -->
+      <div v-if="notifications.length" class="rp-notify-bar">
+        <div class="rp-notify-summary" @click="notifyExpanded = !notifyExpanded">
+          <el-icon><Bell /></el-icon>
+          <span>{{ notifyExpanded ? "通知" : `通知 (${notifications.length})` }}</span>
+          <el-icon class="rp-notify-arrow" :class="{ collapsed: !notifyExpanded }"><ArrowDown /></el-icon>
         </div>
-        <div v-show="activeTab === 'changes'" class="rp-pane">
-          <ChangeRecord />
-        </div>
-        <div v-show="activeTab === 'notify'" class="rp-pane rp-notify">
-          <div v-if="!notifications.length" class="rp-empty">暂无通知</div>
+        <div v-show="notifyExpanded" class="rp-notify-list">
           <div
             v-for="n in notifications"
             :key="n.id"
@@ -33,23 +26,46 @@
           </div>
         </div>
       </div>
+
+      <!-- 任务拆分（上） -->
+      <div class="rp-top" :style="{ height: topHeight + 'px' }">
+        <div class="rp-pane-header">
+          <el-icon><List /></el-icon>
+          <span>任务拆分</span>
+        </div>
+        <div class="rp-pane-body">
+          <TaskPanel />
+        </div>
+      </div>
+
+      <!-- 水平拖动条 -->
+      <div class="h-resize-handle" @mousedown="startHResize($event)"></div>
+
+      <!-- 变更记录（下） -->
+      <div class="rp-bottom" :style="{ flex: 1 }">
+        <div class="rp-pane-header">
+          <el-icon><Document /></el-icon>
+          <span>变更记录</span>
+        </div>
+        <div class="rp-pane-body">
+          <ChangeRecord />
+        </div>
+      </div>
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
 import { ref, computed } from "vue";
+import { Bell, ArrowDown, List, Document } from "@element-plus/icons-vue";
 import TaskPanel from "./TaskPanel.vue";
 import ChangeRecord from "./ChangeRecord.vue";
 import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
 
 /**
- * RightPanelV3 —— V3 右侧面板（结合 V2 任务/变更，新增通知页）。
- * 以 Tab 在「任务拆分（TaskPanel）/ 变更记录（ChangeRecord）/ 通知」间切换。
- * 通知页汇总当前进行中的工具调用与全局错误，便于即时掌握 Agent 状态。
- *
- * props：width / collapsed。
+ * RightPanelV3 —— V3 右侧面板（任务拆分 + 变更记录，上下可拖动）。
+ * 顶部紧凑通知条可在有工具调用/错误时展开查看。
  */
 const props = defineProps<{
   width: number;
@@ -58,7 +74,9 @@ const props = defineProps<{
 
 const chatStore = useChatStore();
 const agent = useAgent();
-const activeTab = ref<"task" | "changes" | "notify">("task");
+
+const notifyExpanded = ref(false);
+const topHeight = ref(loadTopHeight());
 
 const notifications = computed(() => {
   const list: { id: string; level: "info" | "warn" | "error"; title: string; desc: string }[] = [];
@@ -75,6 +93,48 @@ const notifications = computed(() => {
   }
   return list;
 });
+
+function loadTopHeight(): number {
+  const saved = localStorage.getItem("v3-right-top-height");
+  return saved ? parseInt(saved, 10) : 240;
+}
+
+function saveTopHeight() {
+  localStorage.setItem("v3-right-top-height", String(topHeight.value));
+}
+
+function startHResize(e: MouseEvent) {
+  const panel = document.querySelector(".right-panel-v3 .rp-inner") as HTMLElement | null;
+  if (!panel) return;
+  const notifyBar = panel.querySelector(".rp-notify-bar") as HTMLElement | null;
+  const available = panel.clientHeight - (notifyBar?.clientHeight || 0) - 8;
+  const minTop = 120;
+  const maxTop = Math.max(minTop, available - 120);
+
+  let startY = e.clientY;
+  let startHeight = topHeight.value;
+
+  function onMove(ev: MouseEvent) {
+    const delta = ev.clientY - startY;
+    let h = startHeight + delta;
+    h = Math.max(minTop, Math.min(maxTop, h));
+    topHeight.value = h;
+  }
+
+  function onUp() {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    saveTopHeight();
+  }
+
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  e.preventDefault();
+}
 </script>
 
 <style scoped>
@@ -94,38 +154,37 @@ const notifications = computed(() => {
   overflow: hidden;
   width: 100%;
 }
-.rp-tabs {
+
+.rp-notify-bar {
   flex-shrink: 0;
-  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-primary);
 }
-.rp-tabs :deep(.el-tabs__header) {
-  margin: 0;
-}
-.rp-tabs :deep(.el-tabs__nav-wrap::after) {
-  background: var(--border);
-}
-.rp-content {
-  flex: 1;
-  overflow: hidden;
-  min-height: 0;
+.rp-notify-summary {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s;
 }
-.rp-pane {
-  flex: 1;
-  overflow: auto;
-  min-height: 0;
+.rp-notify-summary:hover {
+  background: var(--bg-input);
 }
-.rp-notify {
-  padding: 10px 12px;
+.rp-notify-arrow {
+  margin-left: auto;
+  transition: transform 0.2s;
+}
+.rp-notify-arrow.collapsed {
+  transform: rotate(-90deg);
+}
+.rp-notify-list {
+  padding: 0 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-.rp-empty {
-  font-size: 12px;
-  color: var(--text-muted);
-  text-align: center;
-  padding: 24px 0;
 }
 .rp-notify-item {
   display: flex;
@@ -133,7 +192,7 @@ const notifications = computed(() => {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--bg-primary);
+  background: var(--bg-secondary);
 }
 .rp-notify-dot {
   width: 8px;
@@ -146,7 +205,7 @@ const notifications = computed(() => {
 .rp-notify-item.lvl-warn .rp-notify-dot { background: var(--warning); }
 .rp-notify-item.lvl-error .rp-notify-dot { background: var(--danger); }
 .rp-notify-title {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-primary);
   font-weight: 500;
 }
@@ -154,5 +213,47 @@ const notifications = computed(() => {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+}
+
+.rp-top,
+.rp-bottom {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 120px;
+}
+.rp-pane-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.rp-pane-body {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+}
+.rp-pane-body > * {
+  height: 100%;
+}
+
+.h-resize-handle {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background 0.15s;
+  z-index: 10;
+}
+.h-resize-handle:hover {
+  background: var(--accent);
+  opacity: 0.6;
 }
 </style>

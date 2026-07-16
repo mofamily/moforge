@@ -20,37 +20,36 @@
         </el-button>
       </div>
 
-      <el-tabs v-model="activeTab" class="sb-tabs">
-        <el-tab-pane label="任务" name="tasks" />
-        <el-tab-pane label="会话" name="sessions" />
-      </el-tabs>
-
-      <div class="sb-body">
-        <template v-if="activeTab === 'tasks'">
-          <TaskSearch
-            :query="query"
-            :status="status"
-            @update:query="(v: string) => query = v"
-            @update:status="(v: StatusFilter) => status = v"
-          />
-          <div class="sb-tasklist">
-            <TaskList
-              :task-groups="filteredGroups"
-              :selected-task-id="selectedTaskId"
-              @new-task="$emit('newTask')"
-              @select-task="$emit('selectTask', $event)"
-              @context-menu="(id: string, e: MouseEvent) => $emit('contextMenu', id, e)"
-            />
-          </div>
-        </template>
-        <template v-else>
+      <!-- 会话区（可折叠） -->
+      <div class="sb-section" :style="sessionSectionStyle">
+        <div class="sb-section-header" @click="toggleSession">
+          <el-icon><ChatDotRound /></el-icon>
+          <span class="sb-section-title">会话</span>
+          <span class="sb-section-count">{{ sessionStore.sessions.length }}</span>
+          <el-icon class="sb-section-arrow" :class="{ collapsed: sessionCollapsed }">
+            <ArrowDown />
+          </el-icon>
+        </div>
+        <div v-show="!sessionCollapsed" class="sb-section-body">
           <SessionList />
-        </template>
+        </div>
       </div>
 
-      <div class="sb-files">
-        <div class="section-label">项目文件</div>
-        <FileTree />
+      <!-- 水平拖动条 -->
+      <div class="h-resize-handle" @mousedown="startHResize($event)"></div>
+
+      <!-- 项目文件区（可折叠） -->
+      <div class="sb-section sb-files" :style="fileSectionStyle">
+        <div class="sb-section-header" @click="toggleFiles">
+          <el-icon><Folder /></el-icon>
+          <span class="sb-section-title">项目文件</span>
+          <el-icon class="sb-section-arrow" :class="{ collapsed: filesCollapsed }">
+            <ArrowDown />
+          </el-icon>
+        </div>
+        <div v-show="!filesCollapsed" class="sb-section-body">
+          <FileTree />
+        </div>
       </div>
     </div>
   </aside>
@@ -58,62 +57,112 @@
 
 <script setup lang="ts">
 import { ref, computed } from "vue";
-import { Plus } from "@element-plus/icons-vue";
-import TaskList from "./TaskList.vue";
+import { Plus, ChatDotRound, Folder, ArrowDown } from "@element-plus/icons-vue";
 import SessionList from "./SessionList.vue";
 import FileTree from "./FileTree.vue";
-import TaskSearch, { type StatusFilter } from "./TaskSearch.vue";
-import type { TaskEntry } from "./TaskItem.vue";
+import { useSessionStore } from "../stores/session";
 
 /**
- * SidebarV3 —— V3 左侧侧边栏（结合 V1 会话 + V2 任务的终态形态）。
- * 顶部品牌区 + 新建任务；中部以 Tab 在「任务 / 会话」间切换（修复 V2 会话不可见问题），
- * 任务页内置搜索/过滤（TaskSearch）；下固定为工作区文件树（FileTree）。
- *
- * props：width / collapsed / taskGroups / selectedTaskId。
- * emits：newTask / selectTask / renameTask / pinTask / groupTask / exportTask / archiveTask / contextMenu / pickWorkspace。
+ * SidebarV3 —— V3 左侧侧边栏（终态：会话列表 + 项目文件，上下可折叠/可拖动）。
+ * 会话区与项目文件区以可拖动水平分隔条分割，均可单独折叠；高度持久化到 localStorage。
  */
-interface TaskGroup { key: string; label: string; items: TaskEntry[]; }
-
 const props = defineProps<{
   width: number;
   collapsed: boolean;
-  taskGroups: TaskGroup[];
-  selectedTaskId?: string;
 }>();
 
 const emit = defineEmits<{
   newTask: [];
-  selectTask: [id: string];
-  renameTask: [id: string];
-  pinTask: [id: string];
-  groupTask: [id: string, groupId?: string];
-  exportTask: [id: string];
-  archiveTask: [id: string];
-  contextMenu: [id: string, event: MouseEvent];
-  pickWorkspace: [];
 }>();
 
-const activeTab = ref<"tasks" | "sessions">("tasks");
-const query = ref("");
-const status = ref<StatusFilter>("all");
+const sessionStore = useSessionStore();
 
-/** 依据搜索词与状态过滤分组后的任务列表 */
-const filteredGroups = computed<TaskGroup[]>(() => {
-  const q = query.value.trim().toLowerCase();
-  return props.taskGroups
-    .map((g) => {
-      const items = g.items.filter((t) => {
-        if (status.value === "pinned" && !t.pinned) return false;
-        if (status.value === "completed" && t.status !== "completed") return false;
-        if (status.value === "active" && t.status !== "active") return false;
-        if (q && !t.name.toLowerCase().includes(q)) return false;
-        return true;
-      });
-      return { ...g, items };
-    })
-    .filter((g) => g.items.length > 0);
-});
+const MIN_FILE_HEIGHT = 140;
+const MAX_FILE_RATIO = 0.7;
+const DEFAULT_FILE_RATIO = 0.38;
+
+const sessionCollapsed = ref(localStorage.getItem("v3-session-collapsed") === "true");
+const filesCollapsed = ref(localStorage.getItem("v3-files-collapsed") === "true");
+const fileRatio = ref(loadFileRatio());
+const containerHeight = ref(0);
+
+const sessionSectionStyle = computed(() => ({
+  flex: sessionCollapsed.value
+    ? "0 0 auto"
+    : filesCollapsed.value
+      ? "1 1 0%"
+      : `${1 - fileRatio.value} 1 0%`,
+  minHeight: sessionCollapsed.value ? "auto" : "140px",
+  overflow: "hidden",
+  display: "flex",
+  flexDirection: "column",
+}));
+
+const fileSectionStyle = computed(() => ({
+  flex: filesCollapsed.value
+    ? "0 0 auto"
+    : sessionCollapsed.value
+      ? "1 1 0%"
+      : `${fileRatio.value} 1 0%`,
+  minHeight: filesCollapsed.value ? "auto" : `${MIN_FILE_HEIGHT}px`,
+  overflow: "hidden",
+  display: "flex",
+  flexDirection: "column",
+}));
+
+function loadFileRatio(): number {
+  const saved = localStorage.getItem("v3-file-ratio");
+  return saved ? parseFloat(saved) : DEFAULT_FILE_RATIO;
+}
+
+function saveFileRatio() {
+  localStorage.setItem("v3-file-ratio", String(fileRatio.value));
+}
+
+function toggleSession() {
+  sessionCollapsed.value = !sessionCollapsed.value;
+  localStorage.setItem("v3-session-collapsed", String(sessionCollapsed.value));
+}
+
+function toggleFiles() {
+  filesCollapsed.value = !filesCollapsed.value;
+  localStorage.setItem("v3-files-collapsed", String(filesCollapsed.value));
+}
+
+function startHResize(e: MouseEvent) {
+  const sidebar = document.querySelector(".sidebar-v3 .sidebar-inner") as HTMLElement | null;
+  if (!sidebar) return;
+  containerHeight.value = sidebar.clientHeight;
+  const brandHeight = sidebar.querySelector(".sidebar-brand")?.clientHeight || 0;
+  const availableHeight = containerHeight.value - brandHeight - 8; // 8 for handle gap
+
+  let startY = e.clientY;
+  let startRatio = fileRatio.value;
+
+  function onMove(ev: MouseEvent) {
+    const delta = ev.clientY - startY;
+    const ratioDelta = delta / availableHeight;
+    let newRatio = startRatio + ratioDelta;
+    const minRatio = MIN_FILE_HEIGHT / availableHeight;
+    const maxRatio = MAX_FILE_RATIO;
+    newRatio = Math.max(minRatio, Math.min(maxRatio, newRatio));
+    fileRatio.value = newRatio;
+  }
+
+  function onUp() {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    saveFileRatio();
+  }
+
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  e.preventDefault();
+}
 </script>
 
 <style scoped>
@@ -166,49 +215,77 @@ const filteredGroups = computed<TaskGroup[]>(() => {
   align-items: center;
   gap: 2px;
 }
-.sb-tabs {
-  flex-shrink: 0;
-  padding: 0 8px;
-}
-.sb-tabs :deep(.el-tabs__header) {
-  margin: 0;
-}
-.sb-tabs :deep(.el-tabs__nav-wrap::after) {
-  background: var(--border);
-}
-.sb-body {
-  flex: 1;
+
+.sb-section {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  min-height: 0;
 }
-.sb-tasklist {
+.sb-section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.sb-section-header:hover {
+  background: var(--bg-input);
+  color: var(--text-secondary);
+}
+.sb-section-title {
   flex: 1;
-  overflow: auto;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.sb-section-count {
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.sb-section-arrow {
+  transition: transform 0.2s;
+}
+.sb-section-arrow.collapsed {
+  transform: rotate(-90deg);
+}
+.sb-section-body {
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
 }
 .sb-files {
   border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  height: 38%;
-  min-height: 140px;
-  overflow: hidden;
-  flex-shrink: 0;
 }
 .sb-files :deep(.file-tree) {
   flex: 1;
   overflow: hidden;
+  border-bottom: none;
 }
-.section-label {
-  padding: 6px 12px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  user-select: none;
+.sb-files :deep(.ft-header) {
+  display: none;
+}
+
+.h-resize-handle {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
   flex-shrink: 0;
+  transition: background 0.15s;
+  z-index: 10;
+}
+.h-resize-handle:hover {
+  background: var(--accent);
+  opacity: 0.6;
 }
 </style>
