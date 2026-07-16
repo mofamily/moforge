@@ -10,6 +10,7 @@
         <select v-model="currentUiVersion" class="model-select" @change="handleUiVersionChange">
           <option value="v1">V1 经典</option>
           <option value="v2">V2 新版</option>
+          <option value="v3">V3 终态</option>
         </select>
       </span>
       <span class="sb-item">
@@ -70,7 +71,16 @@ function handleModelChange() {
 }
 
 function handleUiVersionChange() {
-  settingsStore.setUiVersion(currentUiVersion.value);
+  const v = currentUiVersion.value;
+  settingsStore.setUiVersion(v);
+  // V3 为独立入口（index-v3.html），V1/V2 共用 index.html 入口。
+  // 跨入口切换时整页跳转，保证 Monaco / Element Plus 正确加载与组件树重建；
+  // 同入口内切换（v1↔v2）不跳转，由 App.vue 的 v-if 响应式处理。
+  const onV3 = window.location.pathname.endsWith("index-v3.html");
+  const targetV3 = v === "v3";
+  if (targetV3 !== onV3) {
+    window.location.href = targetV3 ? "index-v3.html" : "index.html";
+  }
 }
 </script>
 

@@ -6,7 +6,12 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import App from "./AppV2.vue";
+// main.css 提供 :root 兜底变量（暗/亮），main-v2.css 在其上按 data-ui-version 覆盖为 V2 配色
+import "./components/styles/main.css";
 import "./styles/main-v2.css";
+
+// 标记 UI 版本，供 main-v2.css 的 [data-ui-version="v2"] 选择器命中（修复 D39：独立入口此前未设置该属性）
+document.documentElement.setAttribute("data-ui-version", "v2");
 
 const app = createApp(App);
 app.use(createPinia());
