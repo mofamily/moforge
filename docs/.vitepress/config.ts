@@ -27,6 +27,8 @@ export default defineConfig({
             { text: '数据存储设计', link: '/design/data-storage/design' },
             { text: '任务步骤执行设计', link: '/design/task-step-execution/design' },
             { text: 'v2 三栏布局重建设计', link: '/design/v2-layout-redesign/design' },
+            { text: 'v3 界面融合重建需求', link: '/design/v3-ui-redesign/requirements' },
+            { text: 'v3 界面融合重建设计', link: '/design/v3-ui-redesign/design' },
             { text: 'zvec RAG 集成设计', link: '/design/zvec-rag-integration/design' },
             { text: 'UX 增强设计', link: '/design/agent-ux-enhancements/design_归档' },
             {
