@@ -265,9 +265,13 @@ export function useAgent() {
           }
           break;
         case "text":
-          chatStore.appendContent(assistantId, msg.content || "");
-          if (msg.content) {
-            timelineStore.appendAssistantText(assistantId, msg.content);
+          // 过滤后端自动重试的提示文本（如「[重试 N/M，等待 Xs...]」），
+          // 这类噪声不应刷到对话区；右栏任务面板仍保留步骤级重试详情。
+          if (!isRetryNoise(msg.content || "")) {
+            chatStore.appendContent(assistantId, msg.content || "");
+            if (msg.content) {
+              timelineStore.appendAssistantText(assistantId, msg.content);
+            }
           }
           break;
         case "tool_start":
@@ -427,13 +431,21 @@ export function useAgent() {
             });
 
             if (msg.status === "running") {
-              const step = taskStore.steps.find((s) => s.id === msg.stepId);
-              const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
-              timelineStore.revealStep(msg.stepId, true);
-              chatStore.appendContent(assistantId, `\n${"\u2063STEP\u2063"}:id:${msg.stepId}:title:${stepTitle.replace(/\u2063/g, "")}${"\u2063"}\n`);
-              if (msg.detail) {
-                timelineStore.appendStepText(msg.stepId, `${msg.detail}\n\n`);
-                chatStore.appendContent(assistantId, `${msg.detail}\n\n`);
+              // 步骤首次开始(running 且无重试噪声)才向对话区注入步骤头；
+              // 重试触发的 running 事件(detail 为「第 N 次重试…」)只刷新右栏，避免步骤头与错误被重复刷屏。
+              if (!isRetryNoise(msg.detail || "")) {
+                const step = taskStore.steps.find((s) => s.id === msg.stepId);
+                const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
+                timelineStore.revealStep(msg.stepId, true);
+                chatStore.appendContent(assistantId, `\n${"\u2063STEP\u2063"}:id:${msg.stepId}:title:${stepTitle.replace(/\u2063/g, "")}${"\u2063"}\n`);
+                // 重试过程的多行错误文案属于噪声，仅写入右栏步骤详情，不刷到对话区
+                if (msg.detail && !isRetryNoise(msg.detail)) {
+                  timelineStore.appendStepText(msg.stepId, `${msg.detail}\n\n`);
+                  chatStore.appendContent(assistantId, `${msg.detail}\n\n`);
+                }
+              } else {
+                // 重试中：仅让右栏感知该步骤处于重试态(步骤 detail 已由 updateStep 写入)
+                timelineStore.revealStep(msg.stepId, true);
               }
             } else if (msg.status === "completed") {
               timelineStore.revealStep(msg.stepId, false);
@@ -442,15 +454,29 @@ export function useAgent() {
                 chatStore.appendContent(assistantId, `${msg.detail}\n\n`);
               }
             } else if (msg.status === "failed") {
-              const failedText = `${msg.detail || "未知错误"}\n\n`;
+              const step = taskStore.steps.find((s) => s.id === msg.stepId);
+              const stepTitle = step?.title || `步骤 ${(msg.stepIndex || 0) + 1}`;
+              // 取首行作为失败原因（剥离「步骤失败: 」前缀），人话化后只给对话区一条简洁提示，
+              // 不再把「已尝试 N 次同方式重试 + M 次替代方式」等多行错误重复刷给用户；
+              // 完整的失败原因会由随后的 task_pause 事件在对话区一次性清晰告知。
+              const rawDetail = msg.detail || "未知错误";
+              const reasonLine = rawDetail.split("\n")[0].replace(/^步骤失败:\s*/, "");
               timelineStore.revealStep(msg.stepId, true);
-              chatStore.appendContent(assistantId, failedText);
-              timelineStore.appendStepText(msg.stepId, failedText);
+              timelineStore.appendStepText(msg.stepId, `${rawDetail}\n\n`);
+              chatStore.appendContent(assistantId, `⚠️ 步骤「${stepTitle}」执行失败：${friendlyErrorMessage(reasonLine)}\n\n`);
             }
           }
           break;
         case "task_pause":
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
+          // 暂停原因直接在对话区呈现，避免用户只从右侧面板黄色横幅感知异常
+          {
+            const pauseReason = msg.message || "任务执行已暂停";
+            chatStore.addMessage({
+              role: "system",
+              content: `⚠️ 任务暂停：${friendlyErrorMessage(pauseReason)}`,
+            });
+          }
           // 暂停时停止 streaming，让 UI 恢复可交互
           chatStore.updateMessage(assistantId, { streaming: false });
           timelineStore.setMessageStreaming(assistantId, false);
@@ -686,6 +712,30 @@ export function useAgent() {
     cleanupWS,
     cancelSession,
   };
+}
+
+/**
+ * 判断一段文本是否为「自动重试噪声」。
+ *
+ * 后端 agent-loop 在 LLM 限流/临时错误时会自动重试，并通过以下渠道把重试过程
+ * 透传给前端：
+ *  - `text` 事件：`\n[重试 N/M，等待 Xs...]`
+ *  - `task_step`(running) 的 detail：`第 N 次重试: <error>`
+ *  - `task_step`(failed) 的 detail：`...已尝试 N 次同方式重试 + M 次替代方式。`
+ *
+ * 这些文本是过程噪声，不应重复刷到对话区；用户只需在最后看到一次「失败原因」
+ * （由 task_pause 事件给出）。右栏任务面板仍保留步骤级重试详情，不丢失信息。
+ *
+ * @param text 待判断的文本
+ * @returns 是否为重试噪声
+ */
+function isRetryNoise(text: string): boolean {
+  if (!text) return false;
+  return (
+    /\[重试\s*\d+\/\d+，等待\s*\d+s\.\.\.\]/.test(text) ||
+    /第\s*\d+\s*次重试/.test(text) ||
+    /已尝试\s*\d+\s*次同方式重试/.test(text)
+  );
 }
 
 /**
