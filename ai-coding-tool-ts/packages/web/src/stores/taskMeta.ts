@@ -7,6 +7,8 @@ export interface TaskMeta {
   id: string;
   /** 任务名称 */
   name: string;
+  /** 任务备注 / 描述（V3 新增，可选） */
+  description?: string;
   /** 任务状态 */
   status: "draft" | "active" | "completed" | "archived";
   /** 所属分组 id（可选，用于归类） */
@@ -42,10 +44,11 @@ export const useTaskMetaStore = defineStore("taskMeta", () => {
   );
 
   /** 新建一个 active 状态任务并加入列表，返回新建对象 */
-  function createTask(name: string, sessionId: string): TaskMeta {
+  function createTask(name: string, sessionId: string, description?: string): TaskMeta {
     const task: TaskMeta = {
       id: crypto.randomUUID(),
       name,
+      description: description || "",
       status: "active",
       pinned: false,
       sessionId,
@@ -102,6 +105,31 @@ export const useTaskMetaStore = defineStore("taskMeta", () => {
     return tasks.value.find((x) => x.id === id);
   }
 
+  /**
+   * 局部更新任务字段（V3 新增）：名称、备注、状态、置顶、分组、关联会话等。
+   * 仅更新传入的字段，并刷新 updatedAt。
+   */
+  function updateTask(id: string, partial: Partial<Omit<TaskMeta, "id" | "createdAt">>): void {
+    const t = tasks.value.find((x) => x.id === id);
+    if (t) {
+      Object.assign(t, partial);
+      t.updatedAt = Date.now();
+    }
+  }
+
+  /**
+   * 清理无效任务（V3 新增 / D3）：移除 sessionId 为空或不在有效会话列表中的任务，
+   * 避免刷新后残留无法定位的“幽灵任务”。validSessionIds 为当前真实存在的会话 id 集合。
+   */
+  function cleanupInvalidTasks(validSessionIds: string[]): number {
+    const before = tasks.value.length;
+    const valid = new Set(validSessionIds);
+    tasks.value = tasks.value.filter(
+      (t) => !!t.sessionId && valid.has(t.sessionId)
+    );
+    return before - tasks.value.length;
+  }
+
   /** 将任务关联到某个会话 */
   function setSessionId(taskId: string, sessionId: string): void {
     const t = tasks.value.find((x) => x.id === taskId);
@@ -125,5 +153,7 @@ export const useTaskMetaStore = defineStore("taskMeta", () => {
     deleteTask,
     getTask,
     setSessionId,
+    updateTask,
+    cleanupInvalidTasks,
   };
 });

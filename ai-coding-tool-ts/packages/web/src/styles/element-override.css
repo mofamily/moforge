@@ -1,0 +1,59 @@
+/**
+ * Element Plus 主题桥接（element-override.css）
+ *
+ * 把 Element Plus 的设计令牌对齐到 V3 的 CSS 变量调色板，并桥接
+ * 暗色模式（Element Plus 暗色依赖 .dark 类，由 settings.applyTheme 写入）。
+ * 本文件在 element-plus 暗色 css-vars 之后引入，相同特异性下覆盖生效。
+ */
+
+:root,
+.dark {
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: color-mix(in srgb, var(--accent) 70%, #ffffff);
+  --el-color-primary-light-5: color-mix(in srgb, var(--accent) 50%, #ffffff);
+  --el-color-primary-light-7: color-mix(in srgb, var(--accent) 30%, #ffffff);
+  --el-color-primary-light-8: color-mix(in srgb, var(--accent) 20%, #ffffff);
+  --el-color-primary-light-9: color-mix(in srgb, var(--accent) 12%, #ffffff);
+  --el-color-primary-dark-2: color-mix(in srgb, var(--accent) 80%, #000000);
+
+  --el-bg-color: var(--bg-primary);
+  --el-bg-color-page: var(--bg-tertiary);
+  --el-bg-color-overlay: var(--bg-card);
+
+  --el-fill-color-blank: var(--bg-input);
+  --el-fill-color: var(--bg-input);
+  --el-fill-color-light: var(--bg-secondary);
+
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-border-color-hover: var(--text-muted);
+
+  --el-text-color-primary: var(--text-primary);
+  --el-text-color-regular: var(--text-secondary);
+  --el-text-color-secondary: var(--text-muted);
+
+  --el-border-radius-base: var(--radius);
+  --el-border-radius-small: 6px;
+  --el-font-family: var(--font-sans);
+  --el-font-size-base: 13px;
+}
+
+/* 对话框 / 下拉浮层使用与 V3 一致的卡片底色 */
+.el-overlay-dialog .el-dialog,
+.el-dialog,
+.el-dropdown-menu,
+.el-select-dropdown,
+.el-popper {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.el-dialog__title {
+  color: var(--text-primary);
+}
+
+.el-form-item__label {
+  color: var(--text-secondary);
+}

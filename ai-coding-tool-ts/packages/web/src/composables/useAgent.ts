@@ -55,6 +55,8 @@ const sharedContextUsage = ref<{
 const sharedReconnecting = ref(false);
 /** 当前重连尝试次数（#113，用于提示条展示） */
 const sharedReconnectAttempt = ref(0);
+/** 最近一次用户消息内容（V3 重新生成功能使用） */
+const sharedLastUserMessage = ref("");
 
 export function useAgent() {
   const isReady = sharedIsReady;
@@ -174,6 +176,7 @@ export function useAgent() {
       content,
       images: images?.map((img) => ({ dataUrl: img.dataUrl })),
     });
+    sharedLastUserMessage.value = content;
     const userMessage = chatStore.messages[chatStore.messages.length - 1];
     if (userMessage) {
       timelineStore.setSession(sessionId);
@@ -634,6 +637,20 @@ export function useAgent() {
     error.value = null;
   }
 
+  /**
+   * 重新生成（V3 消息操作菜单）：以最近一次用户消息内容重新发起 Agent 请求。
+   * 若当前正在运行或无历史用户消息则忽略。
+   */
+  async function regenerate() {
+    if (isRunning.value) return;
+    const last = sharedLastUserMessage.value;
+    if (!last) {
+      error.value = "没有可重新生成的对话";
+      return;
+    }
+    await sendMessage(last);
+  }
+
   /** 清理 WebSocket 与运行态（切换会话前调用，避免事件串台） */
   function cleanupWS() {
     if (currentWS) {
@@ -665,6 +682,7 @@ export function useAgent() {
     confirmResponse,
     planConfirmResponse,
     clearError,
+    regenerate,
     cleanupWS,
     cancelSession,
   };

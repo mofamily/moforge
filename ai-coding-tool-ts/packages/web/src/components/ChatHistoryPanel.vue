@@ -73,6 +73,8 @@ import { useSessionStore } from "../stores/session";
 const props = defineProps<{
   messages: ChatMessage[];
   collapsed?: boolean;
+  /** 角色过滤：传入角色数组只展示对应角色；"all" 展示全部（V3 新增） */
+  roleFilter?: Array<ChatMessage["role"]> | "all";
 }>();
 
 defineEmits<{
@@ -148,11 +150,15 @@ function fmtTime(ts: number): string {
   return `${hh}:${mm}`;
 }
 
-const rawItems = computed(() =>
-  props.messages
+const rawItems = computed(() => {
+  const allowed = props.roleFilter === "all" || !props.roleFilter
+    ? null
+    : new Set(props.roleFilter);
+  return props.messages
     .map((m) => {
       const clean = cleanContent(m.content);
       if (!clean) return null;
+      if (allowed && !allowed.has(m.role)) return null;
       const limit = m.role === "user" ? 10 : 20;
       return {
         id: m.id,
@@ -162,8 +168,8 @@ const rawItems = computed(() =>
         time: fmtTime(m.timestamp),
       };
     })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
-);
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+});
 
 const filtered = computed(() => {
   // P1-5 语义模式：优先使用后端语义检索结果，降级/无结果时回退关键词

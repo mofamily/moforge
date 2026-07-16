@@ -1,0 +1,91 @@
+/**
+ * V3 设计令牌（main-v3.css）
+ *
+ * V3 复用 V2 既有组件（TaskList / FileTree / TaskPanel / ChangeRecord 等），
+ * 这些组件引用 --bg-card / --radius-lg / --shadow-card / --space-* 等扩展变量。
+ * V2 原样式把这些变量挂在 [data-ui-version="v2"] 下，但 V2 独立入口从未设置该属性，
+ * 故 V3 改为以 [data-theme] 维度声明（与 settings.applyTheme 写入的 data-theme 对齐），
+ * 保证无论浅色/深色都能正确解析，并采用更现代的蓝紫主色。
+ */
+
+:root,
+[data-theme="dark"] {
+  --bg-primary: #1a1b26;
+  --bg-secondary: #16161e;
+  --bg-tertiary: #11111b;
+  --bg-input: #24283b;
+  --bg-card: #1f2335;
+  --text-primary: #c0caf5;
+  --text-secondary: #9aa5ce;
+  --text-muted: #565f89;
+  --accent: #7aa2f7;
+  --accent-hover: #8ab0f8;
+  --accent-rgb: 122, 162, 247;
+  --success: #9ece6a;
+  --warning: #e0af68;
+  --danger: #f7768e;
+  --border: #2a2e42;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --radius: 8px;
+  --radius-lg: 16px;
+  --radius-pill: 20px;
+  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.35);
+  --shadow-glow: 0 0 0 2px rgba(122, 162, 247, 0.25);
+  --transition: 0.2s ease;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+}
+
+[data-theme="light"] {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f7f8fa;
+  --bg-tertiary: #eef0f4;
+  --bg-input: #f1f3f7;
+  --bg-card: #ffffff;
+  --text-primary: #1f2335;
+  --text-secondary: #4b5169;
+  --text-muted: #8a90a6;
+  --accent: #3b6ef5;
+  --accent-hover: #2f5fe0;
+  --accent-rgb: 59, 110, 245;
+  --success: #2fa84f;
+  --warning: #c98a1b;
+  --danger: #e0445e;
+  --border: #dde1ea;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

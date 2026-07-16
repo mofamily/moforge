@@ -172,10 +172,20 @@ export const useSettingsStore = defineStore("settings", () => {
   /** 切换设置面板开关状态 */
   function toggleSettings() { isOpen.value = !isOpen.value; }
 
-  /** 将当前主题写入 <html data-theme> 并持久化到 localStorage */
+  /**
+   * 将当前主题写入 <html data-theme>，并桥接 Element Plus 暗色主题所需的
+   * <html class="dark">（Element Plus 暗色依赖 .dark 类而非 data-theme 属性）。
+   * 持久化到 localStorage，供下次启动 initTheme 还原。
+   */
   function applyTheme() {
-    document.documentElement.setAttribute("data-theme", settings.value.theme);
-    localStorage.setItem("ai-tool-theme", settings.value.theme);
+    const theme = settings.value.theme;
+    document.documentElement.setAttribute("data-theme", theme);
+    if (theme === "dark") {
+      document.documentElement.classList.add("dark");
+    } else {
+      document.documentElement.classList.remove("dark");
+    }
+    localStorage.setItem("ai-tool-theme", theme);
   }
 
   /** 在 dark/light 主题间切换，并立即生效与保存 */
