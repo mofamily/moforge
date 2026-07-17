@@ -63,7 +63,7 @@ defineEmits<{ click: [] }>();
 }
 
 .workspace-label {
-  max-width: 120px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
 }

@@ -269,6 +269,7 @@ function startHResize(e: MouseEvent) {
 }
 .sb-files :deep(.file-tree) {
   flex: 1;
+  min-height: 0;
   overflow: hidden;
   border-bottom: none;
 }

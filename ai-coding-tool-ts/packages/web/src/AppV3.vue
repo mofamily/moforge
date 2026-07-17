@@ -174,6 +174,9 @@ async function handleSelectTask(id: string) {
 async function handleCreated(result: { taskId: string; sessionId: string }) {
   await sessionStore.switchSession(result.sessionId);
   selectedTaskId.value = result.taskId;
+  // 同步展示的工作区路径与文件树，确保界面与新建时选择的工作目录一致
+  projectStore.loadProjectInfo(result.sessionId);
+  projectStore.loadFileTree();
 }
 
 function handleRenameTask(id: string) {

@@ -103,7 +103,7 @@ export function useAgent() {
       const provider = settingsStore.activeProvider;
       const session = await sessionStore.createSession(
         `会话 ${(sessionStore.sessions.length || 0) + 1}`,
-        projectStore.rootPath || "",
+        projectStore.rootPath || "/workspace",
         provider?.model || "unknown",
       );
       sessionId = session.id;

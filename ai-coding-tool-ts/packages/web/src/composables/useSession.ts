@@ -2,6 +2,7 @@ import { ref, onMounted } from "vue";
 import { useSessionStore } from "../stores/session";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
+import { useProjectStore } from "../stores/project";
 
 /**
  * 会话 Composable — 串联会话 Store，处理应用启动时的初始化与
@@ -13,6 +14,7 @@ export function useSession() {
   const sessionStore = useSessionStore();
   const chatStore = useChatStore();
   const settingsStore = useSettingsStore();
+  const projectStore = useProjectStore();
   const initialized = ref(false);
 
   /** 首次进入时加载会话列表；无激活会话则创建默认会话，否则载入历史消息 */
@@ -20,7 +22,7 @@ export function useSession() {
     if (initialized.value) return;
     await sessionStore.loadSessions();
     if (!sessionStore.activeSessionId) {
-      await sessionStore.createSession("默认会话");
+      await sessionStore.createSession("默认会话", "/workspace");
     } else {
       await chatStore.loadMessages(sessionStore.activeSessionId);
     }
@@ -32,7 +34,7 @@ export function useSession() {
     const provider = settingsStore.activeProvider;
     sessionStore.createSession(
       `会话 ${(sessionStore.sessions.length || 0) + 1}`,
-      undefined,
+      projectStore.rootPath || "/workspace",
       provider?.model
     );
   }

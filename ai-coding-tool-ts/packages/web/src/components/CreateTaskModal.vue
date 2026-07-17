@@ -3,6 +3,7 @@
     :model-value="visible"
     title="新建任务"
     width="520px"
+    align-center
     @update:model-value="(v: boolean) => !v && emit('close')"
     @closed="emit('close')"
   >
@@ -25,11 +26,11 @@
         />
       </el-form-item>
 
-      <el-form-item label="工作目录（可选）">
+      <el-form-item label="工作目录" required>
         <div class="path-row">
           <el-input
             v-model="path"
-            placeholder="/workspace（留空则沿用当前目录）"
+            placeholder="选择或输入工作目录，例如 /workspace"
             @keyup.enter="handleConfirm"
           />
           <el-button @click="toggleBrowser">{{ showBrowser ? "收起" : "浏览" }}</el-button>
@@ -59,7 +60,7 @@
 
     <template #footer>
       <el-button @click="emit('close')">取消</el-button>
-      <el-button type="primary" :disabled="!name.trim()" @click="handleConfirm">创建</el-button>
+      <el-button type="primary" :disabled="!name.trim() || !path.trim()" @click="handleConfirm">创建</el-button>
     </template>
   </el-dialog>
 </template>
@@ -68,6 +69,9 @@
 import { ref, nextTick, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { createTaskWithSession, type CreateTaskResult } from "../composables/useTaskCreation";
+import { useProjectStore } from "../stores/project";
+
+const projectStore = useProjectStore();
 
 /**
  * CreateTaskModal —— V3 新建任务弹窗（FR 任务创建 / D13 目录选择）。
@@ -139,7 +143,7 @@ async function handleConfirm() {
     const result = await createTaskWithSession({
       name: n,
       description: description.value.trim(),
-      projectPath: path.value.trim() || undefined,
+      projectPath: path.value.trim() || projectStore.rootPath || "/workspace",
     });
     emit("created", result);
     ElMessage.success("任务已创建");
@@ -157,11 +161,15 @@ function reset() {
   showBrowser.value = false;
 }
 
-// 弹窗每次可见时聚焦任务名称输入框（在 dialog 挂载后执行）
+// 弹窗每次可见时预填当前工作目录并聚焦任务名称输入框
 watch(
   () => props.visible,
   async (v) => {
     if (v) {
+      // 预填为当前已选工作目录，避免留空导致后端生成 /tmp 临时工作区
+      if (!path.value.trim()) {
+        path.value = projectStore.rootPath || "/workspace";
+      }
       await nextTick();
       nameInput.value?.focus();
     }
