@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { mkdirSync, existsSync } from "fs";
-import { join } from "path";
 import { agentService } from "../services/agent-service.js";
 import { getSessionManager } from "@ai-tool/core";
 import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js";
@@ -9,31 +8,13 @@ import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js"
  * 工作区（会话）相关的 REST 路由处理器集合。
  *
  * 会话 = 一个独立的 Agent 对话上下文，绑定一个项目目录（projectPath）。
- * 创建会话时可指定 projectPath，未指定则自动在 /tmp 下生成临时工作区。
+ * 创建会话时可指定 projectPath，未指定则默认使用 /workspace（与界面默认工作区一致，杜绝 agent 跑到 /tmp 临时目录）。
  */
 export const sessionRouter: Router = Router();
 
 const sessionManager = getSessionManager();
 
-/** 未指定 projectPath 时，临时工作区的根目录前缀。 */
-const WORKSPACE_BASE = "/tmp";
-
-/**
- * 为会话在 /tmp 下创建唯一临时工作区目录。
- *
- * 目录名含时间戳，保证多会话不冲突；已存在则复用。
- *
- * @param sessionId 会话 ID
- * @returns 新建（或已存在）的工作区绝对路径
- */
-function ensureWorkspaceDir(sessionId: string): string {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const dirPath = join(WORKSPACE_BASE, `workspace-${timestamp}`);
-  if (!existsSync(dirPath)) {
-    mkdirSync(dirPath, { recursive: true });
-  }
-  return dirPath;
-}
+// 注：未指定 projectPath 时统一回退 /workspace（见下方 /create 路由），不再生成 /tmp 临时工作区。
 
 /** GET / — 列出所有工作区（会话）元信息。 */
 sessionRouter.get("/", (_req, res) => {
@@ -44,7 +25,7 @@ sessionRouter.get("/", (_req, res) => {
 sessionRouter.post("/", (req, res) => {
   const { name, projectPath, model } = req.body;
   const id = sessionManager.generateId();
-  const effectivePath = projectPath || ensureWorkspaceDir(id);
+  const effectivePath = projectPath || "/workspace";
   sessionManager.saveSession(
     id,
     name || `会话 ${sessionManager.listSessions().length + 1}`,

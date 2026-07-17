@@ -529,7 +529,12 @@ export class AgentService extends EventEmitter {
   ): Promise<void> {
     await loadCore();
 
-    const projectPath = config.projectPath || "/workspace";
+    // 工作区路径以「会话登记的 projectPath」为准（用户打开/初始化工作区时由后端登记到
+    // session 元信息），其次取前端本次请求携带的 projectPath，最后回退 /workspace。
+    // 彻底避免「前端传空/失配 → agent 跑到 /tmp 临时工作区、与界面展示的工作区不一致」的问题。
+    const mgr = this.getSessionMgr();
+    const sessionProjectPath = mgr?.getSessionMeta(sessionId)?.projectPath?.trim();
+    const projectPath = sessionProjectPath || config.projectPath?.trim() || "/workspace";
 
     // 【#27 缺 API Key 早返回】
     // 没有 Key 时若继续，代码会用 "placeholder" 兜底创建 Provider，导致一连串莫名 401，
