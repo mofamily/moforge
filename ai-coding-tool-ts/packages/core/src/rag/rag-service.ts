@@ -9,7 +9,7 @@
 
 import * as path from "path";
 import { promises as fs } from "fs";
-import { CollectionManager, SESSION_FIELDS } from "./collection-manager";
+import { CollectionManager, SESSION_FIELDS, USER_PROFILE_FIELDS, TASK_STEP_FIELDS } from "./collection-manager";
 import { chunkFile, isIndexableFile, estimateTokens } from "./chunker";
 import { type EmbeddingProvider } from "./embedding-provider";
 
@@ -51,6 +51,44 @@ export interface MemorySearchResult {
   turnId: number;
   role: string;
   timestamp: number;
+}
+
+/** 跨会话用户画像条目（§4.7.2 ②，越用越理解用户） */
+export interface UserProfileEntry {
+  /** 画像来源：G1 规划推理 / 中断反馈(拒绝·选择·补充) / 显式偏好 */
+  kind: 'planner_thinking' | 'interrupt_feedback' | 'preference';
+  /** 待嵌入的画像文本（如规划推理全文、用户拒绝某危险操作的说明） */
+  text: string;
+  /** 来源会话 ID（可空，画像跨会话共享） */
+  sessionId?: string;
+  /** 产生时间戳（毫秒） */
+  timestamp?: number;
+}
+
+/** 跨会话用户画像检索结果 */
+export interface UserProfileResult {
+  summary: string;
+  score: number;
+  kind: string;
+}
+
+/** 任务步骤索引条目（§4.7.2 ①，双写 + 过往任务召回） */
+export interface TaskStepIndexEntry {
+  planId: string;
+  stepId: string;
+  sessionId?: string;
+  title: string;
+  description: string;
+  expectedOutcome?: string;
+  status?: string;
+}
+
+/** 任务步骤检索结果 */
+export interface TaskStepSearchResult {
+  summary: string;
+  score: number;
+  planId: string;
+  stepId: string;
 }
 
 export interface IndexStats {
@@ -96,6 +134,20 @@ export class RagService {
       this.embeddingProvider.dimension,
       undefined,
       SESSION_FIELDS,
+    );
+    // 跨会话用户画像集合（§4.7.2 ②，越用越理解用户）：G1 规划推理 + 中断反馈沉淀于此
+    await this.cm.getOrCreate(
+      "user_profile",
+      this.embeddingProvider.dimension,
+      undefined,
+      USER_PROFILE_FIELDS,
+    );
+    // 任务步骤集合（§4.7.2 ①，双写）：步骤完成/落库时派生嵌入，供后续会话召回「用户做过什么」
+    await this.cm.getOrCreate(
+      "task_steps",
+      this.embeddingProvider.dimension,
+      undefined,
+      TASK_STEP_FIELDS,
     );
   }
 
@@ -326,6 +378,158 @@ export class RagService {
         turnId: (r.fields.turnId as number) || 0,
         role: (r.fields.role as string) || "unknown",
         timestamp: (r.fields.timestamp as number) || 0,
+      }));
+  }
+
+  /**
+   * 写入跨会话用户画像（§4.7.2 ②，越用越理解用户）。
+   *
+   * 画像来源：G1 规划推理（用户目标/约束/思维方式）、中断反馈（用户拒绝/选择/补充）、显式偏好。
+   * 这些文本跨会话沉淀到 `user_profile` 集合，使后续会话的 executePlan/run 能检索并贴合用户习惯。
+   *
+   * @param entries 待写入的画像条目
+   */
+  async indexUserProfile(entries: UserProfileEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+
+    await this.cm.getOrCreate(
+      "user_profile",
+      this.embeddingProvider.dimension,
+      undefined,
+      USER_PROFILE_FIELDS,
+    );
+
+    const texts = entries.map((e) => e.text);
+    const embeddings = await this.embeddingProvider.embed(texts);
+    const batchDocs = entries.map((e, i) => ({
+      id: `up_${e.kind}_${e.timestamp || Date.now()}_${i}`,
+      vectors: { embedding: embeddings[i] },
+      fields: {
+        kind: e.kind,
+        sessionId: e.sessionId || "",
+        timestamp: e.timestamp || Date.now(),
+        content: e.text,
+      } as Record<string, string | number>,
+    }));
+
+    await this.cm.insert("user_profile", batchDocs);
+  }
+
+  /**
+   * 语义检索跨会话用户画像（§4.7.2 ②）。
+   *
+   * 失败安全：集合尚未建立或创建异常时返回空列表，不阻断主流程。
+   *
+   * @param query 查询文本（通常是当前用户消息/任务目标）
+   * @param topK 返回的最大条数，默认 3
+   * @returns 相关画像条目（按相似度降序）
+   */
+  async searchUserProfile(
+    query: string,
+    topK: number = 3,
+  ): Promise<UserProfileResult[]> {
+    const collectionName = "user_profile";
+    if (!this.cm.listNames().includes(collectionName)) return [];
+
+    try {
+      await this.cm.getOrCreate(
+        collectionName,
+        this.embeddingProvider.dimension,
+        undefined,
+        USER_PROFILE_FIELDS,
+      );
+    } catch {
+      return [];
+    }
+
+    const [queryVec] = await this.embeddingProvider.embed([query]);
+    const results = await this.cm.query(collectionName, queryVec, topK * 2);
+
+    return results
+      .sort((a, b) => (b.score || 0) - (a.score || 0))
+      .slice(0, topK)
+      .map((r) => ({
+        summary: (r.fields.content as string) || r.id || "",
+        score: r.score || 0,
+        kind: (r.fields.kind as string) || "unknown",
+      }));
+  }
+
+  /**
+   * 双写任务步骤到向量集合（§4.7.2 ①，越用越理解用户）。
+   *
+   * 在结构化落库（task_steps 表）的同时把步骤标题+描述+预期派生嵌入 `task_steps` 集合，
+   * 供后续会话 executePlan 召回「用户做过什么」，对齐用户的工作模式。
+   *
+   * @param entries 待索引的步骤条目
+   */
+  async indexTaskStep(entries: TaskStepIndexEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+
+    await this.cm.getOrCreate(
+      "task_steps",
+      this.embeddingProvider.dimension,
+      undefined,
+      TASK_STEP_FIELDS,
+    );
+
+    const texts = entries.map((e) =>
+      `${e.title}\n${e.description}${e.expectedOutcome ? `\n预期: ${e.expectedOutcome}` : ""}`,
+    );
+    const embeddings = await this.embeddingProvider.embed(texts);
+    const batchDocs = entries.map((e, i) => ({
+      id: `ts_${e.planId}_${e.stepId}`,
+      vectors: { embedding: embeddings[i] },
+      fields: {
+        planId: e.planId,
+        stepId: e.stepId,
+        sessionId: e.sessionId || "",
+        status: e.status || "",
+        content: texts[i],
+      } as Record<string, string | number>,
+    }));
+
+    await this.cm.insert("task_steps", batchDocs);
+  }
+
+  /**
+   * 语义检索过往任务步骤（§4.7.2 ①）。
+   *
+   * 失败安全：集合尚未建立或创建异常时返回空列表。
+   *
+   * @param query 查询文本（通常是当前用户消息/任务目标）
+   * @param topK 返回的最大条数，默认 3
+   * @returns 相关历史步骤（按相似度降序）
+   */
+  async searchTaskSteps(
+    query: string,
+    topK: number = 3,
+  ): Promise<TaskStepSearchResult[]> {
+    const collectionName = "task_steps";
+    if (!this.cm.listNames().includes(collectionName)) return [];
+
+    try {
+      await this.cm.getOrCreate(
+        collectionName,
+        this.embeddingProvider.dimension,
+        undefined,
+        TASK_STEP_FIELDS,
+      );
+    } catch {
+      return [];
+    }
+
+    const [queryVec] = await this.embeddingProvider.embed([query]);
+    const results = await this.cm.query(collectionName, queryVec, topK * 2);
+
+    return results
+      .sort((a, b) => (b.score || 0) - (a.score || 0))
+      .slice(0, topK)
+      .map((r) => ({
+        summary: (r.fields.content as string) || r.id || "",
+        score: r.score || 0,
+        planId: (r.fields.planId as string) || "",
+        stepId: (r.fields.stepId as string) || "",
       }));
   }
 

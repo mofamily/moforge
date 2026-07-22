@@ -50,7 +50,30 @@ const SESSION_FIELDS: FieldDef[] = [
   { name: "content", dataType: ZVecDataType.STRING },
 ];
 
-export { CODE_FIELDS, SESSION_FIELDS };
+/**
+ * 跨会话「用户画像」集合的标量字段（§4.7.2 ②，越用越理解用户）。
+ * kind 区分画像来源：planner_thinking(G1 规划推理) / interrupt_feedback(用户拒绝·选择·补充) / preference(显式偏好)。
+ */
+const USER_PROFILE_FIELDS: FieldDef[] = [
+  { name: "kind", dataType: ZVecDataType.STRING },
+  { name: "sessionId", dataType: ZVecDataType.STRING },
+  { name: "timestamp", dataType: ZVecDataType.INT64 },
+  { name: "content", dataType: ZVecDataType.STRING },
+];
+
+/**
+ * 「任务步骤」集合的标量字段（§4.7.2 ①，双写 + 过往任务召回）。
+ * 步骤完成/落库时把标题+描述+预期派生嵌入，供后续会话 executePlan 召回「用户做过什么」。
+ */
+const TASK_STEP_FIELDS: FieldDef[] = [
+  { name: "planId", dataType: ZVecDataType.STRING },
+  { name: "stepId", dataType: ZVecDataType.STRING },
+  { name: "sessionId", dataType: ZVecDataType.STRING },
+  { name: "status", dataType: ZVecDataType.STRING },
+  { name: "content", dataType: ZVecDataType.STRING },
+];
+
+export { CODE_FIELDS, SESSION_FIELDS, USER_PROFILE_FIELDS, TASK_STEP_FIELDS };
 
 /**
  * 向量集合生命周期管理器 — 封装 @zvec/zvec 的原生 Collection 操作。

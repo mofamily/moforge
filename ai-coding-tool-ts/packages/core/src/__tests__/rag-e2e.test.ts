@@ -275,7 +275,6 @@ describe("RAG tools registration", () => {
       {
         workspacePath: workspace,
         sessionId: "test",
-        requestApproval: async () => true,
       },
     );
     expect(indexResult.success).toBe(true);
@@ -288,7 +287,6 @@ describe("RAG tools registration", () => {
       {
         workspacePath: workspace,
         sessionId: "test",
-        requestApproval: async () => true,
       },
     );
     expect(searchResult.success).toBe(true);
