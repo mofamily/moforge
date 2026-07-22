@@ -17,8 +17,46 @@
       <span v-if="typeof step.retryCount === 'number' && step.retryCount > 0" class="retry-badge">重试 {{ step.retryCount }}</span>
     </div>
 
-    <!-- 递归渲染子步骤（P2-2 嵌套拆分）。子组件按 parentStepId 自行查询，保持与扁平 steps 同一引用，状态更新天然同步 -->
-    <div v-if="hasChildren && expanded" class="task-children">
+    <!-- 展开区：推理 / 工具调用明细 / 中断卡（§4.4 G1/G2/§4.6） -->
+    <div v-if="showDetail" class="task-detail">
+      <!-- 步骤推理（G1）：可折叠小字 -->
+      <div v-if="reasoningItems.length" class="step-reasoning">
+        <div class="reasoning-head" @click="reasoningOpen = !reasoningOpen">
+          <span class="reasoning-caret">{{ reasoningOpen ? '▾' : '▸' }}</span>
+          <span class="reasoning-label">推理</span>
+        </div>
+        <pre v-if="reasoningOpen" class="reasoning-text">{{ reasoningText }}</pre>
+      </div>
+
+      <!-- 工具调用明细（G2）：按 step.id 聚合该步工具调用 -->
+      <div v-if="toolCalls.length" class="tool-calls">
+        <div
+          v-for="tc in toolCalls"
+          :key="tc.toolCallId"
+          class="tool-call"
+          :class="`tc-${tc.status}`"
+        >
+          <div class="tc-head">
+            <span class="tc-name">{{ tc.toolName }}</span>
+            <span class="tc-status">
+              {{ tc.status === 'success' ? '成功' : tc.status === 'error' ? '失败' : '执行中' }}
+            </span>
+          </div>
+          <pre v-if="tc.inputText" class="tc-io tc-input">{{ tc.inputText }}</pre>
+          <pre v-if="tc.outputText" class="tc-io tc-output">{{ tc.outputText }}</pre>
+          <pre v-if="tc.errorText" class="tc-io tc-error">{{ tc.errorText }}</pre>
+        </div>
+      </div>
+
+      <!-- 中断卡挂载（§4.6）：本步骤存在待处理中断时渲染 -->
+      <InterruptCard
+        v-if="pendingInterruptForStep"
+        :interrupt="pendingInterruptForStep"
+      />
+    </div>
+
+    <!-- 递归渲染子步骤（P2-2 嵌套拆分） -->
+    <div v-if="hasChildren && showDetail" class="task-children">
       <TaskStepNode
         v-for="child in children"
         :key="child.id"
@@ -30,19 +68,31 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { useTaskStore } from "../stores/task";
-import type { TaskStepItem } from "../stores/task";
+import { computed, ref, watch } from "vue";
+import { useTaskStore, type TaskStepItem } from "../stores/task";
+import { useTimelineStore } from "../stores/timeline";
+import InterruptCard from "./InterruptCard.vue";
 
 /**
  * TaskStepNode —— 计划步骤的递归渲染节点（P2-2）。
  * 根据 step.parentStepId 从 taskStore.steps 中查询自己的子步骤并递归渲染，
  * 形成可折叠的嵌套树。组件自引用实现递归，无需预组装树结构。
+ *
+ * 增强（V3）：
+ *  - 自动折叠：running 自动展开，completed/failed/skipped 自动折叠为一行（§4.4 G3）；
+ *    初始全部展开以展示完整计划，用户仍可手动 toggle。
+ *  - 内联执行明细：展开区按 step.id 聚合工具调用（读文件/命令/输出）（§4.4 G2）。
+ *  - 步骤推理：若 taskStore.thinkings[step.id] 存在，标题下显示可折叠推理小字（§4.4 G1）。
+ *  - 中断卡挂载：若本步骤命中 taskStore.pendingInterrupt，渲染 InterruptCard（§4.6）。
  */
 const props = defineProps<{ step: TaskStepItem; depth?: number }>();
 
 const taskStore = useTaskStore();
+const timelineStore = useTimelineStore();
+
+// 初始展开以展示完整计划；运行时由 watch 按状态自动折叠/展开
 const expanded = ref(true);
+const reasoningOpen = ref(false);
 
 const depth = computed(() => props.depth ?? 0);
 const children = computed(() =>
@@ -50,8 +100,34 @@ const children = computed(() =>
 );
 const hasChildren = computed(() => children.value.length > 0);
 
+// 该步骤聚合的工具调用（G2）
+const toolCalls = computed(() => timelineStore.getStepToolCalls(props.step.id));
+
+// 该步骤的推理片段（G1）
+const reasoningItems = computed(() => taskStore.thinkings[props.step.id] ?? []);
+const reasoningText = computed(() => reasoningItems.value.join("\n\n"));
+
+// 该步骤命中的待处理中断（§4.6）
+const pendingInterruptForStep = computed(() => {
+  const pi = taskStore.pendingInterrupt;
+  return pi && pi.stepId === props.step.id ? pi : null;
+});
+// 中断卡需强制可见，即使步骤处于折叠态
+const showDetail = computed(() => expanded.value || !!pendingInterruptForStep.value);
+
+// 自动折叠：运行态展开，终态折叠为一行（可手动回看）
+watch(
+  () => props.step.status,
+  (s) => {
+    if (s === "running") expanded.value = true;
+    else if (s === "completed" || s === "failed" || s === "skipped") expanded.value = false;
+  },
+);
+
 function toggle() {
-  if (hasChildren.value) expanded.value = !expanded.value;
+  if (hasChildren.value || pendingInterruptForStep.value) {
+    expanded.value = !expanded.value;
+  }
 }
 
 function statusIcon(status: string): string {
@@ -168,6 +244,100 @@ function statusLabel(status: string): string {
 
 .status-failed {
   background: rgba(239, 68, 68, 0.04);
+}
+
+/* 展开区：推理 / 工具明细 / 中断卡 */
+.task-detail {
+  padding: 4px 14px 8px 40px;
+  border-left: 2px solid rgba(99, 102, 241, 0.18);
+  margin-left: 18px;
+}
+
+.step-reasoning {
+  margin-bottom: 6px;
+}
+
+.reasoning-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.reasoning-head:hover {
+  color: var(--text-primary);
+}
+
+.reasoning-caret {
+  font-size: 9px;
+}
+
+.reasoning-text {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.tool-calls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-call {
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.tc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tc-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.tc-status {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.tc-success .tc-status { color: var(--success); }
+.tc-error .tc-status { color: var(--danger); }
+
+.tc-io {
+  margin: 4px 0 0;
+  padding: 4px 6px;
+  font-size: 10px;
+  line-height: 1.45;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text-muted);
+}
+
+.tc-error {
+  color: var(--danger);
 }
 
 @keyframes spin {
