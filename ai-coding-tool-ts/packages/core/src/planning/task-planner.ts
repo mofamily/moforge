@@ -46,8 +46,11 @@ export class TaskPlanner {
     try {
       const messages = [{ role: 'user' as const, content: prompt }];
       let content = '';
+      let reasoning = '';
       for await (const chunk of this.provider.chat(messages, { model: '' })) {
         if (chunk.content) content += chunk.content;
+        // 捕获规划推理（G1 深度思考）：o1/R1/QwQ 等 Provider 先吐 reasoning_content，零额外成本复用
+        if (chunk.reasoning_content) reasoning += chunk.reasoning_content;
       }
 
       const jsonMatch = content.match(/\[[\s\S]*\]/);
@@ -61,6 +64,7 @@ export class TaskPlanner {
             steps,
             totalComplexity: steps.reduce((sum, s) => sum + s.complexity, 0),
             estimatedDuration: `${steps.length * 5}s`,
+            reasoning: reasoning.trim() || undefined,
           };
         }
       }

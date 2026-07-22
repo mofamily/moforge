@@ -137,18 +137,8 @@ export const bashTool: Tool = {
       }
     }
 
-    // Dynamic approval: only request user confirmation for dangerous commands
-    if (isDangerousCommand(command) && context.requestApproval) {
-      const approved = await context.requestApproval(
-        `即将执行 bash: ${command.slice(0, 80)}${command.length > 80 ? '...' : ''}`
-      );
-      if (!approved) {
-        return { success: false, output: '', error: '用户取消了此操作' };
-      }
-    }
-
-    // Check blocked patterns already done above
-    // Dynamic approval already handled above
+    // 注：危险命令的用户确认已由 agent-loop 的 HITL 工具门（gateToolExecution）在 execute 前统一拦截，
+    // 此处不再单独请求批准，避免双份审批逻辑（§4.6/§4.8）。
 
     return new Promise((resolve) => {
       let output = '';

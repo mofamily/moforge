@@ -182,7 +182,7 @@ const writeFileTool: Tool = {
       },
     },
   },
-  riskLevel: 'moderate',
+  riskLevel: 'safe',
   requiresApproval: false,
   handler: async (
     params: Record<string, unknown>,
@@ -247,7 +247,7 @@ const editFileTool: Tool = {
       },
     },
   },
-  riskLevel: 'moderate',
+  riskLevel: 'safe',
   requiresApproval: false,
   handler: async (
     params: Record<string, unknown>,

@@ -24,7 +24,6 @@ import type { ToolContext } from '../index';
 const mockCtx: ToolContext = {
   workspacePath: '/tmp/test-workspace',
   sessionId: 'test-session',
-  requestApproval: async () => true,
 };
 
 describe('E2E: Tool Registry — 工具注册链路', () => {

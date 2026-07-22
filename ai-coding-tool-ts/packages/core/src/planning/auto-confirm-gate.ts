@@ -1,4 +1,4 @@
-import type { ExecutionConfig, TaskStep } from '../index';
+import type { ExecutionConfig, TaskStep, PlanStep, Supervision } from '../index';
 
 /**
  * 自动确认安全门 — 决定某步骤可否在无人工确认下自动执行。
@@ -9,13 +9,16 @@ import type { ExecutionConfig, TaskStep } from '../index';
 export class AutoConfirmGate {
   /** 执行配置（含模式与自动确认策略） */
   private config: ExecutionConfig;
+  /** 执行监督策略（§4.8）：step=每步确认 / risky-only=仅危险 / full=逐操作。下沉 core 后由 executePlan 注入 */
+  private supervision?: Supervision;
 
-  constructor(config: ExecutionConfig) {
+  constructor(config: ExecutionConfig, supervision?: Supervision) {
     this.config = config;
+    this.supervision = supervision;
   }
 
-  /** 统一提取安全等级字符串（兼容 "safe"/{level} 两种写法） */
-  private getSafetyLevel(safety: TaskStep['safety']): string {
+  /** 统一提取安全等级字符串（兼容 TaskStep 的 {level} 与 PlanStep 的 'safe'|'risky'|'dangerous' 字符串两种写法） */
+  private getSafetyLevel(safety: TaskStep['safety'] | PlanStep['safety']): string {
     if (typeof safety === 'object' && safety !== null) {
       return safety.level;
     }
@@ -76,6 +79,39 @@ export class AutoConfirmGate {
     }
 
     return { auto: true };
+  }
+
+  /**
+   * PlanStep 适配（决策①下沉 core）：判断某步骤在执行前是否需通过 `interrupt` 通道向用户确认。
+   *
+   * 与 `check` 的区别：本方法直接吃 `PlanStep`（安全等级为 'safe'|'risky'|'dangerous' 字符串），
+   * 并叠加 `supervision` 监督策略（§4.8）判定中断粒度：
+   * - supervision==='step' / 'full'：每个步骤都需确认（full 还在工具级逐个确认）；
+   * - supervision==='risky-only'：仅 'risky' / 'dangerous' 步骤中断，safe 自动执行；
+   * - 硬底线：'dangerous' 且未开启 destructiveOperations 时永远中断（不受信任缓存放行）。
+   *
+   * @param step 已适配为 PlanStep 的任务步骤
+   * @param supervisionOverride 可选，覆盖构造时传入的 supervision
+   * @returns 是否需要向用户发送 interrupt 等待确认
+   */
+  shouldInterruptPlanStep(step: PlanStep, supervisionOverride?: Supervision): boolean {
+    const sup = supervisionOverride || this.supervision || 'step';
+    const level = this.getSafetyLevel(step.safety);
+
+    // 硬底线 CONFIRM：危险操作除非显式开启 destructiveOperations，否则永远中断
+    if (level === 'dangerous' && !this.config.autoConfirm.destructiveOperations) {
+      return true;
+    }
+    // 每步确认 / 逐操作：每步都中断
+    if (sup === 'step' || sup === 'full') {
+      return true;
+    }
+    // 仅危险：risky / dangerous 中断，safe 自动
+    if (sup === 'risky-only') {
+      return level === 'dangerous' || level === 'risky';
+    }
+    // 兜底：仅危险中断
+    return level === 'dangerous';
   }
 
   /**

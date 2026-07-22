@@ -143,6 +143,8 @@ export class SessionManager {
         estimated_duration TEXT,
         started_at TEXT,
         completed_at TEXT,
+        planner_thinking TEXT NOT NULL DEFAULT '',
+        summary_text TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
 
@@ -170,6 +172,10 @@ export class SessionManager {
         error_message TEXT,
         started_at TEXT,
         completed_at TEXT,
+        thinking TEXT NOT NULL DEFAULT '',
+        requires_confirm INTEGER NOT NULL DEFAULT 0,
+        confirm_status TEXT NOT NULL DEFAULT '',
+        confirm_message TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
 
@@ -199,10 +205,54 @@ export class SessionManager {
         ON task_tool_calls(tool_name, created_at);
     `);
 
+    // HITL 中断交互表（§4.1.4）：完整交互日志（含 choice/input + 响应 + 审计/回放），与 task_steps 快查列互补
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS task_interrupts (
+        id TEXT PRIMARY KEY,
+        plan_id TEXT,
+        step_id TEXT,
+        type TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        options_json TEXT,
+        allow_custom INTEGER,
+        mask INTEGER,
+        risk_level TEXT,
+        response TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (status IN ('pending','resolved','expired')),
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_task_interrupts_plan
+        ON task_interrupts(plan_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_task_interrupts_step
+        ON task_interrupts(step_id, created_at);
+
+      -- 授权缓存 / 信任档案（§4.8.2）：精确键查（工具名 + 风险类），不入向量库
+      CREATE TABLE IF NOT EXISTS trust_grants (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        risk_class TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        expires_at TEXT,
+        UNIQUE(tool_name, risk_class)
+      );
+    `);
+
     // 迁移: 为已有表添加嵌套步骤字段（如果不存在）
     try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`); } catch {}
     try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`); } catch {}
     try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN path TEXT NOT NULL DEFAULT ''`); } catch {}
+    // 深度思考 + 总结持久化（G1 / G4 补充字段，2026-07-21）
+    try { this.db.exec(`ALTER TABLE task_plans ADD COLUMN planner_thinking TEXT NOT NULL DEFAULT ''`); } catch {}
+    try { this.db.exec(`ALTER TABLE task_plans ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''`); } catch {}
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`); } catch {}
+    // 二次确认持久化（G6 补充字段，2026-07-21）
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN requires_confirm INTEGER NOT NULL DEFAULT 0`); } catch {}
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_status TEXT NOT NULL DEFAULT ''`); } catch {}
+    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_message TEXT NOT NULL DEFAULT ''`); } catch {}
   }
 
   /**
@@ -577,6 +627,7 @@ export class SessionManager {
    */
   updateTaskPlan(id: string, updates: {
     status?: string; currentStepIndex?: number; completedAt?: string; startedAt?: string;
+    plannerThinking?: string; summaryText?: string;
   }): void {
     const sets: string[] = [];
     const vals: unknown[] = [];
@@ -584,6 +635,8 @@ export class SessionManager {
     if (updates.currentStepIndex !== undefined) { sets.push('current_step_index = ?'); vals.push(updates.currentStepIndex); }
     if (updates.completedAt !== undefined) { sets.push('completed_at = ?'); vals.push(updates.completedAt); }
     if (updates.startedAt !== undefined) { sets.push('started_at = ?'); vals.push(updates.startedAt); }
+    if (updates.plannerThinking !== undefined) { sets.push('planner_thinking = ?'); vals.push(updates.plannerThinking); }
+    if (updates.summaryText !== undefined) { sets.push('summary_text = ?'); vals.push(updates.summaryText); }
     if (sets.length === 0) return;
     vals.push(id);
     this.db.prepare(`UPDATE task_plans SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
@@ -596,7 +649,8 @@ export class SessionManager {
    */
   updateTaskStep(id: string, updates: {
     status?: string; resultSummary?: string; errorMessage?: string;
-    toolCallsJson?: string; startedAt?: string; completedAt?: string;
+    toolCallsJson?: string; startedAt?: string; completedAt?: string; thinking?: string;
+    requiresConfirm?: boolean; confirmStatus?: string; confirmMessage?: string;
   }): void {
     const sets: string[] = [];
     const vals: unknown[] = [];
@@ -604,6 +658,10 @@ export class SessionManager {
     if (updates.resultSummary !== undefined) { sets.push('result_summary = ?'); vals.push(updates.resultSummary); }
     if (updates.errorMessage !== undefined) { sets.push('error_message = ?'); vals.push(updates.errorMessage); }
     if (updates.toolCallsJson !== undefined) { sets.push('tool_calls_json = ?'); vals.push(updates.toolCallsJson); }
+    if (updates.thinking !== undefined) { sets.push('thinking = ?'); vals.push(updates.thinking); }
+    if (updates.requiresConfirm !== undefined) { sets.push('requires_confirm = ?'); vals.push(updates.requiresConfirm ? 1 : 0); }
+    if (updates.confirmStatus !== undefined) { sets.push('confirm_status = ?'); vals.push(updates.confirmStatus); }
+    if (updates.confirmMessage !== undefined) { sets.push('confirm_message = ?'); vals.push(updates.confirmMessage); }
     if (updates.startedAt !== undefined) { sets.push('started_at = ?'); vals.push(updates.startedAt); }
     if (updates.completedAt !== undefined) { sets.push('completed_at = ?'); vals.push(updates.completedAt); }
     if (sets.length === 0) return;
@@ -636,6 +694,97 @@ export class SessionManager {
   }
 
   /**
+   * 写入一条 HITL 中断交互记录（§4.1.4 / §4.6.4），状态初始为 pending。
+   *
+   * 每次 core executePlan 发出 interrupt 时调用，作为「结构化快查（task_steps）」之外的完整留痕，
+   * 供回放/审计。mask 类凭证不在此落明文（脱敏在 resolve 时处理）。
+   */
+  saveTaskInterrupt(rec: {
+    id: string; planId?: string; stepId?: string; type: string; prompt: string;
+    options?: Array<{ id: string; label: string }>; allowCustom?: boolean; mask?: boolean; riskLevel?: string;
+  }): void {
+    this.db.prepare(`
+      INSERT OR REPLACE INTO task_interrupts
+        (id, plan_id, step_id, type, prompt, options_json, allow_custom, mask, risk_level, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(
+      rec.id, rec.planId ?? null, rec.stepId ?? null, rec.type, rec.prompt,
+      rec.options ? JSON.stringify(rec.options) : null,
+      rec.allowCustom ? 1 : 0, rec.mask ? 1 : 0, rec.riskLevel ?? null,
+      new Date().toISOString(),
+    );
+  }
+
+  /**
+   * 更新一条 HITL 中断交互的响应与状态（§4.6.4）。
+   *
+   * @param id 中断 id
+   * @param response 用户响应（已脱敏：mask 类应传入占位符而非明文）
+   */
+  resolveTaskInterrupt(id: string, response: string): void {
+    this.db.prepare(`
+      UPDATE task_interrupts SET status = 'resolved', response = ?, resolved_at = ? WHERE id = ?
+    `).run(response, new Date().toISOString(), id);
+  }
+
+  /**
+   * 记录一条授权缓存 / 信任档案（§4.8.2）：按「工具名 + 风险类」精确键查维度落库，
+   * 供同会话后续同类操作直接放行（信任渐进），不入向量库。
+   */
+  saveTrustGrant(rec: { sessionId: string; toolName: string; riskClass: string; expiresAt?: string }): void {
+    this.db.prepare(`
+      INSERT OR REPLACE INTO trust_grants (id, session_id, tool_name, risk_class, granted_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+      rec.sessionId, rec.toolName, rec.riskClass,
+      new Date().toISOString(), rec.expiresAt ?? null,
+    );
+  }
+
+  /**
+   * 查询某「工具名 + 风险类」的未过期授权缓存（§4.8.2）。
+   *
+   * @returns 命中则返回记录，否则 null（需重新确认）
+   */
+  getTrustGrant(toolName: string, riskClass: string, sessionId: string): {
+    id: string; sessionId: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null;
+  } | null {
+    const row = this.db.prepare(`
+      SELECT * FROM trust_grants
+      WHERE session_id = ? AND tool_name = ? AND risk_class = ? AND (expires_at IS NULL OR expires_at > ?)
+      ORDER BY granted_at DESC LIMIT 1
+    `).get(sessionId, toolName, riskClass, new Date().toISOString()) as any;
+    if (!row) return null;
+    return {
+      id: row.id, sessionId: row.session_id, toolName: row.tool_name, riskClass: row.risk_class,
+      grantedAt: row.granted_at, expiresAt: row.expires_at ?? null,
+    };
+  }
+
+  /**
+   * 删除一条授权缓存 / 信任档案（§4.8.2「收回」）：用户在前端主动撤销对某「工具名+风险类」的记住授权。
+   */
+  deleteTrustGrant(sessionId: string, toolName: string, riskClass: string): void {
+    this.db.prepare(`
+      DELETE FROM trust_grants WHERE session_id = ? AND tool_name = ? AND risk_class = ?
+    `).run(sessionId, toolName, riskClass);
+  }
+
+  /**
+   * 列出本会话全部授权缓存（§4.8.2「信任管理」面板用）。
+   */
+  listTrustGrants(sessionId: string): Array<{ id: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null }> {
+    const rows = this.db.prepare(`
+      SELECT * FROM trust_grants WHERE session_id = ? ORDER BY granted_at DESC
+    `).all(sessionId) as any[];
+    return rows.map((row) => ({
+      id: row.id, toolName: row.tool_name, riskClass: row.risk_class,
+      grantedAt: row.granted_at, expiresAt: row.expires_at ?? null,
+    }));
+  }
+
+  /**
    * 按 ID 获取任务计划详情，反序列化 constraints_json 等 JSON 字段。
    */
   getTaskPlan(planId: string): {
@@ -643,6 +792,7 @@ export class SessionManager {
     constraints: string[]; stepsCount: number; status: string; currentStepIndex: number;
     totalComplexity?: number; estimatedDuration?: string;
     startedAt?: string; completedAt?: string; createdAt: string;
+    plannerThinking?: string; summaryText?: string;
   } | null {
     const row = this.db.prepare(`SELECT * FROM task_plans WHERE id = ?`).get(planId) as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -661,6 +811,8 @@ export class SessionManager {
       startedAt: row.started_at as string | undefined,
       completedAt: row.completed_at as string | undefined,
       createdAt: row.created_at as string,
+      plannerThinking: (row.planner_thinking as string) || undefined,
+      summaryText: (row.summary_text as string) || undefined,
     };
   }
 

@@ -89,19 +89,8 @@ export class ToolRegistry {
       };
     }
 
-    // 需要用户确认的操作，先请求批准
-    if (tool.requiresApproval && context.requestApproval) {
-      const approved = await context.requestApproval(
-        `即将执行 ${name}，参数: ${JSON.stringify(params, null, 2)}`,
-      );
-      if (!approved) {
-        return {
-          success: false,
-          output: '',
-          error: '用户取消了此操作',
-        };
-      }
-    }
+    // 注：需审批工具的确认已由 agent-loop 的 HITL 工具门（gateToolExecution）统一在 execute 前拦截，
+    // 此处不再单独请求批准（§4.6/§4.8）。
 
     try {
       return await tool.handler(params, context);

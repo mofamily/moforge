@@ -55,6 +55,8 @@ export interface ChatChunk {
   /** 当前 chunk 中的工具调用片段（跨 chunk 聚合后的完整状态） */
   toolCalls?: ToolCall[];
   finishReason: 'stop' | 'tool_calls' | 'length' | null;
+  /** 推理过程（部分 Provider 如 o1 / DeepSeek-R1 / Qwen-QwQ 在 content 之前先吐 reasoning，用于 G1 深度思考零成本复用） */
+  reasoning_content?: string;
 }
 
 export interface LLMProvider {
@@ -93,7 +95,6 @@ export interface Tool {
 export interface ToolContext {
   workspacePath: string;
   sessionId: string;
-  requestApproval: (message: string) => Promise<boolean>;
 }
 
 export interface ToolResult {
@@ -110,7 +111,7 @@ export interface ToolResult {
 export interface AgentState {
   turns: number;
   maxTurns: number;
-  status: 'idle' | 'thinking' | 'acting' | 'done' | 'error';
+  status: 'idle' | 'thinking' | 'acting' | 'done' | 'error' | 'paused';
 }
 
 export type AgentEvent =
@@ -122,23 +123,81 @@ export type AgentEvent =
   | { type: 'done' }
   | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } }
   // Task plan events
-  | { type: 'task_plan'; planId: string; steps: TaskStepEvent[] }
+  | { type: 'task_plan'; planId: string; steps: TaskPlanStep[] }
   | { type: 'task_plan_confirm'; planId: string; stepsCount: number }
   | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string }
   | { type: 'task_pause'; planId: string; stepId: string; reason: string; message: string }
-  | { type: 'task_done'; planId: string; status?: string; summary?: string }
+  | { type: 'task_done'; planId: string; status?: string; summary?: string | TaskSummary }
   /** 计划动态调整/再拆分：执行中发现需重排步骤时下发（前端合并刷新任务面板） */
-  | { type: 'plan_resplit'; planId: string; steps: TaskStepEvent[]; reason?: string };
+  | { type: 'plan_resplit'; planId: string; steps: TaskPlanStep[]; reason?: string }
+  /** 规划/步骤推理（G1）：phase='plan' 由 Web 在 planner 后产出；phase='step' 由 core 每步 running 时产出（§4.3.5） */
+  | { type: 'thinking'; phase: 'plan' | 'step'; stepId?: string; content: string }
+  /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用一条通道（§4.6） */
+  | { type: 'interrupt'; interruptId: string; stepId?: string; planId?: string; kind: 'confirm' | 'choice' | 'input'; title: string; message?: string; options?: { id: string; label: string }[]; allowCustom?: boolean; mask?: boolean; placeholder?: string; riskLevel?: 'safe' | 'risky' | 'dangerous'; /** 高危影响说明（§4.8）：执行该操作可能的不可逆后果，前端红色/琥珀警示 */ impact?: string };
 
-export interface TaskStepEvent {
+/** 中断种类（confirm 授权 / choice 选项 / input 自由录入，§4.6） */
+export type InterruptKind = 'confirm' | 'choice' | 'input';
+
+/** 统一中断请求（core executePlan 发出，等待用户响应，§4.6.2） */
+export interface InterruptRequest {
+  kind: InterruptKind;
+  /** 全局唯一中断 id（回传锚点） */
+  interruptId: string;
+  /** 锚定任务步骤（V3 树节点渲染） */
+  stepId?: string;
+  planId?: string;
+  /** 给用户看的提问/说明 */
+  title: string;
+  message?: string;
+  /** choice 选项 */
+  options?: { id: string; label: string }[];
+  /** 选项不足时允许自由录入（场景 C） */
+  allowCustom?: boolean;
+  /** 凭证/密钥输入（不落明纹、前端掩码） */
+  mask?: boolean;
+  /** 输入框占位提示 */
+  placeholder?: string;
+  /** confirm 风险等级 */
+  riskLevel?: 'safe' | 'risky' | 'dangerous';
+}
+
+/** 用户对一次中断的响应（回传 core，触发记忆回流重推理，§4.6.2） */
+export type InterruptResponse =
+  | { kind: 'confirm'; approved: boolean; reason?: string; /** 用户勾选「记住此授权」（§4.8.2 信任渐进，仅非危险级生效） */ remember?: boolean }
+  | { kind: 'choice'; optionId: string }
+  | { kind: 'input'; text: string };
+
+/** 执行监督策略（§4.8）：控制「每步/仅危险/逐操作」的中断粒度 */
+export type Supervision = 'step' | 'risky-only' | 'full';
+
+/** 单一权威「计划步骤」类型（根治 steps 路径 as any，§4.1.1） */
+export interface TaskPlanStep {
   id: string;
   index: number;
   title: string;
   description: string;
+  expectedOutcome?: string;
   safety: 'safe' | 'risky' | 'dangerous';
   complexity: 'simple' | 'moderate' | 'complex';
   dependencies: string[];
+  status?: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  /** 嵌套元数据（P1-2）：供前端按 depth/path 递归渲染折叠面板 */
+  parentStepId?: string | null;
+  depth: number;
+  path: string;
+  /** 该步规划/执行推理（G1/G2），可选 */
+  thinking?: string;
 }
+
+/** 结构化任务总结（G4，§4.1.3）：由 Web task_done 分支组装，向后兼容旧端（string） */
+export interface TaskSummary {
+  overview: string;
+  stats: { total: number; done: number; failed: number; skipped: number };
+  sections: { severity: 'critical' | 'major' | 'minor' | 'ok'; title: string; detail: string }[];
+}
+
+/** @deprecated 历史别名，请改用 TaskPlanStep（字段为其超集） */
+export type TaskStepEvent = TaskPlanStep;
 
 export interface IAgentLoop {
   run(userMessage: string | ContentBlock[]): AsyncIterable<AgentEvent>;
@@ -281,6 +340,8 @@ export interface TaskPlan {
   steps: TaskStep[];
   totalComplexity: number;
   estimatedDuration: string;
+  /** 规划推理（G1 深度思考）：Provider 吐出的 reasoning_content 或轻量调用产出，供 thinking(plan) 事件与 user_profile 嵌入 */
+  reasoning?: string;
 }
 
 export interface ExecutionResult {
