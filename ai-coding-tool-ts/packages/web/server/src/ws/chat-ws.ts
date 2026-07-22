@@ -14,7 +14,7 @@ const clients = new Map<string, Set<WebSocket>>();
  * 初始化 WebSocket 服务并挂载到 HTTP server 的 /ws/chat 路径。
  *
  * 负责：连接登记、把 AgentService 的 agentEvent 转发给对应会话的客户端、
- * 接收客户端指令（取消/确认工具/确认计划）、以及连接关闭时的清理。
+ * 接收客户端指令（取消 / 工具确认 / HITL 中断响应）、以及连接关闭时的清理。
  *
  * @param httpServer 由 Express 创建的 HTTP server
  */
@@ -48,7 +48,7 @@ export function setupWebSocket(httpServer: Server) {
 
     agentService.on("agentEvent", eventHandler);
 
-    // 客户端 -> 服务端 指令分发：取消、工具确认、计划确认
+    // 客户端 -> 服务端 指令分发：取消、工具确认、HITL 中断响应
     ws.on("message", (data) => {
       try {
         const msg = JSON.parse(data.toString());
@@ -58,8 +58,25 @@ export function setupWebSocket(httpServer: Server) {
         if (msg.type === "confirm_result") {
           agentService.confirmApproval(msg.confirmId, msg.approved);
         }
-        if (msg.type === "plan_confirm_result") {
-          agentService.approvePlan(sessionId, msg.approved);
+        // 统一中断-恢复（决策①，§4.6）：用户对各中断的响应，解锁 core 挂起的 Promise 并回流 LLM 重推理
+        if (msg.type === "interrupt_result") {
+          agentService.resolveInterrupt(sessionId, msg.interruptId, msg.result);
+        }
+        // 信任管理（§4.8.2）：列出/收回「记住的授权」
+        if (msg.type === "trust_list") {
+          ws.send(JSON.stringify({
+            type: "trust_list",
+            grants: agentService.listTrustGrants(sessionId),
+          }));
+        }
+        if (msg.type === "trust_revoke") {
+          if (msg.toolName && msg.riskClass) {
+            agentService.revokeTrustGrant(sessionId, msg.toolName, msg.riskClass);
+          }
+          ws.send(JSON.stringify({
+            type: "trust_list",
+            grants: agentService.listTrustGrants(sessionId),
+          }));
         }
       } catch {
         // ignore malformed messages

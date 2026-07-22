@@ -1,5 +1,29 @@
 import { EventEmitter } from "events";
 import type { WSMessage } from "../types/index.js";
+// 静态类型导入（core 已 build 出 dist + .d.ts，web 通过 workspace 软链解析；仅类型，运行时不强依赖）
+import type { TaskStep, PlanStep, TaskPlanStep, TaskSummary } from "@ai-tool/core";
+
+/** planner 的 TaskStep.safety.level('safe'|'caution'|'danger') → PlanStep.safety('safe'|'risky'|'dangerous') */
+function toPlanSafety(level?: string): 'safe' | 'risky' | 'dangerous' {
+  const l = (level || 'safe').toLowerCase();
+  return l.includes('danger') ? 'dangerous' : l.includes('caution') || l.includes('risky') ? 'risky' : 'safe';
+}
+/** planner 的 TaskStep.complexity(number) → PlanStep.complexity */
+function toPlanComplexity(c?: number): 'simple' | 'moderate' | 'complex' {
+  const n = c ?? 3;
+  return n <= 3 ? 'simple' : n <= 7 ? 'moderate' : 'complex';
+}
+/** 当 Provider 未吐 reasoning_content 时，由步骤结构合成一段规划说明（G1 兜底，零额外 LLM 调用） */
+function synthesizePlanRationale(plan: { steps: TaskStep[] }, intent: { goal: string }): string {
+  const total = plan.steps.length;
+  const caution = plan.steps.filter(s => s.safety?.level === 'caution').length;
+  const danger = plan.steps.filter(s => s.safety?.level === 'danger').length;
+  const lines = plan.steps.map((s, i) => `  ${i + 1}. ${s.description}（${s.safety?.level || 'safe'}）`);
+  const tail = caution + danger > 0
+    ? `，其中 ${caution} 步需谨慎、${danger} 步较危险（执行前会向你确认）`
+    : '';
+  return `针对「${intent.goal}」，我将任务拆为 ${total} 步${tail}：\n${lines.join('\n')}`;
+}
 
 /** 以下均为核心包（@ai-tool/core）按需懒加载的模块引用，避免服务端启动即强依赖。 */
 let AgentLoop: any = null;
@@ -38,15 +62,17 @@ async function loadCore() {
   LLM_PROVIDERS = core.LLM_PROVIDERS;
   getSessionManagerFn = core.getSessionManager;
   bashTool = core.bashTool;
-  ContextComposer = (core as any).ContextComposer;
-  MemoryRetriever = (core as any).MemoryRetriever;
-  ThreadManager = (core as any).ThreadManager;
-  TopicDetector = (core as any).TopicDetector;
-  PostProcessor = (core as any).PostProcessor;
-  IntentAnalyzer = (core as any).IntentAnalyzer;
-  TaskPlanner = (core as any).TaskPlanner;
-  AutoConfirmGate = (core as any).AutoConfirmGate;
-  Evaluator = (core as any).Evaluator;
+  // 以下符号可能未全部在 @ai-tool/core 的公开类型中导出，统一经一次 any 边界取整模块（§7①：动态导入边界仅此一处）
+  const anyCore = core as any;
+  ContextComposer = anyCore.ContextComposer;
+  MemoryRetriever = anyCore.MemoryRetriever;
+  ThreadManager = anyCore.ThreadManager;
+  TopicDetector = anyCore.TopicDetector;
+  PostProcessor = anyCore.PostProcessor;
+  IntentAnalyzer = anyCore.IntentAnalyzer;
+  TaskPlanner = anyCore.TaskPlanner;
+  AutoConfirmGate = anyCore.AutoConfirmGate;
+  Evaluator = anyCore.Evaluator;
 }
 
 /**
@@ -226,10 +252,10 @@ export class AgentService extends EventEmitter {
   private embeddingProvider: any = null;
   /** 是否已初始化（RAG 等只初始化一次）。 */
   private initialized_ = false;
-  /** 待用户确认的工具审批：confirmId -> resolve + sessionId。 */
-  private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string }>();
-  /** 待用户确认的任务计划：sessionId -> resolve。 */
-  private pendingPlanConfirmations = new Map<string, { resolve: (approved: boolean) => void }>();
+  /** 待用户确认的工具审批：confirmId -> resolve + sessionId + stepId（锚定到步骤节点，G6）。 */
+  private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string; stepId?: string }>();
+  /** 挂起的中断元数据（mask 等），用于 resolve 时按凭证脱敏落库（§4.1.4 / §6）。 */
+  private pendingInterruptMeta = new Map<string, { mask: boolean; planId?: string; stepId?: string; kind: string; title?: string; message?: string; options?: Array<{ id: string; label: string }> }>();
   /** 会话管理器（延迟从 core 取得）。 */
   private sessionManager: any = null;
   /** 每个会话的任务步骤状态缓存：sessionId -> (stepId -> 状态/详情/结果)。 */
@@ -418,11 +444,6 @@ export class AgentService extends EventEmitter {
         this.pendingConfirmations.delete(confirmId);
       }
     }
-    const planEntry = this.pendingPlanConfirmations.get(sessionId);
-    if (planEntry) {
-      planEntry.resolve(false);
-      this.pendingPlanConfirmations.delete(sessionId);
-    }
     const mgr = this.getSessionMgr();
     if (mgr) {
       mgr.deleteSession(sessionId);
@@ -434,16 +455,70 @@ export class AgentService extends EventEmitter {
     const entry = this.pendingConfirmations.get(confirmId);
     if (entry) {
       this.pendingConfirmations.delete(confirmId);
+      // G6：把用户决定落库到对应步骤（approved -> approved / 否则 rejected）
+      if (entry.stepId) {
+        try {
+          const mgr = this.getSessionMgr();
+          if (mgr) {
+            mgr.updateTaskStep(entry.stepId, {
+              confirmStatus: approved ? 'approved' : 'rejected',
+            });
+          }
+        } catch { /* persistence is best-effort */ }
+      }
       entry.resolve(approved);
     }
   }
 
-  /** 处理用户对任务计划的确认结果（approved 决定计划是否继续执行）。 */
-  approvePlan(sessionId: string, approved: boolean): void {
-    const entry = this.pendingPlanConfirmations.get(sessionId);
-    if (entry) {
-      this.pendingPlanConfirmations.delete(sessionId);
-      entry.resolve(approved);
+  /**
+   * 处理用户对一次 HITL 中断的响应（决策①，§4.6）。
+   *
+   * 1. 调 core AgentLoop 实例的 `resolveInterrupt(interruptId, resp)` 解锁 executePlan / runStepReAct 中
+   *    挂起的 Promise（generator 在 `for await` 中自然暂停，resolve 后继续；响应已回流 LLM 重推理）；
+   * 2. 把响应落库 task_interrupts（status=resolved，mask 类凭证脱敏为占位符，不落明文，§6）。
+   *
+   * @param sessionId 会话 ID（定位活跃 AgentLoop 实例）
+   * @param interruptId 中断唯一 id
+   * @param resp 用户响应（confirm/choice/input）
+   */
+  resolveInterrupt(sessionId: string, interruptId: string, resp: any): void {
+    const agent = this.activeAgents.get(sessionId);
+    if (agent && typeof agent.resolveInterrupt === 'function') {
+      try {
+        agent.resolveInterrupt(interruptId, resp);
+      } catch { /* agent 可能已结束，忽略 */ }
+    }
+    // 落库：mask 类凭证脱敏
+    let responseText: string;
+    const meta = this.pendingInterruptMeta.get(interruptId);
+    if (meta?.mask && resp?.kind === 'input') {
+      responseText = '[REDACTED]';
+    } else {
+      try { responseText = JSON.stringify(resp); } catch { responseText = String(resp); }
+    }
+    this.pendingInterruptMeta.delete(interruptId);
+    try {
+      const mgr = this.getSessionMgr();
+      if (mgr && typeof mgr.resolveTaskInterrupt === 'function') {
+        mgr.resolveTaskInterrupt(interruptId, responseText);
+      }
+    } catch { /* persistence is best-effort */ }
+  }
+
+  /** 列出本会话全部「记住的授权」（§4.8.2 信任管理面板） */
+  listTrustGrants(sessionId: string): Array<{ id: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null }> {
+    const mgr = this.getSessionMgr();
+    if (mgr && typeof mgr.listTrustGrants === 'function') {
+      return mgr.listTrustGrants(sessionId);
+    }
+    return [];
+  }
+
+  /** 收回一条「记住的授权」（§4.8.2 信任管理面板） */
+  revokeTrustGrant(sessionId: string, toolName: string, riskClass: string): void {
+    const mgr = this.getSessionMgr();
+    if (mgr && typeof mgr.deleteTrustGrant === 'function') {
+      mgr.deleteTrustGrant(sessionId, toolName, riskClass);
     }
   }
 
@@ -541,7 +616,7 @@ export class AgentService extends EventEmitter {
     // 用户体验极差。因此在此提前拦截，发出清晰可操作的中文提示后直接返回，绝不进入执行。
     if (!config.apiKey || config.apiKey.trim() === "") {
       const tip = "⚠️ 尚未配置 API Key，无法调用大模型。请先在设置面板填写 API Key 后重试。";
-      this.emit("agentEvent", sessionId, { type: "error", content: tip } as any);
+      this.emit("agentEvent", sessionId, { type: "error", content: tip } as WSMessage);
       this.addMessage(sessionId, {
         id: crypto.randomUUID(),
         role: "system",
@@ -629,7 +704,23 @@ export class AgentService extends EventEmitter {
           }
 
           const confirmId = crypto.randomUUID();
-          this.pendingConfirmations.set(confirmId, { resolve, sessionId });
+          // G6：锚定到当前步骤节点，并把「待确认」状态落库（回放/历史可展示）
+          const currentStep = this.sessionCurrentStep.get(sessionId);
+          const stepId = currentStep?.stepId;
+          this.pendingConfirmations.set(confirmId, { resolve, sessionId, stepId });
+
+          if (stepId) {
+            try {
+              const mgr = this.getSessionMgr();
+              if (mgr) {
+                mgr.updateTaskStep(stepId, {
+                  requiresConfirm: true,
+                  confirmStatus: 'pending',
+                  confirmMessage: confirmMessage,
+                });
+              }
+            } catch { /* persistence is best-effort */ }
+          }
 
           this.emit("agentEvent", sessionId, {
             type: "confirm_required",
@@ -637,7 +728,8 @@ export class AgentService extends EventEmitter {
             message: confirmMessage,
             toolName,
             riskLevel,
-          } as any);
+            stepId: stepId || undefined,
+          } as WSMessage);
 
           this.emit("agentEvent", sessionId, {
             type: "text",
@@ -765,20 +857,20 @@ export class AgentService extends EventEmitter {
               id: rawPlan.id,
               totalComplexity: rawPlan.totalComplexity,
               estimatedDuration: rawPlan.estimatedDuration,
-              steps: rawPlan.steps.map((s: any) => ({
+              steps: rawPlan.steps.map((s: TaskStep): PlanStep => ({
                 id: s.id,
                 index: s.index,
                 description: s.description,
                 expectedOutcome: s.description,
-                safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky') as any,
-                complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3) as any,
+                safety: toPlanSafety(s.safety?.level),
+                complexity: toPlanComplexity(s.complexity),
                 dependencies: (s.dependencies || []).map((d: number) => {
-                  const depStep = rawPlan.steps.find((ds: any) => ds.index === d)
+                  const depStep = rawPlan.steps.find((ds: TaskStep) => ds.index === d)
                     || rawPlan.steps[d - 1];
                   return depStep?.id || `step-${d}`;
                 }),
                 status: 'pending',
-                parentStepId: s.parentStepId ?? null, // P1-2 嵌套
+                parentStepId: s.parentStepId ?? undefined, // P1-2 嵌套
                 depth: s.depth ?? 0,
                 path: s.path ?? '',
               })),
@@ -800,16 +892,16 @@ export class AgentService extends EventEmitter {
                   status: 'pending',
                   startedAt: new Date().toISOString(),
                 });
-                mgr.saveTaskSteps(rawPlan.id, rawPlan.steps.map((s: any) => ({
+                mgr.saveTaskSteps(rawPlan.id, rawPlan.steps.map((s: TaskStep) => ({
                   id: s.id,
                   index: s.index,
                   title: s.description,
-                  description: s.expectedOutcome || s.description,
+                  description: s.description,
                   status: 'pending',
                   safety: (s.safety?.level || 'safe'),
                   complexity: (s.complexity && s.complexity <= 3 ? 'simple' : s.complexity <= 7 ? 'moderate' : 'complex'),
                   dependencies: (s.dependencies || []).map((d: number) => `step-${d}`),
-                  parentStepId: s.parentStepId ?? null, // P1-2 嵌套
+                  parentStepId: s.parentStepId ?? undefined, // P1-2 嵌套
                   depth: s.depth ?? 0,
                   path: s.path ?? '',
                 })));
@@ -819,6 +911,32 @@ export class AgentService extends EventEmitter {
             }
           }
         }
+        // G1 深度思考：规划推理（thinking 事件，phase=plan），优先复用 Provider reasoning_content，否则合成兜底说明
+        const plannerThinking = (rawPlan.reasoning && rawPlan.reasoning.trim().length > 0)
+          ? rawPlan.reasoning
+          : synthesizePlanRationale(rawPlan, intent);
+        this.emit("agentEvent", sessionId, {
+          type: "thinking",
+          phase: "plan",
+          planId: rawPlan.id,
+          content: plannerThinking,
+        } as WSMessage);
+        try {
+          const mgr = this.getSessionMgr();
+          if (mgr) mgr.updateTaskPlan(rawPlan.id, { plannerThinking });
+        } catch { /* persistence is best-effort */ }
+
+        // 越用越理解用户（§4.7.3 G1）：把规划推理（用户目标/约束/思维方式）嵌入 user_profile
+        // 跨会话画像集合，使后续会话 executePlan 能检索并贴合用户习惯。best-effort，不阻塞主流程。
+        if (plannerThinking && this.ragService) {
+          this.ragService.indexUserProfile([{
+            kind: 'planner_thinking',
+            text: plannerThinking,
+            sessionId,
+            timestamp: Date.now(),
+          }]).catch(() => {});
+        }
+
         // 有动作但简单任务（needsPlan=false）或纯问答（shouldExecute=false）：
         // useExecutePlan 保持 false，后续走经典 agent.run（带工具）或纯 LLM 答，不建 plan。
         isSimpleTask = shouldExecute && !needsPlan;
@@ -827,85 +945,12 @@ export class AgentService extends EventEmitter {
 
     try {
       if (useExecutePlan && plan) {
-        // Use AutoConfirmGate to determine which steps need user confirmation
-        let gateResult: { confirmed: any[]; pending: any[] };
-        try {
-          if (AutoConfirmGate) {
-            const gate = new AutoConfirmGate({
-              mode: 'direct',
-              autoConfirm: {
-                safeOperations: true,
-                destructiveOperations: false,
-                complexityThreshold: 5,
-              },
-              interrupt: { enabled: true, atAnyStep: true },
-              evaluate: { autoSuggest: false, maxIterations: 3 },
-            });
-            gateResult = gate.checkAll(rawPlan.steps);
-          } else {
-            gateResult = { confirmed: rawPlan.steps, pending: [] };
-          }
-        } catch {
-          gateResult = { confirmed: rawPlan.steps, pending: [] };
-        }
-
-        const needsConfirm = gateResult.pending.length > 0;
-
-        if (needsConfirm) {
-          // Mark pending steps as requiring confirmation
-          for (const p of gateResult.pending) {
-            p.requiresConfirm = true;
-          }
-
-          // Store promise BEFORE emitting to prevent theoretical race
-          const confirmPromise = new Promise<boolean>((resolve) => {
-            this.pendingPlanConfirmations.set(sessionId, { resolve });
-          });
-
-          this.emit("agentEvent", sessionId, {
-            type: "task_plan_confirm",
-            planId: plan.id,
-            stepsCount: plan.steps.length,
-            pendingCount: gateResult.pending.length,
-            pendingSteps: gateResult.pending.map((s: any) => ({
-              index: s.index,
-              title: s.title || s.description || '',
-              reason: s.safety?.reason || s.safety || '',
-            })),
-          } as any);
-
-          const confirmed = await confirmPromise;
-
-          if (!confirmed) {
-            // 先发送文本消息让用户看到反馈
-            this.emit("agentEvent", sessionId, {
-              type: "text",
-              content: "计划已被取消。您可以重新描述需求或提出其他问题，我会重新为您规划。",
-            } as WSMessage);
-            // 更新计划状态为已取消
-            try {
-              const mgr2 = this.getSessionMgr();
-              if (mgr2) mgr2.updateTaskPlan(plan.id, { status: 'cancelled' });
-            } catch {}
-            this.emit("agentEvent", sessionId, {
-              type: "task_done",
-              planId: plan.id,
-              status: "cancelled",
-            } as any);
-            this.addMessage(sessionId, {
-              id: crypto.randomUUID(),
-              role: "system",
-              content: "计划已被用户取消",
-              timestamp: Date.now(),
-            });
-            this.activeAgents.delete(sessionId);
-            return;
-          }
-        }
-
+        // HITL 计划级确认：不再由 Web 前置布尔门处理（已移除 task_plan_confirm 门），
+        // 改由 core executePlan 的首个 interrupt（每个步骤的 confirm 中断）承担，
+        // 用户响应经 resolveInterrupt 回流 LLM 重新推理（决策①，§4.6.3）。
         for await (const event of agent.executePlan(message, plan)) {
           if (event.type === "context_info") {
-            const meta = (event as any).metadata || {};
+            const meta = event.metadata || {};
             // core 的 tokenBreakdown 使用语义化 key（recentMessages/memoryTurns/systemPrompt/topicSummaries/total），
             // 通过 mapContextUsage / mapContextHint 映射为前端用量面板与「已引用 X 轮历史」提示
             this.emit("agentEvent", sessionId, {
@@ -919,12 +964,12 @@ export class AgentService extends EventEmitter {
             } as WSMessage);
             continue;
           }
-          this.processAgentEvent(sessionId, event, assistantMsg);
+          await this.processAgentEvent(sessionId, event, assistantMsg);
         }
       } else {
         for await (const event of agent.run(message)) {
           if (event.type === "context_info") {
-            const meta = (event as any).metadata || {};
+            const meta = event.metadata || {};
             // core 的 tokenBreakdown 使用语义化 key（recentMessages/memoryTurns/systemPrompt/topicSummaries/total），
             // 通过 mapContextUsage / mapContextHint 映射为前端用量面板与「已引用 X 轮历史」提示
             this.emit("agentEvent", sessionId, {
@@ -938,11 +983,11 @@ export class AgentService extends EventEmitter {
             } as WSMessage);
             continue;
           }
-          this.processAgentEvent(sessionId, event, assistantMsg);
+          await this.processAgentEvent(sessionId, event, assistantMsg);
         }
         // 简单任务（有动作 + 不建 plan）执行完成：补发 task_simple 事件，前端展示「简单任务·已完成」（修复空白面板）
         if (isSimpleTask) {
-          this.emit("agentEvent", sessionId, { type: "task_simple", label: "简单任务已完成" } as any);
+          this.emit("agentEvent", sessionId, { type: "task_simple", label: "简单任务已完成" } as WSMessage);
         }
       }
     } finally {
@@ -951,11 +996,6 @@ export class AgentService extends EventEmitter {
         mgr.updateMessage(sessionId, assistantMsg.id, assistantMsg.content, assistantMsg.toolResults);
       }
       this.activeAgents.delete(sessionId);
-      const planEntry = this.pendingPlanConfirmations.get(sessionId);
-      if (planEntry) {
-        planEntry.resolve(false);
-        this.pendingPlanConfirmations.delete(sessionId);
-      }
     }
   }
 
@@ -967,7 +1007,7 @@ export class AgentService extends EventEmitter {
    * @param event Agent 原始事件
    * @param assistantMsg 当前助手消息（用于累积 text 内容与工具结果）
    */
-  private processAgentEvent(sessionId: string, event: any, assistantMsg: StoredMessage): void {
+  private async processAgentEvent(sessionId: string, event: any, assistantMsg: StoredMessage): Promise<void> {
     const wsMsg: WSMessage = {
       type: event.type as WSMessage["type"],
       content: event.content,
@@ -985,7 +1025,7 @@ export class AgentService extends EventEmitter {
     } else if (event.type === "tool_end") {
       if (!assistantMsg.toolResults) assistantMsg.toolResults = [];
       const currentStep = this.sessionCurrentStep.get(sessionId);
-      const result = event.result as any;
+      const result = event.result;
       const success = result?.success !== false;
       const output = typeof result?.output === "string"
         ? result.output
@@ -1020,7 +1060,7 @@ export class AgentService extends EventEmitter {
             durationMs: 0,
           }]);
 
-          const existingStep = (mgr.getTaskSteps(currentStep.planId) as any[]).find((s: any) => s.id === currentStep.stepId);
+          const existingStep = mgr.getTaskSteps(currentStep.planId).find((s: any) => s.id === currentStep.stepId);
           const existingCalls = existingStep?.tool_calls_json ? JSON.parse(existingStep.tool_calls_json) : [];
           existingCalls.push({
             toolName: event.toolName || "",
@@ -1048,7 +1088,7 @@ export class AgentService extends EventEmitter {
         type: "task_plan",
         planId: event.planId,
         steps: event.steps,
-      } as any);
+      } as WSMessage);
       try {
         const mgr = this.getSessionMgr();
         if (mgr && event.planId && event.steps) {
@@ -1066,7 +1106,7 @@ export class AgentService extends EventEmitter {
 
       // 发送 text 事件展示计划概要
       const planSummary = event.steps && event.steps.length > 0
-        ? `任务计划 (共 ${event.steps.length} 步):\n${event.steps.map((s: any, i: number) => `  ${i + 1}. ${s.title || s.description}`).join("\n")}`
+        ? `任务计划 (共 ${event.steps.length} 步):\n${event.steps.map((s: TaskPlanStep, i: number) => `  ${i + 1}. ${s.title || s.description}`).join("\n")}`
         : "开始执行任务计划";
       this.emit("agentEvent", sessionId, {
         type: "text",
@@ -1095,17 +1135,7 @@ export class AgentService extends EventEmitter {
         planId: event.planId,
         steps: event.steps,
         reason: event.reason,
-      } as any);
-      return;
-    }
-
-    // task_plan_confirm is handled in runAgent() before executePlan — skip here to avoid duplicate
-    if (event.type === "task_plan_confirm") {
-      this.emit("agentEvent", sessionId, {
-        type: "task_plan_confirm",
-        planId: event.planId,
-        stepsCount: event.stepsCount,
-      } as any);
+      } as WSMessage);
       return;
     }
 
@@ -1143,19 +1173,19 @@ export class AgentService extends EventEmitter {
         detail: event.detail,
         result: event.result,
         retryCount: event.retryCount,
-      } as any);
+      } as WSMessage);
       try {
         const mgr = this.getSessionMgr();
         if (mgr && event.stepId) {
-          mgr.updateTaskStep(event.stepId, {
-            status: event.status,
-            resultSummary: event.result || event.detail || undefined,
-            startedAt: event.status === 'running' ? new Date().toISOString() : undefined,
-            completedAt: (event.status === 'completed' || event.status === 'failed')
-              ? new Date().toISOString() : undefined,
-          } as any);
+            mgr.updateTaskStep(event.stepId, {
+              status: event.status,
+              resultSummary: event.result || event.detail || undefined,
+              startedAt: event.status === 'running' ? new Date().toISOString() : undefined,
+              completedAt: (event.status === 'completed' || event.status === 'failed')
+                ? new Date().toISOString() : undefined,
+            });
           if (event.planId && event.stepIndex !== undefined) {
-            mgr.updateTaskPlan(event.planId, { currentStepIndex: event.stepIndex } as any);
+            mgr.updateTaskPlan(event.planId, { currentStepIndex: event.stepIndex });
           }
         }
       } catch (e) { /* persistence is best-effort */ }
@@ -1169,7 +1199,7 @@ export class AgentService extends EventEmitter {
         stepId: event.stepId,
         reason: event.reason,
         message: event.message,
-      } as any);
+      } as WSMessage);
 
       // 发送暂停文本
       this.emit("agentEvent", sessionId, {
@@ -1180,72 +1210,119 @@ export class AgentService extends EventEmitter {
       return;
     }
 
+    // 统一中断-恢复（HITL，决策①，§4.6）：转发 interrupt 给前端 InterruptCard，
+    // 并落 task_interrupts(pending) 供回放/审计（resolve 时再更新为 resolved）。
+    if (event.type === "interrupt") {
+      this.emit("agentEvent", sessionId, {
+        type: "interrupt",
+        interruptId: event.interruptId,
+        stepId: event.stepId,
+        planId: event.planId,
+        kind: event.kind,
+        title: event.title,
+        message: event.message,
+        options: event.options,
+        allowCustom: event.allowCustom,
+        mask: event.mask,
+        placeholder: event.placeholder,
+        riskLevel: event.riskLevel,
+        impact: event.impact,
+      } as WSMessage);
+      // 记录元数据，供 resolve 时按 mask 脱敏落库
+      this.pendingInterruptMeta.set(event.interruptId, {
+        mask: !!event.mask,
+        planId: event.planId,
+        stepId: event.stepId,
+        kind: event.kind,
+        title: event.title,
+        message: event.message,
+        options: event.options,
+      });
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && typeof mgr.saveTaskInterrupt === 'function') {
+          mgr.saveTaskInterrupt({
+            id: event.interruptId,
+            planId: event.planId,
+            stepId: event.stepId,
+            type: event.kind,
+            prompt: `${event.title || ''}${event.message ? `\n${event.message}` : ''}`.trim(),
+            options: event.options,
+            allowCustom: event.allowCustom,
+            mask: event.mask,
+            riskLevel: event.riskLevel,
+          });
+        }
+      } catch { /* persistence is best-effort */ }
+      return;
+    }
+
     if (event.type === "task_done") {
-      // 先发送完成总结文本，再发 task_done（避免前端提前关 WS 导致丢包）
-      const steps = this.sessionSteps.get(sessionId);
-      const completed = steps ? Array.from(steps.values()).filter((s: any) => s.status === "completed").length : 0;
-      const total = steps ? steps.size : 0;
-      const summaryText = typeof event.summary === 'string' && event.summary.trim()
-        ? event.summary.trim()
-        : `任务执行已结束${total > 0 ? `，共完成 ${completed}/${total} 个步骤` : ''}。`;
+      // G4 结构化总结（§4.1.3）：先 await Evaluator 再组装 TaskSummary，替代旧「先 emit 后丢弃评估」逻辑
+      const stepsMap = this.sessionSteps.get(sessionId);
+      const intent = this.sessionIntents.get(sessionId);
+      const stepsList = stepsMap && stepsMap.size > 0
+        ? Array.from(stepsMap.entries()).map(([id, step], idx) => ({
+            index: idx,
+            id,
+            description: step.detail || `Step ${id}`,
+            status: (step.status === 'completed' ? 'completed'
+                  : step.status === 'failed' ? 'failed' : 'skipped') as 'completed' | 'failed' | 'skipped',
+          }))
+        : [];
+      const total = stepsList.length;
+      const succeeded = stepsList.filter(s => s.status === 'completed').length;
+      const failed = stepsList.filter(s => s.status === 'failed').length;
+      const skipped = total - succeeded - failed;
+
+      let goalAchieved = failed === 0;
+      const evalSuggestions: string[] = [];
+      if (Evaluator && intent && total > 0) {
+        const configKey = this.sessionConfigKeys.get(sessionId);
+        const provider = configKey ? this.providerCache.get(configKey) : null;
+        if (provider) {
+          try {
+            const evaluator = new Evaluator(provider, { maxAutoIterations: 3, autoSuggestEnabled: true });
+            const evalResult = await evaluator.evaluate(
+              { goalAchieved, steps: stepsList, summary: { succeeded, failed, skipped } },
+              { goal: intent.goal, scope: { riskLevel: (intent.riskLevel || 'medium') }, constraints: [], missingInfo: [], files: [], operations: [] },
+              0,
+            );
+            goalAchieved = evalResult.goalAchieved;
+            if (evalResult.suggestions) evalSuggestions.push(...evalResult.suggestions);
+          } catch { /* evaluator best-effort */ }
+        }
+      }
+
+      const summary: TaskSummary = {
+        overview: goalAchieved
+          ? `目标已达成：共 ${total} 步，完成 ${succeeded}${failed ? `，失败 ${failed}` : ''}${skipped ? `，跳过 ${skipped}` : ''}。`
+          : `目标未完全达成：完成 ${succeeded}/${total}${failed ? `，失败 ${failed}` : ''}${skipped ? `，跳过 ${skipped}` : ''}，请查看下方建议。`,
+        stats: { total, done: succeeded, failed, skipped },
+        sections: [
+          ...stepsList.map((s) => ({
+            severity: (s.status === 'failed' ? 'critical' : s.status === 'skipped' ? 'minor' : 'ok') as 'critical' | 'major' | 'minor' | 'ok',
+            title: s.description,
+            detail: s.status === 'completed' ? '已完成' : s.status === 'failed' ? '执行失败' : '已跳过',
+          })),
+          ...evalSuggestions.map((sug) => ({ severity: 'major' as const, title: '改进建议', detail: sug })),
+        ],
+      };
+
+      // 兼容旧端：仍以 SUMMARY 文本标记下发（用 overview 文本）
       this.emit("agentEvent", sessionId, {
         type: "text",
-        content: `\n\u2063SUMMARY\u2063\n${summaryText}`,
+        content: `\n\u2063SUMMARY\u2063\n${summary.overview}`,
       } as WSMessage);
 
       this.emit("agentEvent", sessionId, {
         type: "task_done",
         planId: event.planId,
         status: event.status,
-        summary: event.summary,
-      } as any);
+        summary,
+      } as WSMessage);
 
-      if (Evaluator) {
-        const steps = this.sessionSteps.get(sessionId);
-        const intent = this.sessionIntents.get(sessionId);
-        if (steps && intent && steps.size > 0) {
-          const stepsList = Array.from(steps.entries()).map(([id, step], idx) => ({
-            index: idx,
-            id,
-            description: step.detail || `Step ${id}`,
-            status: (step.status === 'completed' ? 'completed' :
-                     step.status === 'failed' ? 'failed' : 'skipped') as any,
-          }));
-          const succeeded = stepsList.filter(s => s.status === 'completed').length;
-          const failed = stepsList.filter(s => s.status === 'failed').length;
-
-          const evaluationResult = {
-            goalAchieved: failed === 0,
-            steps: stepsList,
-            summary: { succeeded, failed, skipped: stepsList.length - succeeded - failed },
-          };
-
-          const configKey = this.sessionConfigKeys.get(sessionId);
-          const provider = configKey ? this.providerCache.get(configKey) : null;
-          if (provider) {
-            const sessionIntentData = { ...intent };
-            void (async () => {
-              try {
-                const evaluator = new Evaluator(provider, { maxAutoIterations: 3, autoSuggestEnabled: true });
-                const evalResult = await evaluator.evaluate(
-                  evaluationResult as any,
-                  { goal: sessionIntentData.goal, scope: { riskLevel: sessionIntentData.riskLevel }, constraints: [], missingInfo: [], files: [], operations: [] },
-                  0,
-                );
-                if (!evalResult.goalAchieved && evalResult.suggestions.length > 0) {
-                  for (const suggestion of evalResult.suggestions) {
-                    console.log(`[Evaluator] 待改进: ${suggestion}`);
-                  }
-                }
-              } catch { /* evaluator is best-effort */ }
-            })();
-          }
-        }
-        this.sessionSteps.delete(sessionId);
-        this.sessionIntents.delete(sessionId);
-        this.sessionCurrentStep.delete(sessionId);
-        this.sessionStepTitles.delete(sessionId);
-      }
+      // 落库供刷新回放（验收 #5）
       try {
         const mgr = this.getSessionMgr();
         if (mgr && event.planId) {
@@ -1253,9 +1330,16 @@ export class AgentService extends EventEmitter {
             status: event.status === 'completed' ? 'completed' :
                     event.status === 'cancelled' ? 'cancelled' : 'failed',
             completedAt: new Date().toISOString(),
-          } as any);
+            summaryText: JSON.stringify(summary),
+          });
         }
       } catch (e) { /* persistence is best-effort */ }
+
+      // 清理会话级临时状态
+      this.sessionSteps.delete(sessionId);
+      this.sessionIntents.delete(sessionId);
+      this.sessionCurrentStep.delete(sessionId);
+      this.sessionStepTitles.delete(sessionId);
       return;
     }
 
@@ -1295,11 +1379,6 @@ export class AgentService extends EventEmitter {
     if (agent) {
       agent.cancel?.();
       this.activeAgents.delete(sessionId);
-    }
-    const planEntry = this.pendingPlanConfirmations.get(sessionId);
-    if (planEntry) {
-      planEntry.resolve(false);
-      this.pendingPlanConfirmations.delete(sessionId);
     }
   }
 }

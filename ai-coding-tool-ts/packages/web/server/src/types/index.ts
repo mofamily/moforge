@@ -80,16 +80,27 @@ export interface AppConfig {
  * Agent 通过 WebSocket 下发的事件消息（与 AgentService 的 agentEvent 一一对应）。
  * type 决定其余字段的含义，多数字段按事件类型可选。
  */
+// 单一权威「计划步骤」类型来自 core（根治 steps 路径 as any，§4.1.1）
+import type { TaskPlanStep, TaskSummary } from "@ai-tool/core";
+
 export interface WSMessage {
   /** 事件类型：文本、工具起止、错误、确认请求、任务计划/步骤/完成/暂停、上下文提示、文件变更等 */
   type: "text" | "tool_start" | "tool_end" | "error" | "done" | "confirm_required" | "context_hint"
-    | "task_plan" | "task_step" | "task_done" | "task_pause" | "task_plan_confirm" | "file_changed" | "close"
+    | "task_plan" | "task_step" | "task_done" | "task_pause" | "file_changed" | "close"
     /** 上下文用量统计（P2-7：token 拆解） */
     | "context_usage"
     /** 计划动态调整/再拆分（#113） */
-    | "plan_resplit";
+    | "plan_resplit"
+    /** 深度思考/规划推理事件（G1，§4.3.5） */
+    | "thinking"
+    /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用（§4.6） */
+    | "interrupt"
+    /** 简单任务（有动作 + 不建 plan）执行完成标记，前端展示「简单任务·已完成」 */
+    | "task_simple";
   /** 文本/错误信息内容 */
   content?: string;
+  /** 简短标签（如 task_simple 事件的「简单任务已完成」） */
+  label?: string;
   /** 触发的工具名 */
   toolName?: string;
   /** 工具调用 ID */
@@ -110,12 +121,14 @@ export interface WSMessage {
   hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
   /** 任务计划 ID */
   planId?: string;
-  /** 任务步骤列表 */
-  steps?: { id: string; index?: number; title: string; description?: string; status?: string; safety?: string; complexity?: string; dependencies?: string[] }[];
+  /** 任务步骤列表（权威类型 TaskPlanStep，§4.1.1） */
+  steps?: TaskPlanStep[];
   /** 当前步骤 ID */
   stepId?: string;
   /** 当前步骤序号 */
   stepIndex?: number;
+  /** 步骤重试次数（task_step 事件，缓解「一步卡三步」体感） */
+  retryCount?: number;
   /** 当前步骤描述 */
   stepDescription?: string;
   /** 状态（pending/running/completed/failed/cancelled 等） */
@@ -124,8 +137,28 @@ export interface WSMessage {
   detail?: string;
   /** 暂停/失败原因 */
   reason?: string;
-  /** 任务完成总结 */
-  summary?: string;
+  /** 任务完成总结（string 兼容旧端，TaskSummary 为结构化总结，§4.1.3） */
+  summary?: string | TaskSummary;
+  /** 深度思考事件阶段（thinking 事件）：plan=规划期，step=步骤期 */
+  phase?: 'plan' | 'step';
+  /** 中断 id（interrupt 事件，配合 interrupt_result 回传锚定） */
+  interruptId?: string;
+  /** 中断种类（confirm 授权 / choice 选项 / input 自由录入） */
+  kind?: 'confirm' | 'choice' | 'input';
+  /** 中断标题（给用户看的提问/说明，interrupt 事件） */
+  title?: string;
+  /** 选项列表（choice 事件） */
+  options?: { id: string; label: string }[];
+  /** 选项不足时允许自由录入（对应场景 C） */
+  allowCustom?: boolean;
+  /** 密码/密钥输入（前端掩码，不回显明文） */
+  mask?: boolean;
+  /** 输入框占位提示 */
+  placeholder?: string;
+  /** 高危影响说明（§4.8，dangerous/risky 工具执行前提示用户后果） */
+  impact?: string;
+  /** 任意元数据（如工具调用附加信息） */
+  metadata?: Record<string, unknown>;
   /** 发生变更的文件路径 */
   filePath?: string;
   /** 上下文用量统计（context_usage 事件）：按来源拆分的 token 估算 */
