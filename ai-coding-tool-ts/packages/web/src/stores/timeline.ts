@@ -183,6 +183,11 @@ export const useTimelineStore = defineStore("timeline", () => {
     return items.value.find((item): item is TimelineStepItem => item.kind === "step" && item.stepId === stepId);
   }
 
+  /** 取某步骤下聚合的工具调用列表（供 TaskStepNode 内联渲染执行明细，§4.4 G2） */
+  function getStepToolCalls(stepId: string): TimelineToolCallItem[] {
+    return findStep(stepId)?.toolCalls ?? [];
+  }
+
   /** 按 id 查找消息节点 */
   function findMessage(messageId: string): TimelineMessageItem | undefined {
     return items.value.find((item): item is TimelineMessageItem => item.kind === "message" && item.id === messageId);
@@ -478,6 +483,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     updateStep,
     appendStepText,
     getRunningStepId,
+    getStepToolCalls,
     startToolCall,
     finishToolCall,
     hydrateFromHistory,

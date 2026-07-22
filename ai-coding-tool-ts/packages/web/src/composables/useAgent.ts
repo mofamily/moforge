@@ -12,7 +12,8 @@ import { useProjectStore } from "../stores/project";
 import { useTaskStore } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 import { createChatWS } from "../api/chat";
-import type { WSMessage, ChatInputImage, VisionContent } from "../types";
+import type { WSMessage, ChatInputImage, VisionContent, InterruptResponse } from "../types";
+import type { ToolResult } from "@ai-tool/core";
 
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
@@ -57,6 +58,8 @@ const sharedReconnecting = ref(false);
 const sharedReconnectAttempt = ref(0);
 /** 最近一次用户消息内容（V3 重新生成功能使用） */
 const sharedLastUserMessage = ref("");
+/** 本会话「记住的授权」列表（§4.8.2 信任管理面板） */
+const sharedTrustGrants = ref<Array<{ id: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null }>>([]);
 
 export function useAgent() {
   const isReady = sharedIsReady;
@@ -187,6 +190,8 @@ export function useAgent() {
     startElapsedTimer();
     activeToolName.value = "";
     activeToolStatus.value = "";
+    // 新一轮对话：清空上一次任务的计划/步骤/思考/总结/中断等临时态，待新事件逐个重建
+    taskStore.clear();
     error.value = null;
     sharedReconnecting.value = false;
     sharedReconnectAttempt.value = 0;
@@ -297,7 +302,7 @@ export function useAgent() {
           break;
         case "tool_end":
           if (msg.toolCallId) {
-            const result = msg.result as any;
+            const result = msg.result as ToolResult;
             const success = result?.success === false ? false : true;
             chatStore.updateActiveToolCall(msg.toolCallId, {
               status: success ? "success" : "error",
@@ -315,7 +320,7 @@ export function useAgent() {
             setTimeout(() => chatStore.removeActiveToolCall(msg.toolCallId!), 3000);
           }
           {
-            const result = msg.result as any;
+            const result = msg.result as ToolResult;
             const success = result?.success !== false;
             const output = typeof result?.output === "string"
               ? result.output
@@ -387,45 +392,60 @@ export function useAgent() {
           }
           break;
         case "task_plan":
-          if (msg.steps) {
-            taskStore.setPlan(msg.planId || "", msg.steps.map((s: any) => ({
-              id: s.id,
-              title: s.title,
-              description: s.description,
-              status: "pending",
-              safety: s.safety,
-              complexity: s.complexity,
-              dependencies: s.dependencies,
-              // P2-2 嵌套元数据：透传后端 task_plan 事件携带的层级字段，供 TaskPanel 递归渲染
-              parentStepId: s.parentStepId ?? null,
-              depth: s.depth ?? 0,
-              path: s.path ?? '',
-            })));
-            timelineStore.ensurePlanSteps(msg.planId || "", msg.steps.map((s: any) => ({
+          if (msg.steps && msg.steps.length > 0) {
+            // 类型化接收（TaskPlanStep，§4.1.1），消灭 as any
+            taskStore.setPlan(msg.planId || "");
+            taskStore.setPlanSteps(msg.steps);
+            // 时间线保留轻量步骤索引（id/index/title/status）
+            timelineStore.ensurePlanSteps(msg.planId || "", msg.steps.map((s) => ({
               id: s.id,
               index: s.index,
               title: s.title,
-              status: s.status,
+              status: s.status || "pending",
             })));
+          }
+          break;
+        case "thinking":
+          // G1 深度思考/规划推理：phase='plan' 累积到 'plan' 键，phase='step' 累积到 stepId 键（§4.3.5）
+          taskStore.setThinking(msg.phase || "step", msg.content || "", msg.stepId);
+          break;
+        case "interrupt":
+          // HITL 统一中断-恢复（§4.6）：存入 store 由 InterruptCard 渲染，用户操作后回传 interrupt_result
+          if (msg.interruptId) {
+            taskStore.setInterrupt({
+              interruptId: msg.interruptId,
+              stepId: msg.stepId,
+              planId: msg.planId,
+              kind: msg.kind || "confirm",
+              title: msg.title || "需要你的确认",
+              message: msg.message,
+              options: msg.options,
+              allowCustom: msg.allowCustom,
+              mask: msg.mask,
+              placeholder: msg.placeholder,
+              impact: msg.impact,
+              riskLevel: (msg.riskLevel as "safe" | "risky" | "dangerous" | undefined) || undefined,
+            });
+            activeToolStatus.value = "awaiting_approval";
           }
           break;
         case "task_plan_confirm":
           taskStore.setPlanConfirming(true, {
-            stepsCount: (msg as any).stepsCount || 0,
-            pendingCount: (msg as any).pendingCount || 0,
-            pendingSteps: (msg as any).pendingSteps || [],
+            stepsCount: msg.stepsCount || 0,
+            pendingCount: msg.pendingCount || 0,
+            pendingSteps: msg.pendingSteps || [],
           });
           // 缓解“一步卡三步”误判：确认框在右侧面板，聊天区给出引导提示
           chatStore.addMessage({
             role: "system",
-            content: `⚠️ 已生成执行计划（共 ${(msg as any).stepsCount || 0} 步，${(msg as any).pendingCount || 0} 步需确认），请在右侧「任务」面板点击确认或取消，Agent 正在等待您的确认。`,
+            content: `⚠️ 已生成执行计划（共 ${msg.stepsCount || 0} 步，${msg.pendingCount || 0} 步需确认），请在右侧「任务」面板点击确认或取消，Agent 正在等待您的确认。`,
           });
           break;
         case "task_step":
           if (msg.stepId) {
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
             timelineStore.updateStep(msg.stepId, {
-              status: (msg.status as any) || "running",
+              status: msg.status || "running",
               finalSummary: typeof msg.result === "string" ? msg.result : undefined,
               expanded: msg.status === "running",
             });
@@ -487,6 +507,10 @@ export function useAgent() {
           currentWS = null;
           break;
         case "task_done":
+          // G4 结构化总结：仅当为结构化 TaskSummary 对象时存入 store（字符串兼容旧端，仅聊天区 SUMMARY 文本生效）
+          if (msg.summary && typeof msg.summary !== "string") {
+            taskStore.setSummary(msg.summary);
+          }
           taskStore.setDone();
           chatStore.updateMessage(assistantId, { streaming: false });
           timelineStore.setMessageStreaming(assistantId, false);
@@ -523,6 +547,10 @@ export function useAgent() {
           if (msg.filePath) {
             projectStore.loadFileContent(msg.filePath);
           }
+          break;
+        case "trust_list":
+          // 信任管理面板数据回传（§4.8.2）
+          sharedTrustGrants.value = Array.isArray(msg.grants) ? msg.grants : [];
           break;
         case "done":
           chatStore.updateMessage(assistantId, { streaming: false });
@@ -583,7 +611,7 @@ export function useAgent() {
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error((body as any).error || "请求失败");
+        throw new Error(body.error || "请求失败");
       }
     } catch (err) {
       chatStore.updateMessage(assistantId, {
@@ -658,6 +686,29 @@ export function useAgent() {
     }
   }
 
+  /**
+   * 回应用户对一次中断的响应（HITL，§4.6）：通过 WS 发送 `interrupt_result` 回传后端，
+   * 由 core `resolveInterrupt` 解锁 pending promise，并把响应转写为消息回流 LLM 重新推理。
+   * 发送后清除本地 pending 中断态。
+   */
+  function submitInterrupt(resp: InterruptResponse) {
+    if (!taskStore.pendingInterrupt) return;
+    const id = taskStore.pendingInterrupt.interruptId;
+    currentWS?.sendRaw({ type: "interrupt_result", interruptId: id, result: resp });
+    taskStore.clearInterrupt();
+    activeToolStatus.value = "";
+  }
+
+  /** 拉取本会话「记住的授权」列表（§4.8.2 信任管理面板） */
+  function fetchTrustGrants() {
+    currentWS?.sendRaw({ type: "trust_list" });
+  }
+
+  /** 收回一条「记住的授权」（§4.8.2 信任管理面板），回传后由后端推送最新列表 */
+  function revokeTrustGrant(toolName: string, riskClass: string) {
+    currentWS?.sendRaw({ type: "trust_revoke", toolName, riskClass });
+  }
+
   /** 清除当前全局错误提示 */
   function clearError() {
     error.value = null;
@@ -707,6 +758,10 @@ export function useAgent() {
     cancelRequest,
     confirmResponse,
     planConfirmResponse,
+    submitInterrupt,
+    fetchTrustGrants,
+    revokeTrustGrant,
+    trustGrants: readonly(sharedTrustGrants),
     clearError,
     regenerate,
     cleanupWS,

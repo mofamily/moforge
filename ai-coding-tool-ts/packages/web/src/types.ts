@@ -4,6 +4,9 @@
  * `type` 区分事件种类（文本流、工具起止、计划/步骤、确认、错误、连接状态等），
  * 其余字段为各类事件携带的可选载荷。新增事件类型时在此处补充对应字段。
  */
+// 单一权威「计划步骤」类型来自 core（根治 steps 路径 as any，§4.1.1）
+import type { TaskPlanStep, TaskSummary, InterruptResponse } from "@ai-tool/core";
+
 export interface WSMessage {
   /** 事件类型 */
   type:
@@ -18,6 +21,10 @@ export interface WSMessage {
   | "context_usage"
   /** 计划动态调整/再拆分（#113：执行中后端发现需重排步骤时下发） */
   | "plan_resplit"
+  /** 深度思考/规划推理事件（G1，§4.3.5） */
+  | "thinking"
+  /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用（§4.6） */
+  | "interrupt"
   /** WebSocket 正在尝试自动重连（#113，仅前端内部流转，不持久化） */
   | "reconnecting";
   /** 文本内容（text 事件） */
@@ -56,10 +63,26 @@ export interface WSMessage {
   safety?: string;
   /** 暂停/失败原因 */
   reason?: string;
-  /** 摘要文本 */
-  summary?: string;
-  /** 计划步骤列表（task_plan 事件） */
-  steps?: { id: string; index?: number; title: string; description?: string; status?: string; safety?: string; complexity?: string; dependencies?: string[] }[];
+  /** 摘要文本（task_done 事件：string 兼容旧端，TaskSummary 为结构化总结，§4.1.3） */
+  summary?: string | TaskSummary;
+  /** 计划步骤列表（task_plan / plan_resplit 事件，权威类型 TaskPlanStep，§4.1.1） */
+  steps?: TaskPlanStep[];
+  /** 深度思考事件阶段（thinking 事件）：plan=规划期，step=步骤期 */
+  phase?: 'plan' | 'step';
+  /** 中断 id（interrupt 事件，配合 interrupt_result 回传锚定） */
+  interruptId?: string;
+  /** 中断种类（confirm 授权 / choice 选项 / input 自由录入） */
+  kind?: 'confirm' | 'choice' | 'input';
+  /** 中断标题（给用户看的提问/说明，interrupt 事件） */
+  title?: string;
+  /** 选项列表（choice 事件） */
+  options?: { id: string; label: string }[];
+  /** 选项不足时允许自由录入（对应场景 C） */
+  allowCustom?: boolean;
+  /** 密码/密钥输入（前端掩码，不回显明文） */
+  mask?: boolean;
+  /** 输入框占位提示 */
+  placeholder?: string;
   /** 步骤 id（task_step 事件） */
   stepId?: string;
   /** 状态（步骤/计划/工具） */
@@ -70,6 +93,10 @@ export interface WSMessage {
   filePath?: string;
   /** 计划总步数（task_plan_confirm 事件） */
   stepsCount?: number;
+  /** 需用户确认的步骤数（task_plan_confirm 事件） */
+  pendingCount?: number;
+  /** 需确认步骤清单（task_plan_confirm 事件）：序号 + 标题 + 需确认原因 */
+  pendingSteps?: Array<{ index: number; title: string; reason: string }>;
   /** 上下文用量统计（context_usage 事件）：按来源拆分的 token 估算 */
   usage?: {
     /** 历史对话占用的 token */
@@ -87,6 +114,14 @@ export interface WSMessage {
   };
   /** 重连尝试次数（reconnecting 事件） */
   attempt?: number;
+  /** 高危操作影响说明（interrupt 事件，配合红色/琥珀警示） */
+  impact?: string;
+  /** 步骤重试次数（task_step 事件，前端展示"重试中"） */
+  retryCount?: number;
+  /** 通用标签（如意图识别标签，部分事件携带） */
+  label?: string;
+  /** 扩展元数据（context_info 等事件的附加结构） */
+  metadata?: unknown;
 }
 
 /** 当前正在进行的工具调用（状态栏/进行中工具列表展示用） */

@@ -17,12 +17,13 @@
         <div class="fpm-body">
           <div v-if="loading" class="fpm-loading">加载中...</div>
           <div v-else-if="error" class="fpm-error">{{ error }}</div>
-          <textarea
+          <CodeEditor
             v-else
-            class="fpm-editor"
-            :value="content"
-            readonly
-            spellcheck="false"
+            :file-path="filePath"
+            :content="content"
+            compact
+            @close="$emit('close')"
+            @save="onSave"
           />
         </div>
         <div v-if="resizing" class="fpm-resize fpm-resize-nw" @mousedown.stop="startResize('nw', $event)" />
@@ -37,6 +38,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from "vue";
 import { useProjectStore } from "../stores/project";
+import CodeEditor from "./CodeEditor.vue";
 
 /**
  * FilePreviewModal —— 可拖拽 / 可缩放的文件预览弹窗（Teleport 到 body）。
@@ -83,6 +85,11 @@ const fileName = computed(() => {
 
 /** 当前文件内容（未加载到时回退空串）。 */
 const content = computed(() => props.filePath ? projectStore.fileContent[props.filePath] || "" : "");
+
+/** 用户在弹窗内保存文件时回写 store（compact 只读态下一般不直接触发，保留以便后续开放编辑）。 */
+function onSave(p: string, c: string) {
+  projectStore.saveFileContent(p, c);
+}
 
 // 弹窗变为可见时加载文件内容；加载失败或无内容则展示错误信息。
 watch(() => props.visible, async (v) => {
@@ -238,6 +245,8 @@ onUnmounted(() => {
   flex: 1;
   overflow: hidden;
   position: relative;
+  display: flex;
+  flex-direction: column;
 }
 
 .fpm-loading, .fpm-error {

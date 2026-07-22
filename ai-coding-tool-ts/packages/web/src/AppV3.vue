@@ -15,13 +15,6 @@
       <StatusBar />
       <div class="main-content">
         <ChatPanelV3 />
-        <CodeEditor
-          v-if="projectStore.selectedFile"
-          :file-path="projectStore.selectedFile"
-          :content="projectStore.fileContent[projectStore.selectedFile] || ''"
-          @close="projectStore.selectedFile = null"
-          @save="(p: string, c: string) => projectStore.saveFileContent(p, c)"
-        />
       </div>
     </main>
 
@@ -37,8 +30,17 @@
 
     <SettingsPanel v-if="settingsStore.isOpen" @close="settingsStore.closeSettings" />
     <CreateTaskModal :visible="createModalVisible" @close="createModalVisible = false" @created="handleCreated" />
+    <FilePreviewModal
+      :visible="!!projectStore.selectedFile"
+      :file-path="projectStore.selectedFile || ''"
+      @close="projectStore.selectedFile = null"
+    />
 
     <ContextMenu ref="ctxMenuRef" :items="ctxItems" @select="handleCtxSelect" />
+
+    <!-- 全局 HITL 区（§4.6/§4.8.2）：run() 直接模式无 plan → 无步骤卡挂载点，此处兜底渲染全局中断卡；
+         仅当中断无 stepId 时显示，避免与步骤内 InterruptCard 重复；并附「信任管理」入口 -->
+    <GlobalHitlArea />
   </div>
 </template>
 
@@ -46,7 +48,7 @@
 /**
  * AppV3 —— V3 终态根组件（合并 V1 会话 + V2 任务/变更/文件树的唯一树）。
  *
- * 三栏装配：左侧 SidebarV3（任务/会话/文件）、中部 ChatPanelV3 + CodeEditor、
+ * 三栏装配：左侧 SidebarV3（任务/会话/文件）、中部 ChatPanelV3（文件查看走 FilePreviewModal 弹窗）、
  * 右侧 RightPanelV3（任务拆分/变更记录/通知）；托管设置面板、新建任务弹窗与
  * 任务右键菜单。启动即初始化 Agent、加载设置与会话、清理无效任务。
  */
@@ -54,7 +56,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import SidebarV3 from "./components/SidebarV3.vue";
 import ChatPanelV3 from "./components/ChatPanelV3.vue";
 import RightPanelV3 from "./components/RightPanelV3.vue";
-import CodeEditor from "./components/CodeEditor.vue";
+import FilePreviewModal from "./components/FilePreviewModal.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import CreateTaskModal from "./components/CreateTaskModal.vue";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu.vue";
@@ -65,6 +67,7 @@ import { useProjectStore } from "./stores/project";
 import { useTaskMetaStore, type TaskMeta } from "./stores/taskMeta";
 import { useSessionStore } from "./stores/session";
 import { useAgent } from "./composables/useAgent";
+import GlobalHitlArea from "./components/GlobalHitlArea.vue";
 import { cleanupInvalidTasks } from "./composables/useTaskMigration";
 
 interface TaskGroup {
@@ -239,6 +242,10 @@ onMounted(async () => {
   settingsStore.initTheme();
   await settingsStore.loadFromServer();
   await sessionStore.loadSessions();
+  // 启动若无激活会话，自动切到最近更新的一个，避免刷新后对话区空白（用户反馈：会话记录不展示）
+  if (!sessionStore.activeSessionId && sessionStore.sessions.length) {
+    await sessionStore.switchSession(sessionStore.sessions[0].id);
+  }
   // 清理刷新后残留的无效任务（D3 / D17）
   cleanupInvalidTasks();
 });
@@ -308,13 +315,5 @@ onUnmounted(() => {
   flex: 1;
   display: flex;
   overflow: hidden;
-}
-.main-content > .code-editor-panel {
-  width: 46%;
-  min-width: 360px;
-  max-width: 720px;
-  flex-shrink: 0;
-  border-left: 1px solid var(--border);
-  background: var(--bg-secondary);
 }
 </style>

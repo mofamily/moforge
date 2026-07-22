@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import type { TaskPlanStep, TaskSummary } from "@ai-tool/core";
 
 /** 单个任务步骤的展示模型（由后端 TaskStateSnapshot 转换而来） */
 export interface TaskStepItem {
@@ -49,6 +50,34 @@ export interface PlanConfirmData {
   pendingSteps: Array<{ index: number; title: string; reason: string }>;
 }
 
+/** 当前待处理的中断（HITL，§4.6）：前端据此在对应步骤节点渲染 InterruptCard */
+export interface InterruptView {
+  /** 中断 id（回传锚点） */
+  interruptId: string;
+  /** 锚定的步骤 id（V3 树节点渲染） */
+  stepId?: string;
+  /** 计划 id */
+  planId?: string;
+  /** 中断种类（confirm 授权 / choice 选项 / input 自由录入） */
+  kind: "confirm" | "choice" | "input";
+  /** 标题/提问 */
+  title: string;
+  /** 补充说明 */
+  message?: string;
+  /** 选项列表（choice 事件） */
+  options?: { id: string; label: string }[];
+  /** 选项不足时允许自由录入（场景 C） */
+  allowCustom?: boolean;
+  /** 密码/密钥输入（前端掩码，不回显明文） */
+  mask?: boolean;
+  /** 输入框占位提示 */
+  placeholder?: string;
+  /** 高危影响说明（confirm 事件，§4.8） */
+  impact?: string;
+  /** 风险等级（confirm 事件） */
+  riskLevel?: "safe" | "risky" | "dangerous";
+}
+
 /**
  * 任务（计划）Store — 维护当前 Agent 任务的计划与步骤列表、暂停状态、
  * 进度以及计划确认弹窗数据，是任务面板的数据源。
@@ -65,6 +94,14 @@ export const useTaskStore = defineStore("task", () => {
   const planConfirmStepsCount = ref(0);
   const planConfirmPendingCount = ref(0);
   const planConfirmPendingSteps = ref<Array<{ index: number; title: string; reason: string }>>([]);
+  /** 深度思考/推理片段：key 为 'plan'（规划期）或 stepId（步骤期），value 为按到达顺序累积的推理段落（G1，§4.3.5） */
+  const thinkings = ref<Record<string, string[]>>({});
+  /** 结构化任务总结（G4，§4.1.3）：task_done 事件携带的 TaskSummary */
+  const summary = ref<TaskSummary | null>(null);
+  /** 权威计划步骤（TaskPlanStep，承载 parentStepId/depth/path，§4.1.1），用于类型化渲染与回放 */
+  const planSteps = ref<TaskPlanStep[]>([]);
+  /** 当前待处理的中断（HITL，§4.6）——同一时刻仅一个；用户响应后清除 */
+  const pendingInterrupt = ref<InterruptView | null>(null);
 
   const pendingSteps = computed(() => steps.value.filter((s) => s.status === "pending" || s.status === "running"));
   const completedSteps = computed(() => steps.value.filter((s) => s.status === "completed" || s.status === "failed"));
@@ -75,14 +112,60 @@ export const useTaskStore = defineStore("task", () => {
   });
   const runningStep = computed(() => steps.value.find((s) => s.status === "running"));
 
-  /** 新建计划：写入 planId 与步骤列表，并重置暂停/确认状态 */
-  function setPlan(planId: string, stepsList: TaskStepItem[]) {
+  /** 新建计划：写入 planId，重置暂停/确认状态（思考/总结/中断由 run 开始时统一清空，避免覆盖先于 task_plan 到达的 thinking(plan)） */
+  function setPlan(planId: string) {
     plan.value = { planId, status: "running" };
-    steps.value = stepsList;
     paused.value = false;
     pauseReason.value = "";
     pauseMessage.value = "";
     planConfirming.value = false;
+  }
+
+  /** 将权威 TaskPlanStep 转为树渲染用的 TaskStepItem 视图模型 */
+  function toStepItem(s: TaskPlanStep): TaskStepItem {
+    return {
+      id: s.id,
+      title: s.title,
+      description: s.description,
+      status: s.status || "pending",
+      safety: s.safety,
+      complexity: s.complexity,
+      dependencies: s.dependencies,
+      parentStepId: s.parentStepId ?? undefined,
+      depth: s.depth ?? 0,
+      path: s.path ?? "",
+    };
+  }
+
+  /**
+   * 设置权威计划步骤（TaskPlanStep），并派生填充 steps（TaskStepItem）供既有步骤树渲染。
+   * 取代原先 task_plan 事件中松散的 `as any` 映射（§4.1.1）。
+   */
+  function setPlanSteps(stepsList: TaskPlanStep[]) {
+    planSteps.value = stepsList;
+    steps.value = stepsList.map(toStepItem);
+  }
+
+  /** 累积一条推理片段：phase='plan' 写入 'plan' 键，phase='step' 写入对应 stepId 键（G1，§4.3.5） */
+  function setThinking(phase: "plan" | "step", content: string, stepId?: string) {
+    const key = phase === "plan" ? "plan" : (stepId || "step");
+    if (!thinkings.value[key]) thinkings.value[key] = [];
+    thinkings.value[key].push(content);
+  }
+
+  /** 设置结构化任务总结（G4，§4.1.3） */
+  function setSummary(s: TaskSummary | null) {
+    summary.value = s;
+  }
+
+  /** 设置当前待处理中断（HITL，§4.6） */
+  function setInterrupt(i: InterruptView) {
+    pendingInterrupt.value = i;
+  }
+
+  /** 清除当前中断（用户已响应或中断取消/超时） */
+  function clearInterrupt() {
+    pendingInterrupt.value = null;
   }
 
   /**
@@ -184,12 +267,18 @@ export const useTaskStore = defineStore("task", () => {
     pauseReason.value = "";
     pauseMessage.value = "";
     planConfirming.value = false;
+    thinkings.value = {};
+    summary.value = null;
+    planSteps.value = [];
+    pendingInterrupt.value = null;
   }
 
   return {
     plan, steps, simpleTaskDone, paused, pauseReason, pauseMessage, planConfirming,
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
+    thinkings, summary, planSteps, pendingInterrupt,
     pendingSteps, completedSteps, progress, runningStep,
     setPlan, hydratePlan, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
+    setPlanSteps, setThinking, setSummary, setInterrupt, clearInterrupt,
   };
 });

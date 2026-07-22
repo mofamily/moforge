@@ -33,8 +33,8 @@
               {{ taskDoneCount }}/{{ taskTotal }}
             </div>
           </div>
-          <div class="sl-item-meta">
-            {{ session.model }} · {{ session.messageCount }} 条消息
+          <div class="sl-item-meta" :title="session.projectPath || ''">
+            {{ session.projectPath || '未绑定目录' }} · {{ session.messageCount }} 条消息
           </div>
         </div>
         <button
@@ -109,7 +109,7 @@ const renameText = ref("");
 const renameInput = ref<HTMLInputElement | null>(null);
 
 async function switchSession(id: string) {
-  if (sessionStore.activeSessionId === id) return;
+  // 不再对已激活会话早退：点击当前会话也重新加载消息/任务/文件树，确保会话记录正常展示
   await sessionStore.switchSession(id);
 }
 
@@ -299,6 +299,9 @@ function finishRename(id: string) {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sl-item.active .sl-item-meta {
