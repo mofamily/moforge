@@ -34,15 +34,21 @@ import type {
   AgentEvent,
   ToolRegistry,
   ToolCall,
+  ToolResult,
   ExecutionPlan,
   PlanStep,
   ToolCallRecord,
+  Supervision,
+  InterruptRequest,
+  InterruptResponse,
 } from '../index';
 import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
 import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
 import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
 import { McpManager } from '../mcp/mcp-manager';
-import type { RagService } from '../rag/rag-service';
+import { AutoConfirmGate } from '../planning/auto-confirm-gate';
+import type { RagService, UserProfileEntry } from '../rag/rag-service';
+import { getSessionManager } from '../session/session-manager';
 import type { ContextComposer } from '../context/context-composer';
 import type { PostProcessor } from '../context/post-processor';
 
@@ -63,8 +69,6 @@ export interface AgentLoopConfig {
   toolTimeout?: number;
   /** 工具执行的工作区根目录，用于安全路径校验 */
   workspacePath?: string;
-  /** 危险/需审批工具执行前的回调，返回 false 则中止该工具 */
-  requestApproval?: (message: string) => Promise<boolean>;
   /** 可选 RAG 服务，用于会话记忆检索与索引 */
   ragService?: RagService;
   /** 会话 ID，用于记忆检索与持久化（默认 'default'） */
@@ -73,6 +77,8 @@ export interface AgentLoopConfig {
   contextComposer?: ContextComposer;
   /** 可选后置处理器，在轮次完成后做摘要/压缩等后台处理 */
   postProcessor?: PostProcessor;
+  /** 执行监督策略（§4.8）：step=每步确认 / risky-only=仅危险 / full=逐操作。默认 'step' */
+  supervision?: Supervision;
 }
 
 export class AgentLoop {
@@ -90,8 +96,6 @@ export class AgentLoop {
   private toolTimeout: number;
   /** 工作区根目录 */
   private workspacePath: string;
-  /** 工具审批回调（可选） */
-  private requestApproval?: (message: string) => Promise<boolean>;
   /** 当前完整对话消息（含 system / user / assistant / tool） */
   private messages: Message[] = [];
   /** 运行状态（轮次计数、最大轮次、status） */
@@ -114,6 +118,14 @@ export class AgentLoop {
   private contextComposer: ContextComposer | null = null;
   /** 后置处理器（可选） */
   private postProcessor: PostProcessor | null = null;
+  /** 执行监督策略（§4.8）：控制中断粒度；默认 'step'（每步确认） */
+  private supervision: Supervision = 'step';
+  /** 挂起的中断等待表：interruptId -> { resolve, stepId }（HITL 中断-恢复，决策①，§4.6） */
+  private pendingInterrupts = new Map<string, { resolve: (r: InterruptResponse) => void; stepId?: string }>();
+  /** 中断等待的超时定时器表：interruptId -> timer（断线/超时置 expired，防 generator 永久挂起，§6） */
+  private interruptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 中断等待超时上限（毫秒），默认 10 分钟 */
+  private interruptTimeoutMs = 10 * 60 * 1000;
   /** 已执行轮次计数（用于会话恢复与记忆检索 key） */
   private turnCounter: number = 0;
   /** 会话恢复时预加载的历史消息，首次 run 注入后清空 */
@@ -143,13 +155,13 @@ export class AgentLoop {
     this.maxContextTokens = config.maxContextTokens || DEFAULT_MAX_CONTEXT_TOKENS;
     this.toolTimeout = config.toolTimeout || DEFAULT_CONFIG.agent.toolTimeout;
     this.workspacePath = config.workspacePath || process.cwd();
-    this.requestApproval = config.requestApproval;
     this.state.maxTurns = this.maxTurns;
     this.projectContext = new ProjectContextManager(this.workspacePath);
     this.ragService = config.ragService || null;
     this.sessionId = config.sessionId || 'default';
     this.contextComposer = config.contextComposer || null;
     this.postProcessor = config.postProcessor || null;
+    this.supervision = config.supervision || 'step';
   }
 
   /**
@@ -159,6 +171,68 @@ export class AgentLoop {
   loadHistory(messages: Message[]): void {
     this.historyMessages = messages.filter((m) => m.role !== 'system');
     this.turnCounter = Math.floor(this.historyMessages.length / 2);
+  }
+
+  /**
+   * 首次运行的一次性初始化（run() 与 executePlan() 共用，消除两处复制粘贴，§6 去重）：
+   *  1. 载入 .aitoolrc 行为规则，并将其 allowedCommands/allowedPaths 注入安全白名单；
+   *  2. 发现并连接 MCP 服务器，注册其代理工具（tools 暴露给 LLM）；
+   *  3. 注册 RAG 检索 / 索引工具（若配置了 ragService）；
+   *  4. 探测项目类型、构建 system prompt、注入 loadHistory 预加载的历史对话。
+   * 幂等：仅在 `messages` 为空（尚未初始化）时执行；双路径都先 await 本方法再继续各自主循环。
+   */
+  private async ensureInitialized(): Promise<void> {
+    if (this.messages.length > 0) return;
+
+    if (this.projectRules === null) {
+      try {
+        this.aitoolrc = await this.projectContext.loadAitoolrc();
+        this.projectRules = this.aitoolrc?.behavior || null;
+      } catch { /* .aitoolrc 缺失非致命 */ }
+    }
+    // 安全规则自定义：从 .aitoolrc 注入额外允许的命令和路径
+    if (this.aitoolrc) {
+      if (this.aitoolrc.allowedCommands) {
+        for (const cmd of this.aitoolrc.allowedCommands) addAllowedCommand(cmd);
+      }
+      if (this.aitoolrc.allowedPaths) {
+        for (const p of this.aitoolrc.allowedPaths) addAllowedPath(p);
+      }
+    }
+
+    // MCP 服务器发现与工具注册
+    if (!this.mcpManager) {
+      this.mcpManager = new McpManager();
+      try {
+        const configs = this.mcpManager.loadServerConfigs(this.workspacePath);
+        if (configs.size > 0) {
+          const connected = await this.mcpManager.connectAll(configs);
+          if (connected.length > 0) {
+            const proxyTools = await this.mcpManager.getProxyToolDefs();
+            for (const tool of proxyTools) this.toolRegistry.register(tool);
+          }
+        }
+      } catch { /* MCP init failure is non-fatal */ }
+    }
+
+    // RAG 工具注册
+    if (this.ragService) {
+      const { createRagTool, createRagIndexTool } = await import('../tools/rag-tool');
+      try {
+        this.toolRegistry.register(createRagTool(this.ragService));
+        this.toolRegistry.register(createRagIndexTool(this.ragService));
+      } catch { /* rag tool already registered */ }
+    }
+
+    await this.projectContext.detectProject();
+    const rules = this.projectRules || undefined;
+    this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+
+    // 注入历史对话上下文（如果通过 loadHistory 预加载了）
+    if (this.historyMessages.length > 0) {
+      for (const m of this.historyMessages) this.messages.push(m);
+      this.historyMessages = [];
+    }
   }
 
   /**
@@ -263,66 +337,9 @@ export class AgentLoop {
    * @yields AgentEvent（text / tool_start / tool_end / done / error / context_info 等），供 CLI/Desktop UI 订阅
    */
   async *run(userMessage: string | ContentBlock[]): AsyncGenerator<AgentEvent> {
-    // 首次调用时初始化 system prompt + 项目规则 + 安全配置
-    if (this.messages.length === 0) {
-      if (this.projectRules === null) {
-        try {
-          this.aitoolrc = await this.projectContext.loadAitoolrc();
-          this.projectRules = this.aitoolrc?.behavior || null;
-        } catch { }
-      }
-      // 安全规则自定义：从 .aitoolrc 注入额外允许的命令和路径
-      if (this.aitoolrc) {
-        if (this.aitoolrc.allowedCommands) {
-          for (const cmd of this.aitoolrc.allowedCommands) {
-            addAllowedCommand(cmd);
-          }
-        }
-        if (this.aitoolrc.allowedPaths) {
-          for (const p of this.aitoolrc.allowedPaths) {
-            addAllowedPath(p);
-          }
-        }
-      }
-
-      // MCP 服务器发现与工具注册
-      if (!this.mcpManager) {
-        this.mcpManager = new McpManager();
-        try {
-          const configs = this.mcpManager.loadServerConfigs(this.workspacePath);
-          if (configs.size > 0) {
-            const connected = await this.mcpManager.connectAll(configs);
-            if (connected.length > 0) {
-              const proxyTools = await this.mcpManager.getProxyToolDefs();
-              for (const tool of proxyTools) {
-                this.toolRegistry.register(tool);
-              }
-            }
-          }
-        } catch { /* MCP init failure is non-fatal */ }
-      }
-
-      // RAG 工具注册
-      if (this.ragService) {
-        const { createRagTool, createRagIndexTool } = await import('../tools/rag-tool');
-        try {
-          this.toolRegistry.register(createRagTool(this.ragService));
-          this.toolRegistry.register(createRagIndexTool(this.ragService));
-        } catch { /* rag tool already registered */ }
-      }
-
-      await this.projectContext.detectProject();
-      const rules = this.projectRules || undefined;
-      this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
-
-      // 注入历史对话上下文（如果通过 loadHistory 预加载了）
-      if (this.historyMessages.length > 0) {
-        for (const m of this.historyMessages) {
-          this.messages.push(m);
-        }
-        this.historyMessages = [];
-      }
-    }
+    // 首次调用时初始化（run() 与 executePlan() 共用，见 ensureInitialized）：
+    // system prompt + 项目规则 + MCP/RAG 工具 + 历史注入
+    await this.ensureInitialized();
 
     const userText = typeof userMessage === 'string' ? userMessage : userMessage.find((b) => b.type === 'text')?.text || '';
     this.lastUserMessage = userText;
@@ -354,21 +371,9 @@ export class AgentLoop {
         activeMessages = [...this.messages];
       }
     } else if (this.ragService && this.messages.length === 1) {
+      // 复用 injectRetrievalContext：注入历史对话 + 跨会话画像 + 过往任务（与 executePlan 一致）
       try {
-        const memResults = await this.ragService.searchConversation(
-          this.sessionId,
-          userText,
-          3,
-        );
-        if (memResults.length > 0) {
-          const memContext = memResults
-            .map((m) => `[Memory turn=${m.turnId}] ${m.summary}`)
-            .join('\n');
-          this.messages.push({
-            role: 'user',
-            content: `[Previous conversation context]\n${memContext}`,
-          });
-        }
+        await this.injectRetrievalContext(userText);
       } catch { /* memory retrieval failure is non-fatal */ }
 
       this.messages.push({ role: 'user', content: userMessage });
@@ -479,27 +484,23 @@ export class AgentLoop {
           }
 
           const tool = this.toolRegistry.get(toolName);
-          const riskLevel = tool?.riskLevel || 'safe';
-          const requiresApproval = tool?.requiresApproval || false;
+          const safeLevel = tool?.riskLevel || 'safe';
+          const needsApprove = tool?.requiresApproval || false;
+          const normalizedLevel: 'safe' | 'risky' | 'dangerous' = safeLevel === 'moderate' ? 'risky' : (safeLevel as 'safe' | 'risky' | 'dangerous');
 
-          yield { type: 'tool_start', toolCallId: tc.id, toolName, params, riskLevel, requiresApproval };
+          yield { type: 'tool_start', toolCallId: tc.id, toolName, params, riskLevel: safeLevel, requiresApproval: needsApprove };
 
-          // 工具执行超时保护
-          const timeoutMs = this.toolTimeout;
+          // 统一 HITL 工具门（§4.6/§4.8）：与 executePlan 共用 gateToolExecution，run() 直接模式也需确认
+          // extraSink：仅 contextComposer 模式下 activeMessages 与 this.messages 不同源，需同步写入（§复核修复）
+          const proceed = yield* this.gateToolExecution(
+            toolName, params, normalizedLevel, needsApprove, undefined, undefined,
+            this.contextComposer ? activeMessages : undefined,
+          );
+          if (!proceed) continue;
+
+          // 工具执行超时保护：复用 executeWithTimeout（与 runStepReAct 共用）
           try {
-            const result = await Promise.race([
-              this.toolRegistry.execute(toolName, params, {
-                workspacePath: this.workspacePath,
-                sessionId: this.sessionId,
-                requestApproval: this.requestApproval || (async () => true),
-              }),
-              new Promise<never>((_, reject) =>
-                setTimeout(
-                  () => reject(new Error(`工具 ${toolName} 执行超时 (${timeoutMs / 1000}s)`)),
-                  timeoutMs,
-                ),
-              ),
-            ]);
+            const result = await this.executeWithTimeout(toolName, params);
 
             yield { type: 'tool_end', toolCallId: tc.id, toolName, result };
 
@@ -606,6 +607,327 @@ export class AgentLoop {
   }
 
   /**
+   * 生成短随机 id（用于 interruptId 等），避免引入额外依赖。
+   */
+  private genId(): string {
+    return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  /**
+   * 带超时保护的工具执行（run() 与 runStepReAct() 共用，§6 去重）。
+   *
+   * 用 `Promise.race` 包裹 `toolRegistry.execute`：工具在 `toolTimeout` 毫秒内未返回则 reject，
+   * 由调用方 try/catch 降级为「工具失败」结果（避免 ReAct 循环被单个卡死工具无限阻塞）。
+   *
+   * @param toolName 工具名
+   * @param params 工具参数
+   * @returns 工具执行结果（成功/失败均含在 ToolResult 中）
+   */
+  private executeWithTimeout(toolName: string, params: Record<string, unknown>): Promise<ToolResult> {
+    return Promise.race([
+      this.toolRegistry.execute(toolName, params, {
+        workspacePath: this.workspacePath,
+        sessionId: this.sessionId,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`工具 ${toolName} 执行超时（${this.toolTimeout / 1000}s）`)),
+          this.toolTimeout,
+        ),
+      ),
+    ]);
+  }
+
+  /**
+   * 挂起当前执行，等待用户通过 `resolveInterrupt` 回传中断响应（HITL 中断-恢复，决策①，§4.6）。
+   *
+   * 返回 Promise 在用户响应到达时被 resolve；若超过 `interruptTimeoutMs`（断线/未响应），
+   * 自动 reject 并清理，避免 generator 永久挂起（§6 中断生命周期）。
+   *
+   * @param interruptId 中断唯一 id（回传锚点）
+   * @param stepId 锚定步骤（可选）
+   * @returns 用户响应（confirm/choice/input）
+   */
+  private awaitInterrupt(interruptId: string, stepId?: string): Promise<InterruptResponse> {
+    return new Promise<InterruptResponse>((resolve, reject) => {
+      this.pendingInterrupts.set(interruptId, { resolve, stepId });
+      const timer = setTimeout(() => {
+        if (this.pendingInterrupts.has(interruptId)) {
+          this.pendingInterrupts.delete(interruptId);
+          this.interruptTimers.delete(interruptId);
+          reject(new Error(`中断 ${interruptId} 等待用户响应超时`));
+        }
+      }, this.interruptTimeoutMs);
+      this.interruptTimers.set(interruptId, timer);
+    });
+  }
+
+  /**
+   * 解锁一个挂起的中断等待（由 Web 层收到 `interrupt_result` 后调用）。
+   *
+   * 解析响应并 resolve 对应 Promise，executePlan / runStepReAct 中的 `await this.awaitInterrupt(...)`
+   * 随即继续，响应经 `renderResponse` 转写为对话消息回流 LLM（记忆回流，G9）。
+   *
+   * @param interruptId 中断唯一 id
+   * @param resp 用户响应
+   * @returns 是否成功解锁（id 不存在返回 false）
+   */
+  resolveInterrupt(interruptId: string, resp: InterruptResponse): boolean {
+    const entry = this.pendingInterrupts.get(interruptId);
+    if (!entry) return false;
+    const timer = this.interruptTimers.get(interruptId);
+    if (timer) {
+      clearTimeout(timer);
+      this.interruptTimers.delete(interruptId);
+    }
+    this.pendingInterrupts.delete(interruptId);
+    entry.resolve(resp);
+    return true;
+  }
+
+  /**
+   * 记忆回流（G9，§4.6.2）：把用户对一次中断的响应转写为一条对话消息，
+   * 写入 `this.messages`，使后续 LLM 调用以更新后的上下文重新推理（而非简单放行工具）。
+   *
+   * @param resp 用户响应
+   * @param step 关联步骤（可选，仅用于 confirm 文案更具可读性）
+   * @returns 转写后的用户消息文本
+   */
+  private renderResponse(resp: InterruptResponse, step?: PlanStep): string {
+    switch (resp.kind) {
+      case 'confirm':
+        return resp.approved
+          ? `用户已授权执行${step ? `步骤「${step.description}」` : '该操作'}${resp.remember ? '（已记住本次会话授权）' : ''}。`
+          : `用户拒绝执行${step ? `步骤「${step.description}」` : '该操作'}${resp.reason ? `，原因：${resp.reason}` : ''}。`;
+      case 'choice':
+        return `用户选择了选项：${resp.optionId}。`;
+      case 'input':
+        // 凭证/密钥（mask）不回显明文，仅以占位提示回流
+        return resp.text && resp.text.length > 0 ? resp.text : '[已填写凭证]';
+      default:
+        return '[用户已响应]';
+    }
+  }
+
+  /**
+   * 生成高危操作的影响说明（§4.8，配合 InterruptCard 红色/琥珀警示）。
+   * 依据工具名 + 入参 + 风险等级推导「不可逆后果」，供工具级/步骤级 interrupt 透传。
+   * 不依赖 bash-tool 内部判定，自包含以减少跨模块耦合。
+   */
+  private describeImpact(
+    toolName: string,
+    params: Record<string, unknown>,
+    level: 'safe' | 'risky' | 'dangerous',
+  ): string | undefined {
+    if (level === 'safe') return undefined;
+    const prefix = level === 'dangerous' ? '⚠️ 高风险：' : '注意：';
+    const cmd = typeof params.command === 'string' ? params.command : '';
+    const path = typeof params.path === 'string'
+      ? params.path
+      : (typeof params.filePath === 'string' ? params.filePath : '');
+    if (toolName === 'bash' && cmd) {
+      if (/\brm\s+-rf|\brm\s+-r\b|mkfs|dd\s+if=|\btruncate\b/.test(cmd))
+        return prefix + `该命令可能不可逆地删除或破坏数据（${cmd.slice(0, 60)}）`;
+      if (/\bgit\s+push\b.*--force/.test(cmd))
+        return prefix + 'git push --force 会覆盖远端历史，可能导致他人提交丢失';
+      if (/\bchmod\b|\bchown\b/.test(cmd))
+        return prefix + '该命令将修改文件权限/归属，可能影响系统或应用运行';
+      return prefix + `即将在终端执行命令：${cmd.slice(0, 60)}${cmd.length > 60 ? '…' : ''}`;
+    }
+    if (toolName === 'delete_file')
+      return prefix + `将永久删除文件${path ? `（${path}）` : ''}，不可恢复`;
+    if ((toolName === 'write_file' || toolName === 'edit_file') && path && /\.env|secret|credential|token|password/i.test(path))
+      return prefix + `将写入含密钥/凭证的文件（${path}），请确认不含明文敏感信息`;
+    if (toolName === 'write_file' || toolName === 'edit_file')
+      return prefix + `将修改你的工作区文件${path ? `（${path}）` : ''}`;
+    return prefix + '此操作会修改你的工作区或执行外部命令';
+  }
+
+  /**
+   * 统一 HITL 工具门（§4.6 / §4.8）：executePlan 与 run() 两路径共用，杜绝双份审批逻辑。
+   *
+   * 决策：
+   *  - supervision='full'：每个工具调用前都确认；'risky-only'：risky 级也确认；dangerous 硬底线必确认；
+   *    requiresApproval（工具声明）默认确认。
+   *  - 非危险（safe/risky）且有未过期信任缓存 → 跳过中断直接放行（§4.8.2 信任渐进）。
+   *  - 用户授权且勾选「记住」→ 写入信任档案，后续同类自动放行。dangerous 永不放行。
+   *  - 用户拒绝 → 内部回填 tool 失败消息并 yield tool_end，返回 false（调用方 `continue` 跳过该 tool call），
+   *    响应经记忆回流（G9）转写为对话消息，下一轮 LLM 以更新上下文重推理。
+   *
+   * @param toolName 待执行工具名（透传给中断卡标题与信任档案键）
+   * @param params 工具入参（仅用于 describeImpact 推导高危影响说明，不修改）
+   * @param normalizedLevel 归一化后的风险等级（safe/risky/dangerous；moderate 已在调用方归一为 risky）
+   * @param needsApprove 工具自身声明的 requiresApproval（true 时无论风险等级都需确认）
+   * @param stepId 锚定步骤 id（可选，用于前端把中断卡挂到对应步骤节点）
+   * @param planId 所属计划 id（可选，用于前端锚定计划树）
+   * @returns true=放行执行；false=已拒绝（内部已处理回填，调用方应跳过该 tool call）
+   */
+  private async *gateToolExecution(
+    toolName: string,
+    params: Record<string, unknown>,
+    normalizedLevel: 'safe' | 'risky' | 'dangerous',
+    needsApprove: boolean,
+    stepId?: string,
+    planId?: string,
+    /** 额外的消息接收槽（§复核修复）：contextComposer 模式下 activeMessages 与 this.messages 是两份数组，
+     *  拒绝/响应需同步写入避免出现"LLM 看不到拒绝"的偏差；非 contextComposer 模式传 undefined 即可（二者同源） */
+    extraSink?: Message[],
+  ): AsyncGenerator<AgentEvent, boolean, unknown> {
+    const trustable = normalizedLevel !== 'dangerous';
+    const needsToolConfirm =
+      this.supervision === 'full'
+      || normalizedLevel === 'dangerous'
+      || needsApprove
+      || (this.supervision === 'risky-only' && normalizedLevel === 'risky');
+    // 已有未过期授权缓存 → 跳过中断、直接放行
+    if (needsToolConfirm && trustable) {
+      const mgr = getSessionManager();
+      if (mgr?.getTrustGrant(toolName, normalizedLevel, this.sessionId)) return true;
+    }
+    if (!needsToolConfirm) return true;
+
+    const interruptId = `it_tool_${toolName}_${this.genId()}`;
+    yield {
+      type: 'interrupt',
+      interruptId,
+      stepId,
+      planId,
+      kind: 'confirm',
+      title: `确认执行工具: ${toolName}`,
+      message: `即将执行 ${toolName}${normalizedLevel !== 'safe' ? `（风险等级：${normalizedLevel}）` : ''}，是否继续？`,
+      riskLevel: normalizedLevel,
+      impact: this.describeImpact(toolName, params, normalizedLevel),
+    } as AgentEvent;
+    let resp: InterruptResponse;
+    try {
+      resp = await this.awaitInterrupt(interruptId, stepId);
+    } catch {
+      // 超时/断线（§6 中断生命周期）：按拒绝处理，避免 generator 永久挂起
+      resp = { kind: 'confirm', approved: false, reason: '等待响应超时' };
+    }
+    // 记忆回流（G9）：把响应转写为对话消息，下一轮 LLM 以更新上下文重推理
+    const reflowText = this.renderResponse(resp);
+    this.messages.push({ role: 'user', content: reflowText });
+    if (extraSink) extraSink.push({ role: 'user', content: reflowText });
+    if (resp.kind === 'confirm' && !resp.approved) {
+      // 用户拒绝：回填工具失败结果并跳过该 tool call，交由 LLM 重新决策
+      const rejectMsg = {
+        role: 'tool' as const,
+        tool_call_id: '',
+        content: `错误: 用户拒绝执行工具 ${toolName}${resp.reason ? `：${resp.reason}` : ''}`,
+      };
+      this.messages.push(rejectMsg);
+      if (extraSink) extraSink.push(rejectMsg);
+      yield {
+        type: 'tool_end',
+        toolCallId: '',
+        toolName,
+        result: { success: false, output: '', error: '用户拒绝执行' },
+      } as AgentEvent;
+      return false;
+    }
+    // 用户授权非硬底线操作且勾选「记住」→ 写入信任档案（§4.8.2 信任渐进；仅显式放权才保存）
+    if (trustable && resp.kind === 'confirm' && resp.approved && resp.remember) {
+      getSessionManager()?.saveTrustGrant({
+        sessionId: this.sessionId,
+        toolName,
+        riskClass: normalizedLevel,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * 检索增强注入（§4.7 G10 / 越用越理解用户）：
+   * 在「计划生成前 / 每步开始前」把相关上下文以一条合成 user 消息注入 `this.messages`，
+   * 使 LLM 能看到历史对话、跨会话用户画像、过往任务。复用 run() 经典模式的做法，
+   * 不重建 system prompt，避免与 contextComposer 重复。
+   *
+   * 成本护栏（§4.7.2 ③）：仅在此一次性注入（不每 token 检索）；各检索失败均非致命。
+   *
+   * @param userText 当前用户问题/任务目标（作为检索 query）
+   */
+  private async injectRetrievalContext(userText: string): Promise<void> {
+    if (!this.ragService) return;
+    try {
+      const parts: string[] = [];
+
+      // ① 本会话历史对话召回（已存在的 searchConversation）
+      const memResults = await this.ragService.searchConversation(this.sessionId, userText, 3);
+      if (memResults.length > 0) {
+        parts.push(
+          '[Previous conversation context]\n' +
+          memResults.map((m) => `[Memory turn=${m.turnId}] ${m.summary}`).join('\n'),
+        );
+      }
+
+      // ② 跨会话用户画像（G1 规划推理 + 中断反馈沉淀，§4.7.2 ②）
+      const profileResults = await this.ragService.searchUserProfile(userText, 3);
+      if (profileResults.length > 0) {
+        parts.push(
+          '[User profile (learned from past sessions)]\n' +
+          profileResults.map((p) => `- (${p.kind}) ${p.summary}`).join('\n'),
+        );
+      }
+
+      // ③ 过往任务步骤召回（双写集合，§4.7.2 ①）
+      const taskResults = await this.ragService.searchTaskSteps(userText, 3);
+      if (taskResults.length > 0) {
+        parts.push(
+          '[Related past tasks]\n' +
+          taskResults.map((t) => `- ${t.summary}`).join('\n'),
+        );
+      }
+
+      if (parts.length > 0) {
+        this.messages.push({ role: 'user', content: parts.join('\n\n') });
+      }
+    } catch {
+      /* 检索失败非致命，降级为空上下文继续 */
+    }
+  }
+
+  /**
+   * 把一条用户画像写入跨会话 `user_profile` 集合（best-effort，不阻塞主流程）。
+   * 来源：G1 规划推理、用户中断响应（拒绝/选择/补充）等（§4.7.2 ②）。
+   *
+   * @param kind 画像来源类别
+   * @param text 待沉淀的画像文本
+   */
+  private recordUserProfile(
+    kind: UserProfileEntry['kind'],
+    text: string,
+  ): void {
+    if (!this.ragService || !text) return;
+    this.ragService
+      .indexUserProfile([{ kind, text, sessionId: this.sessionId, timestamp: Date.now() }])
+      .catch(() => { /* 画像写入失败不影响主流程 */ });
+  }
+
+  /**
+   * 双写一条任务步骤到 `task_steps` 向量集合（best-effort）。
+   * 与结构化落库（task_steps 表）形成双写，供后续会话召回（§4.7.2 ①）。
+   */
+  private recordTaskStep(
+    planId: string,
+    step: PlanStep,
+    sessionId: string,
+    status: string,
+  ): void {
+    if (!this.ragService) return;
+    this.ragService
+      .indexTaskStep([{
+        planId,
+        stepId: step.id,
+        sessionId,
+        title: step.description,
+        description: step.expectedOutcome || step.description,
+        status,
+      }])
+      .catch(() => { /* 任务索引失败不影响主流程 */ });
+  }
+
+  /**
    * 按计划逐步执行任务。
    * 每个步骤内运行独立的 ReAct 子循环，失败时重试+换方式。
    */
@@ -618,54 +940,12 @@ export class AgentLoop {
     const maxAlternativeRetries = 1;
     const completedStepSummaries: Array<{ title: string; summary: string }> = [];
 
-    // 1. 确保初始化
-    if (this.messages.length === 0) {
-      if (this.projectRules === null) {
-        try {
-          this.aitoolrc = await this.projectContext.loadAitoolrc();
-          this.projectRules = this.aitoolrc?.behavior || null;
-        } catch { }
-      }
-      if (this.aitoolrc) {
-        if (this.aitoolrc.allowedCommands) {
-          for (const cmd of this.aitoolrc.allowedCommands) addAllowedCommand(cmd);
-        }
-        if (this.aitoolrc.allowedPaths) {
-          for (const p of this.aitoolrc.allowedPaths) addAllowedPath(p);
-        }
-      }
-      if (!this.mcpManager) {
-        this.mcpManager = new McpManager();
-        try {
-          const configs = this.mcpManager.loadServerConfigs(this.workspacePath);
-          if (configs.size > 0) {
-            const connected = await this.mcpManager.connectAll(configs);
-            if (connected.length > 0) {
-              const proxyTools = await this.mcpManager.getProxyToolDefs();
-              for (const tool of proxyTools) this.toolRegistry.register(tool);
-            }
-          }
-        } catch { }
-      }
-      if (this.ragService) {
-        const { createRagTool, createRagIndexTool } = await import('../tools/rag-tool');
-        try {
-          this.toolRegistry.register(createRagTool(this.ragService));
-          this.toolRegistry.register(createRagIndexTool(this.ragService));
-        } catch { }
-      }
-      await this.projectContext.detectProject();
-      const rules = this.projectRules || undefined;
-      this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+    // 1. 确保初始化（与 run() 共用，见 ensureInitialized）：system prompt + 项目规则 + MCP/RAG 工具 + 历史注入
+    await this.ensureInitialized();
 
-      // 注入历史对话上下文
-      if (this.historyMessages.length > 0) {
-        for (const m of this.historyMessages) {
-          this.messages.push(m);
-        }
-        this.historyMessages = [];
-      }
-    }
+    // 检索增强（§4.7 G10）：计划执行前注入历史对话 / 跨会话用户画像 / 过往任务，
+    // 使 agent 越用越理解用户（executePlan 此前完全不检索，是「不理解用户」的根因）。
+    await this.injectRetrievalContext(userMessage);
 
     this.lastUserMessage = userMessage;
     this.state = { ...this.state, turns: 1, status: 'thinking' };
@@ -687,6 +967,16 @@ export class AgentLoop {
     };
 
     // 2. 逐步执行（支持依赖排序：未满足依赖的步骤移到队尾）
+    // HITL 中断裁决器（决策①下沉 core）：复用 AutoConfirmGate，按 supervision 判定步骤是否需确认。
+    const confirmGate = new AutoConfirmGate(
+      {
+        mode: 'plan',
+        autoConfirm: { safeOperations: true, destructiveOperations: false, complexityThreshold: 5 },
+        interrupt: { enabled: true, atAnyStep: true },
+        evaluate: { autoSuggest: false, maxIterations: 3 },
+      },
+      this.supervision,
+    );
     let skippedInRow = 0;
     for (let i = 0; i < plan.steps.length; i++) {
       const step = plan.steps[i];
@@ -706,6 +996,63 @@ export class AgentLoop {
       }
       skippedInRow = 0;
 
+      // === HITL 步骤级中断-恢复（决策①，§4.6）===
+      // 用 AutoConfirmGate 判定该步是否需确认：supervision='step' 每步确认、'risky-only' 仅危险、'full' 每步+工具级。
+      // 危险步骤（硬底线 CONFIRM）无论档位都中断。首个 interrupt 即同时承担「计划级确认」，
+      // 替代已移除的 Web 前置 task_plan_confirm 门。
+      const needsStepConfirm = confirmGate.shouldInterruptPlanStep(step, this.supervision);
+      if (needsStepConfirm) {
+        const interruptId = `it_${plan.id}_${step.id}_${this.genId()}`;
+        const stepImpact = step.safety === 'safe'
+          ? undefined
+          : `${(step.safety === 'dangerous' ? '⚠️ 高风险：' : '注意：')}执行步骤「${step.description}」将运行工具并可能修改你的工作区/数据，请确认后果。`;
+        yield {
+          type: 'interrupt',
+          interruptId,
+          stepId: step.id,
+          planId: plan.id,
+          kind: 'confirm',
+          title: `执行步骤 ${i + 1}: ${step.description}`,
+          message: step.expectedOutcome || step.description,
+          riskLevel: step.safety,
+          impact: stepImpact,
+        } as AgentEvent;
+        let resp: InterruptResponse;
+        try {
+          resp = await this.awaitInterrupt(interruptId, step.id);
+        } catch {
+          // 超时/断线（§6 中断生命周期）：按拒绝处理，避免 generator 永久挂起
+          resp = { kind: 'confirm', approved: false, reason: '等待响应超时' };
+        }
+        // 记忆回流（G9）：把响应转写为对话消息，下一轮 LLM 以更新上下文重新推理（而非简单放行工具）
+        const responseText = this.renderResponse(resp, step);
+        this.messages.push({ role: 'user', content: responseText });
+        // 越用越理解用户（§4.7.2 ②）：用户的中断响应（拒绝/选择/补充）沉淀为跨会话画像
+        this.recordUserProfile('interrupt_feedback', responseText);
+        // 用户拒绝执行：标记该步及后续为跳过并暂停，交回用户；拒绝已回流 LLM，用户后续可重新描述
+        if (resp.kind === 'confirm' && !resp.approved) {
+          step.status = 'skipped';
+          yield {
+            type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
+            status: 'skipped', detail: `用户拒绝执行: ${resp.reason || '未提供原因'}`,
+          };
+          for (let j = i + 1; j < plan.steps.length; j++) {
+            const remaining = plan.steps[j];
+            remaining.status = 'skipped';
+            yield {
+              type: 'task_step', planId: plan.id, stepId: remaining.id, stepIndex: j,
+              status: 'skipped', detail: '用户拒绝前序步骤，计划已暂停',
+            };
+          }
+          yield {
+            type: 'task_pause', planId: plan.id, stepId: step.id,
+            reason: 'user_declined', message: resp.reason || '用户拒绝执行该步骤',
+          };
+          this.state = { ...this.state, status: 'paused' };
+          return;
+        }
+      }
+
       yield {
         type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
         status: 'running',
@@ -718,7 +1065,7 @@ export class AgentLoop {
       for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
         const msgCountBefore = this.messages.length;
         try {
-          const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false);
+          const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false, plan.id);
           let iterResult = await iter.next();
           while (!iterResult.done) {
             yield iterResult.value;
@@ -752,7 +1099,7 @@ export class AgentLoop {
         for (let altAttempt = 0; altAttempt < maxAlternativeRetries; altAttempt++) {
           const msgCountBefore = this.messages.length;
           try {
-            const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true);
+            const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true, plan.id);
             let iterResult = await iter.next();
             while (!iterResult.done) {
               yield iterResult.value;
@@ -774,6 +1121,11 @@ export class AgentLoop {
             lastError = err instanceof Error ? err.message : String(err);
           }
         }
+      }
+
+      // 双写（§4.7.2 ①）：步骤成功完成后派生嵌入写入 zvec task_steps 集合，供后续会话召回「用户做过什么」
+      if (success) {
+        this.recordTaskStep(plan.id, step, this.sessionId, 'completed');
       }
 
       // Phase 3: 彻底失败 — 标记剩余步骤为 skipped
@@ -862,9 +1214,20 @@ export class AgentLoop {
   }
 
   /**
-   * 执行单个步骤的 ReAct 子循环。
-   * 共享 AgentLoop 的工具注册表、LLM provider、messages 历史。
-   * 作为异步生成器逐块 yield AgentEvent，实现流式输出。
+   * 执行单个步骤的 ReAct 子循环（executePlan 每步调用一次）。
+   *
+   * 共享 AgentLoop 的工具注册表、LLM provider、messages 历史；作为异步生成器逐块
+   * yield AgentEvent，实现流式输出。每个步骤独立跑一个 mini-ReAct，失败时由 executePlan
+   * 触发「同方式重试 / 换方式重试」（见 useAlternative）。
+   *
+   * @param userMessage 原始用户任务（仅首步作为 user 消息注入，其余步注入步骤指引）
+   * @param step 当前计划步骤（含描述/预期成果/安全等级）
+   * @param stepIndex 步骤序号（0 起），用于构造步骤级 system 提示与进度文案
+   * @param totalSteps 计划总步数，用于「步骤 N/总步数」展示
+   * @param maxTurns 本步骤内最大推理轮次上限（防止单个步骤死循环）
+   * @param useAlternative 是否进入「换方式重试」模式（true 时追加 altHint 让 LLM 换工具/思路）
+   * @param planId 所属计划 id（透传给工具级 HITL 中断，便于前端锚定到计划树）
+   * @returns 本步骤的结构化产出：summary 摘要（用于任务完成报告）+ output 完整输出
    */
   private async *runStepReAct(
     userMessage: string,
@@ -873,6 +1236,7 @@ export class AgentLoop {
     totalSteps: number,
     maxTurns: number,
     useAlternative: boolean,
+    planId?: string,
   ): AsyncGenerator<AgentEvent, { summary: string; output: string }> {
     const altHint = useAlternative
       ? '之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。'
@@ -892,13 +1256,15 @@ export class AgentLoop {
       ].filter(Boolean).join('\n'),
     };
 
-    this.messages.push(stepCtx);
+    // 将步骤聚焦指令并入 user 消息（§复核修复：避免反复 push system 角色消息造成多 system 堆积，
+    // 且部分 provider 只认首条 system 会使"聚焦本步"指令失效；并入 user 可被所有 provider 正常接收）
+    const stepFocus = stepCtx.content;
     if (stepIndex === 0) {
-      this.messages.push({ role: 'user', content: userMessage });
+      this.messages.push({ role: 'user', content: `${stepFocus}\n\n${userMessage}` });
     } else {
       this.messages.push({
         role: 'user',
-        content: `继续执行步骤 ${stepIndex + 1}: "${step.description}"。\n${step.expectedOutcome ? `目标: ${step.expectedOutcome}` : ''}`,
+        content: `继续执行步骤 ${stepIndex + 1}: "${step.description}"。\n${step.expectedOutcome ? `目标: ${step.expectedOutcome}` : ''}\n\n${stepFocus}`,
       });
     }
 
@@ -963,23 +1329,23 @@ export class AgentLoop {
           toolCallId: tc.id,
           toolName,
           params,
-          riskLevel: safeLevel as AgentEvent extends { type: 'tool_start' } ? any : any,
+          riskLevel: safeLevel,
           requiresApproval: needsApprove,
-        } as any;
+        };
 
-        const startTime = Date.now();
-        let toolResult: { success: boolean; output: string; error?: string };
+        // === HITL 工具级中断-恢复（§4.6 / §4.8）===
+        // supervision='full'：每个工具调用前都确认；危险工具（硬底线 CONFIRM）/requiresApproval 默认中断；
+        // 'risky-only'：risky 级工具也中断。拒绝则作为工具失败结果回填并跳过该 tool call（记忆回流，G9）。
+        // 注意：工具 riskLevel 用 RiskLevel('moderate')，计划步骤用 'risky'——此处归一化 moderate→risky（§4.8.3 类型统一方向）。
+        const normalizedLevel: 'safe' | 'risky' | 'dangerous' = safeLevel === 'moderate' ? 'risky' : (safeLevel as 'safe' | 'risky' | 'dangerous');
+        // 统一 HITL 工具门（§4.6/§4.8）：supervision 粒度 + 信任渐进 + 记忆回流；
+        // 拒绝则内部已回填 tool 失败消息并 yield tool_end，返回 false → 跳过该 tool call。
+        const proceed = yield* this.gateToolExecution(toolName, params, normalizedLevel, needsApprove, step.id, planId);
+        if (!proceed) continue;
+
+        let toolResult: ToolResult;
         try {
-          toolResult = await Promise.race([
-            this.toolRegistry.execute(toolName, params, {
-              workspacePath: this.workspacePath,
-              sessionId: this.sessionId,
-              requestApproval: this.requestApproval || (async () => true),
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`工具 ${toolName} 超时`)), this.toolTimeout),
-            ),
-          ]);
+          toolResult = await this.executeWithTimeout(toolName, params);
         } catch (timeoutErr: unknown) {
           const msg = timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
           toolResult = { success: false, output: '', error: msg };
@@ -998,7 +1364,7 @@ export class AgentLoop {
           toolCallId: tc.id,
           toolName,
           result: toolResult,
-        } as any;
+        };
       }
     }
 
