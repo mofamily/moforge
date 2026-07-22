@@ -439,15 +439,16 @@ export function validatePath(
   const resolved = path.resolve(filePath);
   const workspace = path.resolve(workspaceRoot);
 
-  // 始终禁止操作系统关键路径
-  const forbiddenPaths = [
-    "/etc",
-    "/boot",
-    "/sys",
-    "/proc",
-    "/dev",
-    "/root/.ssh",
-  ];
+  // 始终禁止操作系统关键路径（按平台区分，确保 Windows 下同样生效）
+  const forbiddenPaths =
+    process.platform === "win32"
+      ? [
+          "C:\\Windows",
+          "C:\\Program Files",
+          "C:\\Program Files (x86)",
+          "C:\\ProgramData",
+        ]
+      : ["/etc", "/boot", "/sys", "/proc", "/dev", "/root/.ssh"];
   if (forbiddenPaths.some((fp) => resolved.startsWith(fp))) {
     return {
       allowed: false,

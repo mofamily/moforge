@@ -65,8 +65,14 @@ describe('SecurityManager', () => {
     });
 
     it('禁止系统关键路径', () => {
-      expect(validatePath('/etc/passwd', 'read', '/workspace').allowed).toBe(false);
-      expect(validatePath('/boot/grub.cfg', 'read', '/workspace').allowed).toBe(false);
+      if (process.platform === 'win32') {
+        // Windows 关键系统路径
+        expect(validatePath('C:\\Windows\\System32\\config\\SAM', 'read', 'C:\\workspace').allowed).toBe(false);
+        expect(validatePath('C:\\Windows\\bootmgr', 'read', 'C:\\workspace').allowed).toBe(false);
+      } else {
+        expect(validatePath('/etc/passwd', 'read', '/workspace').allowed).toBe(false);
+        expect(validatePath('/boot/grub.cfg', 'read', '/workspace').allowed).toBe(false);
+      }
     });
 
     it('白名单模式下拒绝工作空间外路径', () => {
