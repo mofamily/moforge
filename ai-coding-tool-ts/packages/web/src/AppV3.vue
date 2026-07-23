@@ -52,7 +52,7 @@
  * 右侧 RightPanelV3（任务拆分/变更记录/通知）；托管设置面板、新建任务弹窗与
  * 任务右键菜单。启动即初始化 Agent、加载设置与会话、清理无效任务。
  */
-import { ref, computed, watch, onMounted, onUnmounted } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, provide } from "vue";
 import SidebarV3 from "./components/SidebarV3.vue";
 import ChatPanelV3 from "./components/ChatPanelV3.vue";
 import RightPanelV3 from "./components/RightPanelV3.vue";
@@ -82,6 +82,10 @@ const projectStore = useProjectStore();
 const taskMetaStore = useTaskMetaStore();
 const sessionStore = useSessionStore();
 const agent = useAgent();
+
+// M1 去重：V3 终态下中断卡由对话区（ChatPanelV3，问题3/§4.3）唯一内联渲染，
+// 通知后代组件（TaskStepNode / GlobalHitlArea）不再重复挂卡。
+provide("hitlInlineInChat", true);
 
 const createModalVisible = ref(false);
 const selectedTaskId = ref<string>();

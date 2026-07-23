@@ -52,6 +52,8 @@ export interface AppSettings {
     /** 最大迭代次数 */
     maxIterations: number;
   };
+  /** 问题4/§4.4：权限预设档位（autonomous=只中断硬底线 / balanced=默认中断删推 / cautious=中断中危+ / strict=每个都问） */
+  permissionPreset: 'autonomous' | 'balanced' | 'cautious' | 'strict';
 }
 
 /**
@@ -61,7 +63,8 @@ export interface AppSettings {
 export const useSettingsStore = defineStore("settings", () => {
   const isOpen = ref(false);
   const initialized = ref(false);
-  const uiVersion = ref<string>(localStorage.getItem("ai-tool-ui-version") || "v1");
+  // P1：默认 UI 版本改为 V3 终态（index.html 入口现已指向 main-v3.ts；旧默认值 'v1' 会导致打开即见 V1 旧布局）
+  const uiVersion = ref<string>(localStorage.getItem("ai-tool-ui-version") || "v3");
 
   const settings = ref<AppSettings>({
     activeProvider: "deepseek",
@@ -112,6 +115,7 @@ export const useSettingsStore = defineStore("settings", () => {
       autoSuggest: true,
       maxIterations: 3,
     },
+    permissionPreset: 'balanced',
   });
 
   const activeProvider = computed(() =>
@@ -230,6 +234,31 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
+  /** 问题8/§4.8：从后端拉取指定 Provider 的可用模型列表 */
+  const availableModels = ref<{ id: string; name: string; isVision?: boolean }[]>([]);
+
+  async function fetchModels(providerId?: string) {
+    const pid = providerId || settings.value.activeProvider;
+    if (!pid) return;
+    try {
+      const res = await fetch(`/api/config/models?providerId=${encodeURIComponent(pid)}`);
+      if (res.ok) {
+        const data = await res.json();
+        availableModels.value = data.models || [];
+      }
+    } catch {
+      // 静默兜底
+    }
+  }
+
+  /** 问题8/§4.8：切换模型（更新 provider.model） */
+  function setActiveModel(modelId: string) {
+    const provider = activeProvider.value;
+    if (provider) {
+      updateProvider(provider.id, { model: modelId });
+    }
+  }
+
   return {
     isOpen,
     initialized,
@@ -237,6 +266,7 @@ export const useSettingsStore = defineStore("settings", () => {
     settings,
     activeProvider,
     apiKey,
+    availableModels,
     loadFromServer,
     saveToServer,
     openSettings,
@@ -249,5 +279,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setActiveProvider,
     setUiVersion,
     updateProvider,
+    fetchModels,
+    setActiveModel,
   };
 });

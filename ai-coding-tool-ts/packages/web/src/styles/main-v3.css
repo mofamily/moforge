@@ -65,6 +65,11 @@
   box-sizing: border-box;
 }
 
+/* P2：补全全局高度链（根因 C），确保任何 height:100% 子链都有父级高度可依赖 */
+html, body, #app {
+  height: 100%;
+}
+
 body {
   font-family: var(--font-sans);
   background: var(--bg-tertiary);

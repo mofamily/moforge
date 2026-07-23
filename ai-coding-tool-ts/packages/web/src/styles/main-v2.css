@@ -67,6 +67,11 @@
   box-sizing: border-box;
 }
 
+/* P2：补全全局高度链（根因 C） */
+html, body, #app {
+  height: 100%;
+}
+
 body {
   font-family: var(--font-sans);
   background: var(--bg-tertiary);

@@ -15,7 +15,7 @@
     </div>
 
     <div class="cp-body">
-      <div class="cp-messages" ref="scrollRef">
+      <div class="cp-messages" ref="scrollRef" @scroll="onScroll" @keydown="onKeydown" tabindex="0">
         <div v-if="!chatStore.messages.length" class="cp-empty">
           <el-icon :size="40"><ChatDotRound /></el-icon>
           <p>开始与 WorkBuddy 对话吧</p>
@@ -57,6 +57,32 @@
         <div v-if="agent.isRunning.value" class="cp-running-hint">
           <el-icon class="is-loading"><Loading /></el-icon> Agent 正在执行…
         </div>
+
+        <!-- 问题3/§4.3：HITL 中断卡在对话区渲染 — 用户无需翻右栏/右下浮窗即可确认 -->
+        <InterruptCard
+          v-if="taskStore.pendingInterrupt"
+          :interrupt="taskStore.pendingInterrupt"
+          class="cp-interrupt-inline"
+        />
+
+        <!-- 问题12/§4.12：对话区内联步骤视图 — 最近 5 步进度，用户无需翻右栏 -->
+        <InlineStepView
+          v-for="step in recentSteps"
+          :key="step.id"
+          :step="step"
+        />
+
+        <!-- 问题13/§4.13：浮动跳顶/跳底按钮（仅需要时出现，smooth scroll） -->
+        <transition name="cp-fade">
+          <div v-if="showJumpTop" class="cp-jump-btn cp-jump-top" @click="jumpToTop" title="跳到顶部 (Ctrl+Home)">
+            <el-icon><Top /></el-icon>
+          </div>
+        </transition>
+        <transition name="cp-fade">
+          <div v-if="showJumpBottom" class="cp-jump-btn cp-jump-bottom" @click="jumpToBottom" title="跳到底部 (Ctrl+End)">
+            <el-icon><Bottom /></el-icon>
+          </div>
+        </transition>
       </div>
 
       <ChatHistoryPanel
@@ -76,7 +102,7 @@
         workspace-readonly
         :running="agent.isRunning.value"
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
-        @send="(c: string) => onSend(c)"
+        @send="(c: string, imgs?: { dataUrl: string }[]) => onSend(c, imgs)"
         @stop="agent.cancelRequest()"
         @update:model-id="(v: string) => settingsStore.setActiveProvider(v)"
         @pick-workspace="workspacePickerVisible = true"
@@ -99,9 +125,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from "vue";
+import { ref, computed, watch, nextTick, onMounted } from "vue";
 import { ElMessage } from "element-plus";
-import { ChatDotRound, Clock, Download, Loading } from "@element-plus/icons-vue";
+import { ChatDotRound, Clock, Download, Loading, Top, Bottom } from "@element-plus/icons-vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import MessageActionMenu from "./MessageActionMenu.vue";
 import ChatHistoryPanel from "./ChatHistoryPanel.vue";
@@ -110,10 +136,13 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import WorkspacePicker from "./WorkspacePicker.vue";
 import ExportDialog from "./ExportDialog.vue";
 import WorkspaceIndicator from "./WorkspaceIndicator.vue";
+import InterruptCard from "./InterruptCard.vue";
+import InlineStepView from "./InlineStepView.vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
+import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 
 /**
@@ -127,6 +156,7 @@ const chatStore = useChatStore();
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
+const taskStore = useTaskStore();
 const agent = useAgent();
 
 const scrollRef = ref<HTMLElement>();
@@ -134,12 +164,31 @@ const historyOpen = ref(false);
 const workspacePickerVisible = ref(false);
 const exportOpen = ref(false);
 
-const modelOptions = computed(() =>
-  (settingsStore.settings?.providers || []).map((p: { id: string; name: string }) => ({
+// 问题13/§4.13：智能贴底 — 用户在底部时新消息自动滚底，翻看历史时不打断
+const isPinnedToBottom = ref(true);
+// 问题13/§4.13：跳顶/跳底按钮显隐（仅需要时出现）
+const showJumpTop = ref(false);
+const showJumpBottom = ref(false);
+
+// 问题8/§4.8：组件挂载时拉取当前 Provider 的模型列表
+onMounted(() => {
+  settingsStore.fetchModels();
+});
+// 问题8/§4.8：切换 Provider 时重新拉取模型列表
+watch(() => settingsStore.settings.activeProvider, (pid) => {
+  if (pid) settingsStore.fetchModels(pid);
+});
+
+const modelOptions = computed(() => {
+  // 问题8/§4.8：优先显示后端拉取的模型列表（含模型名），回退到 Provider 列表
+  if (settingsStore.availableModels.length > 0) {
+    return settingsStore.availableModels.map((m) => ({ id: m.id, name: m.name }));
+  }
+  return (settingsStore.settings?.providers || []).map((p: { id: string; name: string; model?: string }) => ({
     id: p.id,
-    name: p.name,
-  }))
-);
+    name: p.model ? `${p.name} (${p.model})` : p.name,
+  }));
+});
 
 const currentSessionName = computed(() => {
   const s = sessionStore.sessions.find((x) => x.id === sessionStore.activeSessionId);
@@ -150,10 +199,46 @@ const activeToolCalls = computed(() =>
   chatStore.activeToolCalls.map((t) => ({ id: t.id, name: t.name, status: t.status }))
 );
 
-/** 新消息到达自动滚动到底部 */
+/** 问题12/§4.12：对话区内联步骤 — 最近 5 步（执行中+刚完成），避免对话区被刷满 */
+const recentSteps = computed(() => {
+  const steps = taskStore.steps;
+  // 优先显示 running，其次最近完成的，最多 5 步
+  const running = steps.filter((s) => s.status === "running");
+  const recent = steps.filter((s) => s.status !== "running" && s.status !== "pending").slice(-5);
+  return [...running, ...recent].slice(-5);
+});
+
+/** 问题13/§4.13：滚动事件 — 记录贴底状态 + 控制跳顶/跳底按钮显隐 */
+function onScroll() {
+  const el = scrollRef.value;
+  if (!el) return;
+  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  isPinnedToBottom.value = distFromBottom < 50;
+  showJumpTop.value = el.scrollTop > 200;
+  showJumpBottom.value = distFromBottom > 200;
+}
+
+/** 问题13/§4.13：smooth 跳顶/跳底 */
+function jumpToTop() {
+  scrollRef.value?.scrollTo({ top: 0, behavior: "smooth" });
+}
+function jumpToBottom() {
+  const el = scrollRef.value;
+  if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+}
+
+/** 问题13/§4.13：键盘快捷键 Cmd/Ctrl+Home/End */
+function onKeydown(e: KeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.key === "Home") { e.preventDefault(); jumpToTop(); }
+  else if (e.key === "End") { e.preventDefault(); jumpToBottom(); }
+}
+
+/** 新消息到达自动滚动到底部 — 仅当用户在底部时（智能贴底，不打断翻看历史） */
 watch(
   () => chatStore.messages.length,
   () => {
+    if (!isPinnedToBottom.value) return;
     nextTick(() => {
       const el = scrollRef.value;
       if (el) el.scrollTop = el.scrollHeight;
@@ -161,9 +246,9 @@ watch(
   }
 );
 
-/** 发送用户消息（V3 复用 useAgent.sendMessage） */
-async function onSend(content: string) {
-  await agent.sendMessage(content);
+/** 发送用户消息（V3 复用 useAgent.sendMessage，问题10/§4.10 支持图片） */
+async function onSend(content: string, images?: { dataUrl: string }[]) {
+  await agent.sendMessage(content, images);
 }
 
 /** 重新生成：复用 useAgent.regenerate（以最近一次用户消息重发） */
@@ -324,5 +409,49 @@ function scrollToMessage(messageId: string) {
   padding: 12px 20px 16px;
   display: flex;
   justify-content: center;
+}
+
+/* 问题13/§4.13：浮动跳顶/跳底按钮 */
+.cp-jump-btn {
+  position: absolute;
+  right: 16px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg-elevated, var(--bg-input));
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: opacity 0.2s;
+  z-index: 10;
+  color: var(--text-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+.cp-jump-btn:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.cp-jump-top {
+  top: 12px;
+}
+.cp-jump-bottom {
+  bottom: 12px;
+}
+/* 问题3/§4.3：对话区内联 InterruptCard 样式（贴左对齐 assistant，微微高亮） */
+.cp-interrupt-inline {
+  margin: 8px 0;
+  align-self: flex-start;
+  max-width: 85%;
+}
+
+.cp-fade-enter-active, .cp-fade-leave-active {
+  transition: opacity 0.2s;
+}
+.cp-fade-enter-from, .cp-fade-leave-to {
+  opacity: 0;
 }
 </style>
