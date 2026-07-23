@@ -69,6 +69,8 @@ const isMax = ref(false);
 const loading = ref(false);
 const error = ref("");
 const dragging = ref(false);
+/** 是否处于缩放中（控制四角缩放手柄显隐，§18.6.8 修复：此前该 ref 缺失导致手柄永不渲染） */
+const resizing = ref(false);
 let dragStartX = 0;
 let dragStartY = 0;
 let dragStartW = 0;
@@ -141,6 +143,22 @@ function toggleMaximize() {
   isMax.value = !isMax.value;
 }
 
+// 缩放监听（提升为组件作用域，便于 onUnmounted 统一解绑，M3/§18.6.8）
+let resizeActive = false;
+function onResize(ev: MouseEvent) {
+  if (!resizeActive) return;
+  const dx = ev.clientX - dragStartX;
+  const dy = ev.clientY - dragStartY;
+  w.value = Math.max(300, dragStartW + dx);
+  h.value = Math.max(200, dragStartH + dy);
+}
+function stopResize() {
+  resizeActive = false;
+  resizing.value = false;
+  document.removeEventListener("mousemove", onResize);
+  document.removeEventListener("mouseup", stopResize);
+}
+
 /** 四角缩放：按方向计算增量并设定最小宽高。 */
 function startResize(_dir: string, e: MouseEvent) {
   if (isMax.value) return;
@@ -150,27 +168,17 @@ function startResize(_dir: string, e: MouseEvent) {
   dragStartH = h.value;
   dragStartLeft = x.value;
   dragStartTop = y.value;
-
-  const onResize = (ev: MouseEvent) => {
-    const dx = ev.clientX - dragStartX;
-    const dy = ev.clientY - dragStartY;
-    w.value = Math.max(300, dragStartW + dx);
-    h.value = Math.max(200, dragStartH + dy);
-  };
-
-  const stopResize = () => {
-    document.removeEventListener("mousemove", onResize);
-    document.removeEventListener("mouseup", stopResize);
-  };
-
+  resizeActive = true;
+  resizing.value = true;
   document.addEventListener("mousemove", onResize);
   document.addEventListener("mouseup", stopResize);
   e.preventDefault();
 }
 
-// 卸载时确保移除可能残留的全局拖拽监听，避免内存泄漏。
+// 卸载时确保移除可能残留的全局拖拽/缩放监听，避免内存泄漏（M3，§18.6.8）。
 onUnmounted(() => {
   stopDrag();
+  stopResize();
 });
 </script>
 

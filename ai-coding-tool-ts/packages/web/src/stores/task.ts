@@ -200,8 +200,24 @@ export const useTaskStore = defineStore("task", () => {
     steps.value = Array.from(byId.values());
   }
 
-  /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划 */
+  /** 仅清空「临时推理/中断」状态（不碰 plan/steps/simpleTaskDone），用于切会话前防止跨会话串状态（H5，§18.6.5） */
+  function clearTransient() {
+    thinkings.value = {};
+    summary.value = null;
+    pendingInterrupt.value = null;
+    planSteps.value = [];
+    steps.value = [];
+    paused.value = false;
+    pauseReason.value = "";
+    pauseMessage.value = "";
+    planConfirming.value = false;
+  }
+
+  /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划。
+   *  关键修复（H5，§18.6.5）：先 clearTransient() 清除上一会话残留的推理/中断，再填充新会话数据，
+   *  避免 A 会话的「深度思考 + 挂起 HITL」泄漏到 B 会话。 */
   function hydratePlan(planInfo: { planId: string; status: string } | null, stepsList: TaskStepItem[] = [], simpleTaskDoneFlag = false) {
+    clearTransient();
     plan.value = planInfo ? { planId: planInfo.planId, status: planInfo.status } : null;
     steps.value = stepsList;
     simpleTaskDone.value = simpleTaskDoneFlag;
@@ -278,7 +294,7 @@ export const useTaskStore = defineStore("task", () => {
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
     thinkings, summary, planSteps, pendingInterrupt,
     pendingSteps, completedSteps, progress, runningStep,
-    setPlan, hydratePlan, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
+    setPlan, hydratePlan, clearTransient, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
     setPlanSteps, setThinking, setSummary, setInterrupt, clearInterrupt,
   };
 });

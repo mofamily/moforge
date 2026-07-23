@@ -4,8 +4,7 @@
     title="新建任务"
     width="520px"
     align-center
-    @update:model-value="(v: boolean) => !v && emit('close')"
-    @closed="emit('close')"
+    @update:model-value="(v: boolean) => !v && closeAndReset()"
   >
     <el-form label-position="top">
       <el-form-item label="任务名称">
@@ -59,7 +58,7 @@
     </el-form>
 
     <template #footer>
-      <el-button @click="emit('close')">取消</el-button>
+      <el-button @click="closeAndReset()">取消</el-button>
       <el-button type="primary" :disabled="!name.trim() || !path.trim()" @click="handleConfirm">创建</el-button>
     </template>
   </el-dialog>
@@ -147,8 +146,7 @@ async function handleConfirm() {
     });
     emit("created", result);
     ElMessage.success("任务已创建");
-    reset();
-    emit("close");
+    closeAndReset();
   } catch {
     ElMessage.error("创建失败，请检查后端连接");
   }
@@ -159,6 +157,15 @@ function reset() {
   description.value = "";
   path.value = "";
   showBrowser.value = false;
+}
+
+/**
+ * 关闭并重置（M1，§18.6.6）：统一 X / ESC / 取消 / 创建成功四个出口，
+ * 先 reset() 清空草稿，再通知父组件关闭，避免「填一半取消 → 重开仍残留」的串状态。
+ */
+function closeAndReset() {
+  reset();
+  emit("close");
 }
 
 // 弹窗每次可见时预填当前工作目录并聚焦任务名称输入框

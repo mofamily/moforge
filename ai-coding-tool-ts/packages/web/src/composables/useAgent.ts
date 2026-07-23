@@ -340,39 +340,6 @@ export function useAgent() {
             } : { toolCallId: msg.toolCallId });
           }
           break;
-        case "confirm_required":
-          {
-            const toolName = msg.toolName || "";
-            chatStore.setPendingConfirmation({
-              confirmId: msg.confirmId || "",
-              message: msg.message || "",
-              toolName,
-              riskLevel: msg.riskLevel,
-            });
-            activeToolStatus.value = "awaiting_approval";
-            // 将正在运行的工具标记为等待确认
-            if (toolName) {
-              const matchingTool = chatStore.activeToolCalls.find(
-                (t) => t.name === toolName && t.status !== "success" && t.status !== "error"
-              );
-              if (matchingTool) {
-                chatStore.updateActiveToolCall(matchingTool.id, {
-                  status: "awaiting_approval",
-                });
-              }
-            } else {
-              // 兜底：如果 toolName 未提取到，将最近一个 running 的工具标记为等待确认
-              const lastRunning = [...chatStore.activeToolCalls].reverse().find(
-                (t) => t.status === "running"
-              );
-              if (lastRunning) {
-                chatStore.updateActiveToolCall(lastRunning.id, {
-                  status: "awaiting_approval",
-                });
-              }
-            }
-          }
-          break;
         case "error":
           {
             const friendlyMsg = friendlyErrorMessage(msg.message || "未知错误");
@@ -561,6 +528,10 @@ export function useAgent() {
           activeToolName.value = "";
           activeToolStatus.value = "";
           chatStore.setPendingConfirmation(null);
+          // H1（§18.6.1）：取消导致的结束需明确告知用户，避免与「正常完成」混淆
+          if (msg.cancelled) {
+            chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
+          }
           projectStore.loadFileTree();
           currentWS?.close();
           currentWS = null;

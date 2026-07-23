@@ -195,9 +195,9 @@ async function onUseDefaultWorkspace() {
   await projectStore.setWorkspace(projectStore.rootPath || "/workspace");
 }
 
-/** 输入卡暂未实现的辅助按钮 */
+/** 输入卡暂未实现的辅助按钮（M2，§18.6.7）：保留 stub，文案改为「即将支持」避免误导用户以为已可用 */
 function onStub(label: string) {
-  ElMessage.info(`${label}功能开发中`);
+  ElMessage.info(`${label}功能即将支持`);
 }
 
 /** 点击聊天记录条目，定位到对应消息 */
