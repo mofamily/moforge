@@ -26,7 +26,11 @@ export interface WSMessage {
   /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用（§4.6） */
   | "interrupt"
   /** WebSocket 正在尝试自动重连（#113，仅前端内部流转，不持久化） */
-  | "reconnecting";
+  | "reconnecting"
+  /** 进度占位（问题1/§4.1）：规划等无 text 阶段下发，避免对话区长时间空白 */
+  | "progress"
+  /** 心跳保活（问题1/§4.1）：长 LLM 调用期间每 5s 一次，更新「思考线」 */
+  | "heartbeat";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */
@@ -69,6 +73,8 @@ export interface WSMessage {
   steps?: TaskPlanStep[];
   /** 深度思考事件阶段（thinking 事件）：plan=规划期，step=步骤期 */
   phase?: 'plan' | 'step';
+  /** 心跳时间戳（heartbeat 事件，问题1/§4.1） */
+  ts?: number;
   /** 中断 id（interrupt 事件，配合 interrupt_result 回传锚定） */
   interruptId?: string;
   /** 中断种类（confirm 授权 / choice 选项 / input 自由录入） */

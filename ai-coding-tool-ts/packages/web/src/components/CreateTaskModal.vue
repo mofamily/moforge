@@ -33,6 +33,13 @@
             @keyup.enter="handleConfirm"
           />
           <el-button @click="toggleBrowser">{{ showBrowser ? "收起" : "浏览" }}</el-button>
+          <el-button @click="toggleNewDir" title="在当前目录下新建子目录">+ 新建</el-button>
+        </div>
+        <!-- 问题11/§4.11.2：新建目录内联输入 -->
+        <div v-if="showNewDir" class="newdir-row">
+          <el-input v-model="newDirName" placeholder="目录名（字母数字下划线短横线）" size="small" @keyup.enter="createDir" />
+          <el-button size="small" type="primary" @click="createDir">确定</el-button>
+          <el-button size="small" @click="showNewDir = false">取消</el-button>
         </div>
         <div v-if="showBrowser" class="browser">
           <div v-if="browserLoading" class="browser-hint">加载中…</div>
@@ -40,6 +47,19 @@
             <div class="browser-nav">
               <el-button size="small" :disabled="!browserParent" @click="navigateTo(browserParent!)">..</el-button>
               <span class="browser-current">{{ browserCurrent }}</span>
+              <el-button size="small" text @click="toggleFavorite" :title="isFavorite ? '取消收藏' : '收藏此目录'">
+                {{ isFavorite ? '⭐' : '☆' }}
+              </el-button>
+            </div>
+            <!-- 问题11/§4.11.4：收藏目录列表 -->
+            <div v-if="favorites.length > 0" class="browser-favorites">
+              <span
+                v-for="fav in favorites"
+                :key="fav"
+                class="fav-item"
+                @click="selectDir(fav)"
+                :title="fav"
+              >⭐ {{ shortName(fav) }}</span>
             </div>
             <div class="browser-list">
               <div
@@ -65,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, watch } from "vue";
+import { ref, computed, nextTick, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { createTaskWithSession, type CreateTaskResult } from "../composables/useTaskCreation";
 import { useProjectStore } from "../stores/project";
@@ -97,6 +117,63 @@ const browserCurrent = ref("/workspace");
 const browserParent = ref<string | null>(null);
 const browserDirs = ref<{ name: string; path: string }[]>([]);
 const browserError = ref("");
+
+// 问题11/§4.11.2-4：新建目录 + 收藏
+const showNewDir = ref(false);
+const newDirName = ref("");
+const favorites = ref<string[]>(JSON.parse(localStorage.getItem("ctm-favorites") || "[]"));
+
+const isFavorite = computed(() => favorites.value.includes(browserCurrent.value));
+
+function toggleNewDir() {
+  showNewDir.value = !showNewDir.value;
+  if (showNewDir.value) showBrowser.value = true;
+}
+
+async function createDir() {
+  const dirName = newDirName.value.trim();
+  if (!dirName || !/^[a-zA-Z0-9_-]+$/.test(dirName)) {
+    ElMessage.warning("目录名仅允许字母、数字、下划线、短横线");
+    return;
+  }
+  try {
+    const res = await fetch("/api/project/mkdir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: browserCurrent.value, name: dirName }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      ElMessage.success(`已创建目录：${dirName}`);
+      newDirName.value = "";
+      showNewDir.value = false;
+      // 刷新目录列表
+      await loadDirs(browserCurrent.value);
+      // 自动选中新目录
+      selectDir(data.path);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      ElMessage.error(err.error || "创建目录失败");
+    }
+  } catch {
+    ElMessage.error("创建目录失败");
+  }
+}
+
+function toggleFavorite() {
+  const cur = browserCurrent.value;
+  if (isFavorite.value) {
+    favorites.value = favorites.value.filter((f) => f !== cur);
+  } else {
+    favorites.value = [cur, ...favorites.value].slice(0, 10);
+  }
+  localStorage.setItem("ctm-favorites", JSON.stringify(favorites.value));
+}
+
+function shortName(p: string): string {
+  const parts = p.split("/");
+  return parts[parts.length - 1] || p;
+}
 
 async function loadDirs(dirPath: string) {
   browserLoading.value = true;
@@ -196,10 +273,45 @@ watch(
   margin-top: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  max-height: 200px;
+  height: 240px;          /* 问题11/§4.11.2：固定高度，不再 max-height */
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+/* 问题11/§4.11.2：新建目录行 */
+.newdir-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+}
+.newdir-row .el-input {
+  flex: 1;
+}
+/* 问题11/§4.11.4：收藏列表 */
+.browser-favorites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+.fav-item {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  cursor: pointer;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fav-item:hover {
+  background: var(--bg-hover, var(--bg-input));
+  color: var(--text-primary);
 }
 .browser-nav {
   display: flex;

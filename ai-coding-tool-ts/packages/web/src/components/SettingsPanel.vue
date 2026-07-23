@@ -61,6 +61,25 @@
             />
           </div>
         </section>
+        <!-- 问题4/§4.4：权限预设档位 -->
+        <section class="sp-section">
+          <h4 class="sp-section-title">权限预设</h4>
+          <div class="sp-field">
+            <label>执行确认档位</label>
+            <select v-model="permissionPreset" @change="handlePresetChange">
+              <option value="autonomous">完全授权（只中断硬底线）</option>
+              <option value="balanced">常用授权（默认，删/推/重置需确认）</option>
+              <option value="cautious">保守模式（中危以上需确认）</option>
+              <option value="strict">全部确认（每个工具都问）</option>
+            </select>
+          </div>
+          <div class="sp-preset-hint">
+            <span v-if="permissionPreset === 'autonomous'">⚠️ 完全授权：仅 rm -rf / 改 SSH key / push 到 main 等硬底线操作会中断，其余自动执行。请确认风险。</span>
+            <span v-else-if="permissionPreset === 'balanced'">读写/搜索/创建自动；删除/推送/重启需确认。</span>
+            <span v-else-if="permissionPreset === 'cautious'">所有中危写操作 + 危险操作需确认。</span>
+            <span v-else>每个工具调用都需要你手动确认。</span>
+          </div>
+        </section>
         <section class="sp-section">
           <h4 class="sp-section-title">外观</h4>
           <div class="sp-field">
@@ -73,6 +92,10 @@
               max="20"
             />
           </div>
+        </section>
+        <section class="sp-section">
+          <h4 class="sp-section-title">用户记忆（问题6/§4.6）</h4>
+          <MemoryPanel />
         </section>
       </div>
       <div class="sp-footer">
@@ -89,6 +112,7 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
+import MemoryPanel from "./MemoryPanel.vue";
 
 /**
  * SettingsPanel —— 设置弹窗。
@@ -102,6 +126,36 @@ const settingsStore = useSettingsStore();
 const activeProviderId = ref(settingsStore.settings.activeProvider);
 const saving = ref(false);
 const saveStatus = ref<"" | "success" | "error">("");
+// 问题4/§4.4：权限预设档位
+const permissionPreset = ref(settingsStore.settings.permissionPreset || 'balanced');
+
+/** 切换权限档位：同步更新 execution.autoConfirm 组合（后端据此构建 AutoConfirmGate） */
+function handlePresetChange() {
+  settingsStore.settings.permissionPreset = permissionPreset.value;
+  // 映射预设到 autoConfirm 组合
+  switch (permissionPreset.value) {
+    case 'autonomous':
+      settingsStore.settings.execution.autoConfirmSafe = true;
+      settingsStore.settings.execution.autoConfirmDestructive = true; // 硬底线由 AutoConfirmGate 拦截
+      settingsStore.settings.execution.complexityThreshold = 10;
+      break;
+    case 'balanced':
+      settingsStore.settings.execution.autoConfirmSafe = true;
+      settingsStore.settings.execution.autoConfirmDestructive = false;
+      settingsStore.settings.execution.complexityThreshold = 5;
+      break;
+    case 'cautious':
+      settingsStore.settings.execution.autoConfirmSafe = false;
+      settingsStore.settings.execution.autoConfirmDestructive = false;
+      settingsStore.settings.execution.complexityThreshold = 1;
+      break;
+    case 'strict':
+      settingsStore.settings.execution.autoConfirmSafe = false;
+      settingsStore.settings.execution.autoConfirmDestructive = false;
+      settingsStore.settings.execution.complexityThreshold = 0;
+      break;
+  }
+}
 
 /** 当前选中的 Provider 配置对象。 */
 const currentProvider = computed(() =>
@@ -271,6 +325,17 @@ async function handleSave() {
 .sp-field input:focus,
 .sp-field select:focus {
   border-color: var(--accent);
+}
+
+/* 问题4/§4.4：权限预设提示 */
+.sp-preset-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 6px 10px;
+  background: var(--bg-input);
+  border-radius: var(--radius);
+  border-left: 3px solid var(--accent);
 }
 
 .sp-footer {

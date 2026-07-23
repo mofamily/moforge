@@ -1,5 +1,12 @@
 <template>
   <div class="task-card" :class="{ focused: isFocused }">
+    <!-- 问题10/§4.10：图片上传预览区 -->
+    <div v-if="pendingImages.length > 0" class="image-preview-row">
+      <div v-for="(img, i) in pendingImages" :key="i" class="image-thumb">
+        <img :src="img.dataUrl" alt="预览" />
+        <button class="image-remove" @click="removeImage(i)">×</button>
+      </div>
+    </div>
     <div class="card-editor">
       <textarea
         ref="editorRef"
@@ -24,6 +31,11 @@
         <button class="toolbar-btn" title="调用技能" @click="$emit('skill')">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
         </button>
+        <!-- 问题10/§4.10：图片上传按钮 -->
+        <button class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        </button>
+        <input ref="fileInputRef" type="file" accept="image/*" multiple style="display:none" @change="onImageSelect" />
       </div>
       <div class="toolbar-right">
         <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
@@ -33,7 +45,7 @@
           class="send-btn"
           :class="{ ready: content.trim() || running }"
           :disabled="!content.trim() && !running"
-          @click="running ? $emit('stop') : $emit('send', content)"
+          @click="running ? $emit('stop') : emit('send', content, pendingImages.length > 0 ? [...pendingImages] : undefined)"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
         </button>
@@ -68,7 +80,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  send: [content: string];
+  send: [content: string, images?: { dataUrl: string }[]];
   stop: [];
   attach: [];
   reference: [];
@@ -80,6 +92,40 @@ const emit = defineEmits<{
 const content = ref("");
 const isFocused = ref(false);
 const editorRef = ref<HTMLTextAreaElement>();
+const fileInputRef = ref<HTMLInputElement>();
+
+// 问题10/§4.10：待上传图片列表
+const pendingImages = ref<{ dataUrl: string }[]>([]);
+
+/** 触发文件选择对话框 */
+function triggerImageUpload() {
+  fileInputRef.value?.click();
+}
+
+/** 选择图片后读取为 dataUrl */
+function onImageSelect(e: Event) {
+  const input = e.target as HTMLInputElement;
+  if (!input.files) return;
+  const files = Array.from(input.files).filter(f => f.type.startsWith("image/"));
+  for (const file of files) {
+    if (file.size > 10 * 1024 * 1024) {
+      // 跳过超过 10MB 的图片
+      continue;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingImages.value.push({ dataUrl: reader.result as string });
+    };
+    reader.readAsDataURL(file);
+  }
+  // 重置 input 以便重复选择同一文件
+  input.value = "";
+}
+
+/** 移除待上传图片 */
+function removeImage(index: number) {
+  pendingImages.value.splice(index, 1);
+}
 
 // 输入时按内容高度自动增高，最高 360px 后滚动
 function autoResize() {
@@ -91,13 +137,15 @@ function autoResize() {
   });
 }
 
-// Enter 发送并清空（Shift+Enter 换行）；发送后复位高度
+// Enter 发送并清空（Shift+Enter 换行）；发送后复位高度 + 清空图片
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     if (content.value.trim()) {
-      emit("send", content.value);
+      const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
+      emit("send", content.value, imgs);
       content.value = "";
+      pendingImages.value = [];
       nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
     }
   }
@@ -116,6 +164,44 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
   max-width: 680px;
   transition: border-color 0.25s, box-shadow 0.25s;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+/* 问题10/§4.10：图片上传预览区 */
+.image-preview-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.image-thumb {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.image-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.image-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: white;
+  border: none;
+  font-size: 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 
 .task-card.focused {

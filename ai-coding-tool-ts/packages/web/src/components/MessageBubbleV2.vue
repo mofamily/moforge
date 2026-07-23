@@ -6,7 +6,12 @@
     </div>
 
     <div v-else-if="msg.role === 'assistant'" class="assistant-block">
-      <div class="markdown-body" v-html="renderedContent" />
+      <!-- 问题1/§4.1.3：streaming 且无内容时显示占位，避免用户对着空白等 -->
+      <div v-if="msg.streaming && !msg.content" class="streaming-placeholder">
+        <span class="ph-cursor">▍</span>
+        <span class="ph-text">正在生成…</span>
+      </div>
+      <div v-else class="markdown-body" v-html="renderedContent" />
 
       <div v-if="msg.toolCalls?.length" class="tool-calls-section">
         <ToolCallCard
@@ -34,11 +39,12 @@
 import { computed } from "vue";
 import ToolCallCard from "./ToolCallCardV2.vue";
 import type { ChatMessage } from "../stores/chat";
+import { renderMarkdown } from "../utils/markdown";
 
 /**
  * MessageBubbleV2 —— V2 版单条消息气泡组件。
  * 职责：按 msg.role 分支渲染 user / assistant / tool 三类消息；
- * assistant 消息会把 Markdown（代码块、行内代码、加粗、段落）转换为 HTML 后渲染，
+ * assistant 消息使用自实现的块级 markdown 渲染器（问题2/§4.2：标题/列表/引用/表格/链接/图片/删除线/代码块），
  * 并挂载其关联的工具调用卡片（ToolCallCardV2）。
  *
  * 关键 props：
@@ -51,27 +57,11 @@ const props = defineProps<{
 }>();
 
 /**
- * 把 assistant 的 Markdown 文本转换为可安全插入的 HTML：
- * 依次处理代码块（先转义避免 XSS）、行内代码、加粗、段落与换行。
- * 注意：代码块内容先经 escapeHtml 转义，防止 LLM 输出被当作 HTML 执行。
+ * 块级 markdown 渲染（问题2/§4.2）：
+ * 替换原 4 个正则，支持标题/列表/引用/表格/链接/图片/删除线/代码块，
+ * 渲染前已 escapeHtml + 链接白名单（仅 http(s)/mailto），防 XSS。
  */
-const renderedContent = computed(() => {
-  let text = props.msg.content || "";
-  text = text.replace(/```(\w+)?\n([\s\S]*?)```/g,
-    (_: string, lang: string, code: string) =>
-      `<pre class="code-block"><code class="language-${lang || ''}">${escapeHtml(code)}</code></pre>`
-  );
-  text = text.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-  text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  text = text.replace(/\n\n/g, '</p><p>');
-  text = text.replace(/\n/g, '<br>');
-  return `<p>${text}</p>`;
-});
-
-/** 转义 HTML 特殊字符，避免渲染由模型输出注入的标签。 */
-function escapeHtml(s: string) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
+const renderedContent = computed(() => renderMarkdown(props.msg.content || ""));
 
 /** 把时间戳格式化为「刚刚 / N 分钟前 / N 小时前 / 月日 时分」的相对时间。 */
 function formatTime(ts: number) {
@@ -148,6 +138,32 @@ function getToolResult(toolName: string) {
   max-width: 85%;
 }
 
+/* 问题1/§4.1.3：streaming 占位（虚线框 + 跳动光标），避免空白等待 */
+.streaming-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: 13px;
+  min-height: 24px;
+}
+
+.streaming-placeholder .ph-cursor {
+  animation: ph-blink 1s step-end infinite;
+}
+
+.streaming-placeholder .ph-text {
+  font-weight: 500;
+}
+
+@keyframes ph-blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0; }
+}
+
 .assistant-block :deep(p) {
   margin-bottom: 4px;
   font-size: 14px;
@@ -182,6 +198,93 @@ function getToolResult(toolName: string) {
 
 .assistant-block :deep(strong) {
   color: var(--text-primary);
+}
+
+/* 问题2/§4.2：markdown 块级元素样式 */
+.assistant-block :deep(h1),
+.assistant-block :deep(h2),
+.assistant-block :deep(h3),
+.assistant-block :deep(h4),
+.assistant-block :deep(h5),
+.assistant-block :deep(h6) {
+  color: var(--text-primary);
+  font-weight: 700;
+  margin: var(--space-sm) 0 4px;
+  line-height: 1.4;
+}
+.assistant-block :deep(h1) { font-size: 1.5em; }
+.assistant-block :deep(h2) { font-size: 1.3em; }
+.assistant-block :deep(h3) { font-size: 1.15em; }
+.assistant-block :deep(h4) { font-size: 1.05em; }
+.assistant-block :deep(h5),
+.assistant-block :deep(h6) { font-size: 1em; }
+
+.assistant-block :deep(ul),
+.assistant-block :deep(ol) {
+  margin: 4px 0 8px;
+  padding-left: 1.5em;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+.assistant-block :deep(li) {
+  margin-bottom: 2px;
+}
+
+.assistant-block :deep(blockquote) {
+  border-left: 3px solid var(--accent);
+  padding: 4px 12px;
+  margin: 6px 0;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  font-size: 14px;
+}
+
+.assistant-block :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.assistant-block :deep(th),
+.assistant-block :deep(td) {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+}
+.assistant-block :deep(th) {
+  background: var(--bg-input);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.assistant-block :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 8px 0;
+}
+
+.assistant-block :deep(a) {
+  color: var(--accent);
+  text-decoration: none;
+}
+.assistant-block :deep(a:hover) {
+  text-decoration: underline;
+}
+
+.assistant-block :deep(.md-img) {
+  max-width: 100%;
+  border-radius: var(--radius);
+  margin: 4px 0;
+}
+
+.assistant-block :deep(del) {
+  color: var(--text-muted);
+}
+
+.assistant-block :deep(em) {
+  color: var(--text-secondary);
 }
 
 .tool-calls-section {

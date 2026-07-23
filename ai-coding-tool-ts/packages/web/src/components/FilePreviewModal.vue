@@ -7,6 +7,15 @@
       >
         <div class="fpm-header" @mousedown="startDrag" @dblclick="toggleMaximize">
           <span class="fpm-title">{{ fileName }}</span>
+          <!-- 问题5/§4.5.3：最近打开下拉 -->
+          <el-dropdown v-if="projectStore.recentFiles.length > 1" trigger="click" @command="onSelectRecent" class="fpm-recent">
+            <span class="fpm-recent-btn">📂 最近</span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="f in projectStore.recentFiles" :key="f" :command="f">{{ shortName(f) }}</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <div class="fpm-actions">
             <button class="fpm-btn" @click="toggleMaximize" :title="isMax ? '还原' : '最大化'">
               {{ isMax ? 'R' : 'M' }}
@@ -14,6 +23,8 @@
             <button class="fpm-btn" @click="$emit('close')" title="关闭">X</button>
           </div>
         </div>
+        <!-- 问题5/§4.5.3：大文件提示 -->
+        <div v-if="isLargeFile" class="fpm-warn">⚠️ 文件较大，可能影响性能</div>
         <div class="fpm-body">
           <div v-if="loading" class="fpm-loading">加载中...</div>
           <div v-else-if="error" class="fpm-error">{{ error }}</div>
@@ -87,6 +98,26 @@ const fileName = computed(() => {
 
 /** 当前文件内容（未加载到时回退空串）。 */
 const content = computed(() => props.filePath ? projectStore.fileContent[props.filePath] || "" : "");
+
+/** 问题5/§4.5.3：大文件提示（content 长度 > 500KB 近似为"大文件"，设计阈值 2MB 但无精确大小信息） */
+const isLargeFile = computed(() => content.value.length > 500000);
+
+/** 问题5/§4.5.3：从路径取末段用于「最近打开」下拉展示 */
+function shortName(path: string): string {
+  const parts = path.split("/");
+  return parts[parts.length - 1] || path;
+}
+
+/** 问题5/§4.5.3：从「最近打开」切换文件 */
+function onSelectRecent(path: string) {
+  projectStore.selectFile(path);
+  // 重新触发加载（visible 已为 true）
+  loading.value = true;
+  error.value = "";
+  projectStore.loadFileContent(path).then(() => {
+    if (!projectStore.fileContent[path]) error.value = "无法加载文件内容";
+  }).catch(() => { error.value = "加载文件失败"; }).finally(() => { loading.value = false; });
+}
 
 /** 用户在弹窗内保存文件时回写 store（compact 只读态下一般不直接触发，保留以便后续开放编辑）。 */
 function onSave(p: string, c: string) {
@@ -255,6 +286,31 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   flex-direction: column;
+}
+
+/* 问题5/§4.5.3：大文件提示 + 最近打开下拉 */
+.fpm-warn {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--warning, #e0a000);
+  background: rgba(240, 180, 40, 0.1);
+  border-bottom: 1px solid var(--border);
+}
+
+.fpm-recent {
+  margin-left: auto;
+  margin-right: 8px;
+}
+.fpm-recent-btn {
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: var(--radius);
+}
+.fpm-recent-btn:hover {
+  background: var(--bg-input);
+  color: var(--text-primary);
 }
 
 .fpm-loading, .fpm-error {

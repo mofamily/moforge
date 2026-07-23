@@ -91,3 +91,69 @@ configRouter.put("/", (req, res) => {
   saveConfig(merged);
   res.json(merged);
 });
+
+/**
+ * GET /models?providerId= — 拉取指定 Provider 的可用模型列表（问题8/§4.8）。
+ * 调用 OpenAI 兼容的 /v1/models 端点，Ollama 用 /api/tags。
+ * 失败时返回内置默认模型列表（不阻断用户）。
+ */
+configRouter.get("/models", async (req, res) => {
+  const providerId = req.query.providerId as string;
+  const config = loadConfig();
+  const provider = config.providers.find((p) => p.id === providerId);
+  if (!provider) return res.status(404).json({ error: "provider not found" });
+
+  // 内置默认模型（按 provider 给不同列表）
+  const builtinDefaults: Record<string, { id: string; name: string }[]> = {
+    deepseek: [
+      { id: "deepseek-chat", name: "DeepSeek Chat" },
+      { id: "deepseek-reasoner", name: "DeepSeek Reasoner (R1)" },
+    ],
+    qwen: [
+      { id: "qwen-plus", name: "通义千问 Plus" },
+      { id: "qwen-turbo", name: "通义千问 Turbo" },
+      { id: "qwen-max", name: "通义千问 Max" },
+    ],
+  };
+
+  try {
+    const baseURL = provider.baseURL.replace(/\/$/, "");
+    // Ollama 用 /api/tags
+    if (provider.id.includes("ollama") || baseURL.includes("11434")) {
+      const tagRes = await fetch(`${baseURL.replace("/v1", "")}/api/tags`);
+      if (tagRes.ok) {
+        const data = await tagRes.json() as any;
+        const models = (data.models || []).map((m: any) => ({
+          id: m.name,
+          name: m.name,
+          isVision: false,
+        }));
+        return res.json({ models });
+      }
+    }
+    // OpenAI 兼容 /v1/models
+    const headers: Record<string, string> = {};
+    if (provider.apiKey && provider.apiKey !== "ollama") {
+      headers["Authorization"] = `Bearer ${provider.apiKey}`;
+    }
+    const modelRes = await fetch(`${baseURL}/models`, { headers });
+    if (modelRes.ok) {
+      const data = await modelRes.json() as any;
+      const remoteModels = (data.data || []).map((m: any) => ({
+        id: m.id,
+        name: m.id,
+        // 启发式判断 vision 能力
+        isVision: /vl|vision|4v|gpt-4o|glm-4v|gemini|claude|qwen-?vl|deepseek-?vl|internvl|pixtral|llava|minicpm-?v/i.test(m.id),
+      }));
+      // 合并远端与内置，去重
+      const builtin = builtinDefaults[providerId] || [];
+      const seen = new Set(remoteModels.map((m: any) => m.id));
+      const merged = [...remoteModels, ...builtin.filter((b) => !seen.has(b.id))];
+      return res.json({ models: merged });
+    }
+    // 远端拉取失败 → 返回内置
+    return res.json({ models: builtinDefaults[providerId] || [{ id: provider.model, name: provider.model }] });
+  } catch {
+    return res.json({ models: builtinDefaults[providerId] || [{ id: provider.model, name: provider.model }] });
+  }
+});

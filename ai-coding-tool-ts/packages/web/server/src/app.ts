@@ -7,6 +7,7 @@ import { chatRouter } from "./routes/chat.js";
 import { sessionRouter } from "./routes/session.js";
 import { projectRouter } from "./routes/project.js";
 import { configRouter } from "./routes/config.js";
+import { memoryRouter } from "./routes/memory.js";
 import { setupWebSocket } from "./ws/chat-ws.js";
 
 /** 前端构建产物（dist）目录，用于托管静态资源与兜底 HTML。 */
@@ -33,6 +34,7 @@ export function createApp(): { app: Express; httpServer: Server } {
   app.use("/api/workspaces", sessionRouter);
   app.use("/api/project", projectRouter);
   app.use("/api/config", configRouter);
+  app.use("/api/memory", memoryRouter);
 
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", version: "0.1.0" });
