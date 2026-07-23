@@ -164,6 +164,25 @@ export interface StoredMessage {
  * @param config 运行配置
  * @returns 用于 Map 缓存的字符串键
  */
+/** 轻量非加密哈希,仅用于缓存键区分,不泄露明文(apiKey/baseURL) */
+function shortHash(s: string): string {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+  }
+  return (h >>> 0).toString(36);
+}
+
+/** Provider 缓存键:必须含 apiKey/baseURL(复盘 §18.6.2 H2),否则同模型不同凭据/地址会共用首个 Provider */
+function providerCacheKey(config: {
+  providerId: string;
+  apiKey: string;
+  model: string;
+  baseURL: string;
+}): string {
+  return `${config.providerId}-${config.model}-${shortHash(config.apiKey)}-${shortHash(config.baseURL)}`;
+}
+
 function makeConfigKey(config: {
   providerId: string;
   apiKey: string;
@@ -174,7 +193,7 @@ function makeConfigKey(config: {
     autoConfirmDestructive?: boolean;
   };
 }): string {
-  return `${config.providerId}|${config.model}|${config.baseURL}|${config.execution?.autoConfirmSafe ? 1 : 0}|${config.execution?.autoConfirmDestructive ? 1 : 0}`;
+  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.autoConfirmSafe ? 1 : 0}|${config.execution?.autoConfirmDestructive ? 1 : 0}`;
 }
 
 /**
@@ -236,10 +255,12 @@ function hasActionIntent(message: string | any[]): boolean {
 export class AgentService extends EventEmitter {
   /** 当前正在运行（活跃）的 Agent 实例，按 sessionId 索引。 */
   private activeAgents = new Map<string, any>();
-  /** Provider 实例缓存，按 "providerId-model" 索引，避免重复创建。 */
+  /** Provider 实例缓存，按 providerCacheKey 索引(含 apiKey/baseURL,§18.6.2 H2)，避免重复创建与凭据串台。 */
   private providerCache = new Map<string, any>();
   /** 每个会话对应的 AgentLoop 实例（配置未变时复用）。 */
   private sessionAgents = new Map<string, any>();
+  /** 每个会话正在进行的 runAgent Promise(§18.6.3 H3 在途守卫,避免 WS 抖动重发导致双开)。 */
+  private runPromises = new Map<string, Promise<void>>();
   /** 每个会话最近一次使用的配置键，用于判断是否需要重建 Agent。 */
   private sessionConfigKeys = new Map<string, string>();
   /** 每个会话的对话线程管理器（记忆/上下文用）。 */
@@ -252,8 +273,6 @@ export class AgentService extends EventEmitter {
   private embeddingProvider: any = null;
   /** 是否已初始化（RAG 等只初始化一次）。 */
   private initialized_ = false;
-  /** 待用户确认的工具审批：confirmId -> resolve + sessionId + stepId（锚定到步骤节点，G6）。 */
-  private pendingConfirmations = new Map<string, { resolve: (approved: boolean) => void; sessionId: string; stepId?: string }>();
   /** 挂起的中断元数据（mask 等），用于 resolve 时按凭证脱敏落库（§4.1.4 / §6）。 */
   private pendingInterruptMeta = new Map<string, { mask: boolean; planId?: string; stepId?: string; kind: string; title?: string; message?: string; options?: Array<{ id: string; label: string }> }>();
   /** 会话管理器（延迟从 core 取得）。 */
@@ -428,8 +447,8 @@ export class AgentService extends EventEmitter {
   /**
    * 清理会话的全部运行时状态。
    *
-   * 包括 Agent 实例、缓存、待确认、任务步骤/意图等，并解除会话管理器中的会话。
-   * 待确认（工具/计划）的 Promise 会被 resolve(false) 以免悬挂。
+   * 包括 Agent 实例、缓存、任务步骤/意图等，并解除会话管理器中的会话。
+   * 挂起的中断（interrupt）由 core AgentLoop 在 cancel 时随 generator 结束而回收，无需此处手动 resolve。
    *
    * @param sessionId 会话 ID
    */
@@ -438,35 +457,9 @@ export class AgentService extends EventEmitter {
     this.sessionConfigKeys.delete(sessionId);
     this.threadManagers.delete(sessionId);
     this.contextComposers.delete(sessionId);
-    for (const [confirmId, entry] of this.pendingConfirmations) {
-      if (entry.sessionId === sessionId) {
-        entry.resolve(false);
-        this.pendingConfirmations.delete(confirmId);
-      }
-    }
     const mgr = this.getSessionMgr();
     if (mgr) {
       mgr.deleteSession(sessionId);
-    }
-  }
-
-  /** 处理用户对工具执行的确认结果（approved 决定工具是否放行）。 */
-  confirmApproval(confirmId: string, approved: boolean): void {
-    const entry = this.pendingConfirmations.get(confirmId);
-    if (entry) {
-      this.pendingConfirmations.delete(confirmId);
-      // G6：把用户决定落库到对应步骤（approved -> approved / 否则 rejected）
-      if (entry.stepId) {
-        try {
-          const mgr = this.getSessionMgr();
-          if (mgr) {
-            mgr.updateTaskStep(entry.stepId, {
-              confirmStatus: approved ? 'approved' : 'rejected',
-            });
-          }
-        } catch { /* persistence is best-effort */ }
-      }
-      entry.resolve(approved);
     }
   }
 
@@ -602,6 +595,38 @@ export class AgentService extends EventEmitter {
       };
     }
   ): Promise<void> {
+    // §18.6.3 H3: 同会话在途守卫。WS 抖动断线后端仍在跑时,用户重发会复用同一 Promise,
+    // 避免两路 .run() 共享 this.messages 导致消息交错/上下文污染。
+    const inFlight = this.runPromises.get(sessionId);
+    if (inFlight) return inFlight;
+    const p = this.guardedRun(sessionId, message, config);
+    this.runPromises.set(sessionId, p);
+    p.finally(() => {
+      if (this.runPromises.get(sessionId) === p) this.runPromises.delete(sessionId);
+    });
+    return p;
+  }
+
+  /**
+   * runAgent 的实际执行体(H3 守卫后委托至此)。
+   */
+  private async guardedRun(
+    sessionId: string,
+    message: string | { type: string; text?: string; image_url?: { url: string } }[],
+    config: {
+      providerId: string;
+      apiKey: string;
+      model: string;
+      baseURL: string;
+      maxTurns: number;
+      toolTimeout: number;
+      projectPath?: string;
+      execution?: {
+        autoConfirmSafe?: boolean;
+        autoConfirmDestructive?: boolean;
+      };
+    }
+  ): Promise<void> {
     await loadCore();
 
     // 工作区路径以「会话登记的 projectPath」为准（用户打开/初始化工作区时由后端登记到
@@ -637,7 +662,7 @@ export class AgentService extends EventEmitter {
     }
 
     if (!agent) {
-      const cacheKey = `${config.providerId}-${config.model}`;
+      const cacheKey = providerCacheKey(config);
       let provider = this.providerCache.get(cacheKey);
       if (!provider) {
         provider = createProviderFn(
@@ -675,69 +700,6 @@ export class AgentService extends EventEmitter {
       const composer = await this.getOrCreateContextComposer(sessionId, provider);
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
 
-      const approvalFn = (confirmMessage: string): Promise<boolean> => {
-        return new Promise((resolve) => {
-          // 从确认消息中提取工具名，格式: "即将执行 <toolName> ..."
-          const toolMatch = confirmMessage.match(/即将执行\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
-          const toolName = toolMatch ? toolMatch[1] : '';
-          const toolObj = registry.get(toolName);
-          const riskLevel = toolObj?.riskLevel || 'moderate';
-          const autoConfirmSafe = config.execution?.autoConfirmSafe !== false;
-          const autoConfirmDestructive = config.execution?.autoConfirmDestructive === true;
-
-          if ((riskLevel === 'safe' || riskLevel === 'moderate') && autoConfirmSafe) {
-            this.emit("agentEvent", sessionId, {
-              type: "text",
-              content: `已自动批准工具执行: ${toolName || '未知工具'}。`,
-            } as WSMessage);
-            resolve(true);
-            return;
-          }
-
-          if (riskLevel === 'dangerous' && autoConfirmDestructive) {
-            this.emit("agentEvent", sessionId, {
-              type: "text",
-              content: `已自动批准高风险工具执行: ${toolName || '未知工具'}。`,
-            } as WSMessage);
-            resolve(true);
-            return;
-          }
-
-          const confirmId = crypto.randomUUID();
-          // G6：锚定到当前步骤节点，并把「待确认」状态落库（回放/历史可展示）
-          const currentStep = this.sessionCurrentStep.get(sessionId);
-          const stepId = currentStep?.stepId;
-          this.pendingConfirmations.set(confirmId, { resolve, sessionId, stepId });
-
-          if (stepId) {
-            try {
-              const mgr = this.getSessionMgr();
-              if (mgr) {
-                mgr.updateTaskStep(stepId, {
-                  requiresConfirm: true,
-                  confirmStatus: 'pending',
-                  confirmMessage: confirmMessage,
-                });
-              }
-            } catch { /* persistence is best-effort */ }
-          }
-
-          this.emit("agentEvent", sessionId, {
-            type: "confirm_required",
-            confirmId,
-            message: confirmMessage,
-            toolName,
-            riskLevel,
-            stepId: stepId || undefined,
-          } as WSMessage);
-
-          this.emit("agentEvent", sessionId, {
-            type: "text",
-            content: `需要你确认后继续执行: ${confirmMessage}`,
-          } as WSMessage);
-        });
-      };
-
       agent = new AgentLoop({
         provider,
         toolRegistry: registry,
@@ -745,7 +707,6 @@ export class AgentService extends EventEmitter {
         maxTurns: config.maxTurns || 30,
         toolTimeout: (config.toolTimeout || 120) * 1000,
         workspacePath: projectPath,
-        requestApproval: approvalFn,
         contextComposer: composer,
         postProcessor,
         ragService: this.ragService,
@@ -799,7 +760,7 @@ export class AgentService extends EventEmitter {
 
     this.activeAgents.set(sessionId, agent);
 
-    const cacheKey = `${config.providerId}-${config.model}`;
+    const cacheKey = providerCacheKey(config);
     const provider = this.providerCache.get(cacheKey);
 
     const messageText = typeof message === 'string' ? message : message.find((b: any) => b.type === 'text')?.text || '';
@@ -1018,6 +979,8 @@ export class AgentService extends EventEmitter {
       params: event.params,
       result: event.result,
       message: event.message,
+      // H1（§18.6.1）：透传取消标记，否则被末尾通用 wsMsg 丢弃，前端无法区分「取消」与「正常完成」
+      cancelled: event.cancelled,
     };
 
     if (event.type === "text") {
@@ -1352,6 +1315,14 @@ export class AgentService extends EventEmitter {
       }
     }
 
+    // L2（§18.6.10）：深度思考事件透传 phase/stepId/planId，否则会被末尾的通用 wsMsg 丢弃这些字段，
+    // 导致前端无法把步骤推理归到对应步骤节点。plan 阶段 thinking 由 Web 合成（phase='plan'，无 stepId）。
+    if (event.type === "thinking") {
+      wsMsg.phase = event.phase;
+      wsMsg.stepId = event.stepId;
+      wsMsg.planId = event.planId;
+    }
+
     this.emit("agentEvent", sessionId, wsMsg);
 
     if (event.type === "tool_end") {
@@ -1379,7 +1350,12 @@ export class AgentService extends EventEmitter {
     if (agent) {
       agent.cancel?.();
       this.activeAgents.delete(sessionId);
+      // §18.6.4 H4: 同时清理 sessionAgents,避免下次 runAgent 复用被中断的半完成 AgentLoop(含残缺 tool_call)
+      this.sessionAgents.delete(sessionId);
+      this.contextComposers.delete(sessionId);
     }
+    // 清除在途 Promise,确保下次 runAgent 能新建实例
+    this.runPromises.delete(sessionId);
   }
 }
 

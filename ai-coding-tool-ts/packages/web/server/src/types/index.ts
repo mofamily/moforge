@@ -101,6 +101,8 @@ export interface WSMessage {
   content?: string;
   /** 简短标签（如 task_simple 事件的「简单任务已完成」） */
   label?: string;
+  /** 是否为取消导致的结束（done 事件，H1/§18.6.1）：true 表示用户中途取消，前端不应展示「任务完成」 */
+  cancelled?: boolean;
   /** 触发的工具名 */
   toolName?: string;
   /** 工具调用 ID */

@@ -55,9 +55,6 @@ export function setupWebSocket(httpServer: Server) {
         if (msg.type === "cancel") {
           agentService.cancelAgent(sessionId);
         }
-        if (msg.type === "confirm_result") {
-          agentService.confirmApproval(msg.confirmId, msg.approved);
-        }
         // 统一中断-恢复（决策①，§4.6）：用户对各中断的响应，解锁 core 挂起的 Promise 并回流 LLM 重推理
         if (msg.type === "interrupt_result") {
           agentService.resolveInterrupt(sessionId, msg.interruptId, msg.result);
