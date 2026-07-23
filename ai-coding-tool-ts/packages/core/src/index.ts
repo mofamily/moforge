@@ -48,6 +48,7 @@ export interface ChatOptions {
   tools?: ToolDefinition[];
   stream?: boolean;
   proxy?: string; // HTTP/HTTPS proxy URL (e.g. http://proxy.company.com:8080)
+  signal?: AbortSignal; // §18.6.1 H1: 取消信号,透传到底层 fetch 以中断流式请求
 }
 
 export interface ChatChunk {
@@ -120,12 +121,12 @@ export type AgentEvent =
   | { type: 'tool_end'; toolCallId: string; toolName: string; result: ToolResult }
   | { type: 'tool_approval_request'; message: string }
   | { type: 'error'; message: string }
-  | { type: 'done' }
+  | { type: 'done'; cancelled?: boolean }
   | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } }
   // Task plan events
   | { type: 'task_plan'; planId: string; steps: TaskPlanStep[] }
   | { type: 'task_plan_confirm'; planId: string; stepsCount: number }
-  | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string }
+  | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string; /** 重试次数（0 表示首次尝试，>0 表示第 N 次重试；前端 TaskStepNode 据此展示「重试 N」，L1/§18.6.9） */ retryCount?: number }
   | { type: 'task_pause'; planId: string; stepId: string; reason: string; message: string }
   | { type: 'task_done'; planId: string; status?: string; summary?: string | TaskSummary }
   /** 计划动态调整/再拆分：执行中发现需重排步骤时下发（前端合并刷新任务面板） */

@@ -155,14 +155,19 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
     // 调用 OpenAI 兼容的流式 API
     // stream: true 告诉服务端以 SSE 方式逐块返回
-    const stream = await this.client.chat.completions.create({
-      model: options.model || this.modelName,
-      messages: apiMessages,
-      max_tokens: options.maxTokens,
-      temperature: options.temperature,
-      tools: apiTools,
-      stream: true,
-    });
+    // signal 属于 OpenAI SDK 的第二个 RequestOptions 参数（而非请求体），
+    // 直接放在 body 里会触发 TS 类型错误（ChatCompletionCreateParamsStreaming 未声明该字段）。
+    const stream = await this.client.chat.completions.create(
+      {
+        model: options.model || this.modelName,
+        messages: apiMessages,
+        max_tokens: options.maxTokens,
+        temperature: options.temperature,
+        tools: apiTools,
+        stream: true,
+      },
+      options.signal ? { signal: options.signal } : {},
+    );
 
     /*
      * 流式响应处理：

@@ -130,6 +130,10 @@ export class AgentLoop {
   private turnCounter: number = 0;
   /** 会话恢复时预加载的历史消息，首次 run 注入后清空 */
   private historyMessages: Message[] = [];
+  /** §18.6.1 H1: 取消标志。cancel() 置 true 后,各 await 后检查并提前结束生成器 */
+  private aborted = false;
+  /** §18.6.1 H1: 取消控制器,信号透传给底层 LLM/工具调用,使其可被中断 */
+  private abortController: AbortController | null = null;
 
   /**
    * 过滤 LLM 输出中可能泄密凭据的文本。
@@ -279,6 +283,7 @@ export class AgentLoop {
     messages: Message[],
     tools?: ReturnType<ToolRegistry['getDefinitions']>,
     maxRetries = 3,
+    signal?: AbortSignal,
   ): AsyncGenerator<{ content: string; toolCalls: ToolCall[]; finishReason: string | null }> {
     let lastError: unknown;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -290,6 +295,7 @@ export class AgentLoop {
         for await (const chunk of this.provider.chat(messages, {
           model: this.model,
           tools,
+          signal,
         })) {
           if (chunk.content) {
             fullContent += chunk.content;
@@ -336,7 +342,22 @@ export class AgentLoop {
    * @param userMessage 用户输入，可为纯文本或内容块数组（含图片）
    * @yields AgentEvent（text / tool_start / tool_end / done / error / context_info 等），供 CLI/Desktop UI 订阅
    */
+  /**
+   * §18.6.1 H1: 取消当前运行。置 aborted 标志并中断底层 AbortController,
+   * 使 blocked 在 await provider.chat / 工具等待的循环在下次检查时提前结束。
+   * 幂等:多次调用安全。
+   */
+  cancel(): void {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.abortController?.abort();
+  }
+
   async *run(userMessage: string | ContentBlock[]): AsyncGenerator<AgentEvent> {
+    // §18.6.1 H1: 每次运行重置取消状态并新建控制器
+    this.aborted = false;
+    this.abortController = new AbortController();
+
     // 首次调用时初始化（run() 与 executePlan() 共用，见 ensureInitialized）：
     // system prompt + 项目规则 + MCP/RAG 工具 + 历史注入
     await this.ensureInitialized();
@@ -400,7 +421,7 @@ export class AgentLoop {
       let finalToolCalls: ToolCall[] = [];
 
       try {
-        for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined)) {
+        for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined, 3, this.abortController?.signal)) {
           if (chunk.content) {
             fullContent += chunk.content;
             yield { type: 'text', content: this.filterCredentials(chunk.content) };
@@ -410,6 +431,14 @@ export class AgentLoop {
           }
           if (chunk.finishReason === 'tool_calls') break;
           if (chunk.finishReason === 'stop') break;
+          // §18.6.1 H1: 流式期间若被取消,立即结束生成器
+          if (this.aborted) break;
+        }
+
+        // §18.6.1 H1: 取消后提前收尾
+        if (this.aborted) {
+          yield { type: 'done', cancelled: true } as AgentEvent;
+          return;
         }
       } catch (error: unknown) {
         const errMsg = error instanceof Error ? error.message : String(error);
@@ -475,6 +504,11 @@ export class AgentLoop {
 
         // 逐个执行工具
         for (const tc of finalToolCalls) {
+          // §18.6.1 H1: 工具执行前若已取消,直接收尾
+          if (this.aborted) {
+            yield { type: 'done', cancelled: true } as AgentEvent;
+            return;
+          }
           const toolName = tc.function.name;
           let params: Record<string, unknown>;
           try {
@@ -650,6 +684,11 @@ export class AgentLoop {
    */
   private awaitInterrupt(interruptId: string, stepId?: string): Promise<InterruptResponse> {
     return new Promise<InterruptResponse>((resolve, reject) => {
+      // §18.6.1 H1: 若已进入取消态,立即以「拒绝」解除挂起,避免 generator 永久挂起
+      if (this.aborted) {
+        resolve({ kind: 'confirm', approved: false, reason: '已取消' });
+        return;
+      }
       this.pendingInterrupts.set(interruptId, { resolve, stepId });
       const timer = setTimeout(() => {
         if (this.pendingInterrupts.has(interruptId)) {
@@ -935,6 +974,10 @@ export class AgentLoop {
     userMessage: string,
     plan: ExecutionPlan,
   ): AsyncGenerator<AgentEvent> {
+    // §18.6.1 H1: 每次运行重置取消状态
+    this.aborted = false;
+    this.abortController = new AbortController();
+
     const maxStepTurns = 8;
     const maxRetries = 3;
     const maxAlternativeRetries = 1;
@@ -1063,6 +1106,8 @@ export class AgentLoop {
 
       // Phase 1: 同方式重试
       for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
+        // §18.6.1 H1: 用户在步骤流式期间取消 → 立即终止整个计划，不再进入下一步/重试
+        if (this.aborted) return;
         const msgCountBefore = this.messages.length;
         try {
           const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false, plan.id);
@@ -1071,6 +1116,8 @@ export class AgentLoop {
             yield iterResult.value;
             iterResult = await iter.next();
           }
+          // 子步已因取消而 yield 过 done(cancelled) 并 return；此处直接终止计划，避免把取消误判为成功
+          if (this.aborted) return;
           success = true;
           step.status = 'completed';
           const runResult = iterResult.value as { summary: string; output: string };
@@ -1080,6 +1127,7 @@ export class AgentLoop {
             status: 'completed',
             detail: attempt > 0 ? `第 ${attempt + 1} 次重试后成功` : undefined,
             result: runResult.summary,
+            retryCount: attempt,
           };
         } catch (err) {
           this.messages = this.messages.slice(0, msgCountBefore);
@@ -1089,13 +1137,14 @@ export class AgentLoop {
               type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
               status: 'running',
               detail: `第 ${attempt + 1} 次重试: ${lastError}`,
+              retryCount: attempt + 1,
             };
           }
         }
       }
 
-      // Phase 2: 换方式重试
-      if (!success) {
+      // Phase 2: 换方式重试（取消时同样跳过，避免计划被「换方式」续跑）
+      if (!success && !this.aborted) {
         for (let altAttempt = 0; altAttempt < maxAlternativeRetries; altAttempt++) {
           const msgCountBefore = this.messages.length;
           try {
@@ -1114,6 +1163,7 @@ export class AgentLoop {
               status: 'completed',
               detail: '(换方式后成功)',
               result: runResult.summary,
+              retryCount: maxRetries + altAttempt,
             };
             break;
           } catch (err) {
@@ -1135,6 +1185,7 @@ export class AgentLoop {
           type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
           status: 'failed',
           detail: `步骤失败: ${lastError}\n\n已尝试 ${maxRetries} 次同方式重试 + ${maxAlternativeRetries} 次替代方式。`,
+          retryCount: maxRetries,
         };
         // #113 计划动态调整：步骤失败后，将尚未执行的剩余步骤作为「调整后计划」下发，
         // 前端据此合并刷新任务面板（plan_resplit 事件），让用户看到计划已根据实际执行情况重排。
@@ -1238,6 +1289,10 @@ export class AgentLoop {
     useAlternative: boolean,
     planId?: string,
   ): AsyncGenerator<AgentEvent, { summary: string; output: string }> {
+    // §18.6.1 H1: 取消状态由父级 executePlan() 持有（其开头已重置 aborted/abortController），
+    // 此处【不可】再重置，否则用户在某步流式期间点取消后，下一步 runStepReAct 会把 aborted 清回 false，
+    // 导致「取消无效、计划继续跑完」。步骤内流式循环已读取 this.aborted 并透传 signal 响应取消。
+
     const altHint = useAlternative
       ? '之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。'
       : '';
@@ -1268,6 +1323,17 @@ export class AgentLoop {
       });
     }
 
+    // L2（§18.6.10）：步骤级深度思考锚点——把本步目标/预期成果作为一条 phase='step' 的 thinking 事件下发，
+    // 前端据此将推理归到对应步骤节点（taskStore.setThinking(phase, content, stepId)），
+    // 解决「步骤思考无 stepId 归不到对应节点」的问题。plan 阶段 thinking 由 Web 在 planner 后合成。
+    yield {
+      type: 'thinking',
+      phase: 'step',
+      stepId: step.id,
+      planId,
+      content: `步骤 ${stepIndex + 1} 目标：${step.description}${step.expectedOutcome ? `\n预期成果：${step.expectedOutcome}` : ''}`,
+    } as AgentEvent;
+
     let finalOutput = '';
 
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -1275,7 +1341,7 @@ export class AgentLoop {
       let fullContent = '';
       let finalToolCalls: ToolCall[] = [];
 
-      for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined)) {
+      for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined, 3, this.abortController?.signal)) {
         if (chunk.content) {
           fullContent += chunk.content;
           yield { type: 'text', content: this.filterCredentials(chunk.content) };
@@ -1283,6 +1349,12 @@ export class AgentLoop {
         if (chunk.toolCalls && chunk.toolCalls.length > 0) {
           finalToolCalls = chunk.toolCalls;
         }
+        // §18.6.1 H1: 流式期间取消立即结束本步
+        if (this.aborted) break;
+      }
+      if (this.aborted) {
+        yield { type: 'done', cancelled: true } as AgentEvent;
+        return { summary: '', output: '' };
       }
 
       if (finalToolCalls.length === 0) {
