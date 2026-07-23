@@ -416,6 +416,75 @@ export class RagService {
   }
 
   /**
+   * 列出全部用户画像条目（问题6/§4.6 持久记忆面板用，不做相似度过滤）。
+   * 集合未建立时返回空数组。
+   */
+  async listUserProfile(): Promise<UserProfileEntry[]> {
+    if (!this.cm.listNames().includes("user_profile")) return [];
+    try {
+      const docs = await this.cm.listAll("user_profile");
+      return docs.map((d) => ({
+        kind: (d.fields.kind as UserProfileEntry['kind']) || 'preference',
+        text: (d.fields.content as string) || '',
+        sessionId: (d.fields.sessionId as string) || undefined,
+        timestamp: (d.fields.timestamp as number) || undefined,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 导出全部用户画像为 JSON 字符串（问题6/§4.6 跨设备迁移用）。
+   */
+  async exportUserProfile(): Promise<string> {
+    const entries = await this.listUserProfile();
+    return JSON.stringify(entries, null, 2);
+  }
+
+  /**
+   * 导入用户画像（问题6/§4.6 跨设备迁移用）。
+   * @param jsonStr 导出的 JSON 字符串
+   */
+  async importUserProfile(jsonStr: string): Promise<void> {
+    const parsed: unknown = JSON.parse(jsonStr);
+    if (!Array.isArray(parsed)) {
+      throw new Error('用户画像导入格式错误：根节点必须是数组');
+    }
+    // RES-6：逐条 schema 校验，过滤畸形条目（缺 text / kind 非法会导致 embed(undefined)），
+    // 全部无效时明确报错而非静默 no-op 仍返回 success。
+    const valid: UserProfileEntry[] = [];
+    for (const e of parsed) {
+      if (
+        e &&
+        typeof (e as any).text === 'string' &&
+        (e as any).text.trim().length > 0 &&
+        ['planner_thinking', 'interrupt_feedback', 'preference'].includes((e as any).kind)
+      ) {
+        valid.push({
+          kind: (e as any).kind,
+          text: (e as any).text,
+          sessionId: typeof (e as any).sessionId === 'string' ? (e as any).sessionId : undefined,
+          timestamp: typeof (e as any).timestamp === 'number' ? (e as any).timestamp : undefined,
+        });
+      }
+    }
+    if (valid.length === 0) {
+      throw new Error('用户画像导入失败：未找到任何有效条目（每条需含非空 text 与合法 kind）');
+    }
+    await this.indexUserProfile(valid);
+  }
+
+  /**
+   * 清空全部用户画像（问题6/§4.6 记忆重置用）。
+   */
+  async clearUserProfile(): Promise<void> {
+    if (this.cm.listNames().includes("user_profile")) {
+      await this.cm.drop("user_profile");
+    }
+  }
+
+  /**
    * 语义检索跨会话用户画像（§4.7.2 ②）。
    *
    * 失败安全：集合尚未建立或创建异常时返回空列表，不阻断主流程。

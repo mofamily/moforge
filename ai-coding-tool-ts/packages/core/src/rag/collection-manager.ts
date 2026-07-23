@@ -226,4 +226,27 @@ export class CollectionManager {
   listNames(): string[] {
     return Array.from(this.collections.keys());
   }
+
+  /**
+   * 列出集合中全部文档（不带向量相似度过滤，用于记忆面板展示）。
+   * 若集合未创建则返回空数组。best-effort，不抛错。
+   */
+  async listAll(name: string): Promise<Array<{ id: string; fields: Record<string, any> }>> {
+    const collection = this.collections.get(name);
+    if (!collection) return [];
+    try {
+      // dbscan 集合可用 listSync 列出全部；若该 API 不存在则用零向量 query 兜底
+      if (typeof collection.listSync === 'function') {
+        const docs = collection.listSync();
+        return docs.map((d: any) => ({ id: d.id, fields: d.fields || {} }));
+      }
+      // 兜底：零向量 query（返回前 topk 个，按 id 排序）
+      const dim = collection.dimension || 1024;
+      const zeroVec = new Array(dim).fill(0);
+      const results = collection.querySync({ fieldName: "embedding", vector: zeroVec, topk: 1000 });
+      return results.map((r: any) => ({ id: r.id, fields: r.fields || {} }));
+    } catch {
+      return [];
+    }
+  }
 }

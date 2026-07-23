@@ -94,8 +94,17 @@ export interface Tool {
 }
 
 export interface ToolContext {
+  /** 工具执行的工作区根目录，用于安全路径校验 */
   workspacePath: string;
+  /** 当前会话 ID */
   sessionId: string;
+  /**
+   * 当前会话的 LLM Provider（§4.6.2，供 image_describe 等多模态工具调用）。
+   * 可选：历史回放/测试场景构造 context 时可能不传。
+   */
+  provider?: LLMProvider;
+  /** 当前会话使用的模型名（供工具按需传入 provider.chat） */
+  model?: string;
 }
 
 export interface ToolResult {
@@ -456,8 +465,11 @@ export { createGitExtendedTools } from './tools/git-extended-tools';
 export { createTaskTools } from './tools/task-tools';
 export { createEnvCheckTool, previewTool } from './tools/utility-tools';
 export { createCodeGenTools } from './tools/code-gen-tools';
+export { createBrowserTools } from './tools/browser-tools';
+export { createImageTools } from './tools/image-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';
+export { MainAgent, mainAgent } from './agent/main-agent';
 export { getSessionManager, normalizeProjectPath } from './session/session-manager';
 export type { SessionMeta } from './session/session-manager';
 export { encryptApiKey, decryptApiKey, logOperation, readOperationLog } from './security/security-manager';

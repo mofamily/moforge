@@ -47,6 +47,7 @@ import { ProjectContextManager, type AitoolrcConfig } from '../context/project-c
 import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
 import { McpManager } from '../mcp/mcp-manager';
 import { AutoConfirmGate } from '../planning/auto-confirm-gate';
+import { mainAgent } from './main-agent';
 import type { RagService, UserProfileEntry } from '../rag/rag-service';
 import { getSessionManager } from '../session/session-manager';
 import type { ContextComposer } from '../context/context-composer';
@@ -121,13 +122,17 @@ export class AgentLoop {
   /** 执行监督策略（§4.8）：控制中断粒度；默认 'step'（每步确认） */
   private supervision: Supervision = 'step';
   /** 挂起的中断等待表：interruptId -> { resolve, stepId }（HITL 中断-恢复，决策①，§4.6） */
-  private pendingInterrupts = new Map<string, { resolve: (r: InterruptResponse) => void; stepId?: string }>();
+  private pendingInterrupts = new Map<string, { resolve: (r: InterruptResponse) => void; stepId?: string; event?: AgentEvent }>();
   /** 中断等待的超时定时器表：interruptId -> timer（断线/超时置 expired，防 generator 永久挂起，§6） */
   private interruptTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 中断等待超时上限（毫秒），默认 10 分钟 */
   private interruptTimeoutMs = 10 * 60 * 1000;
   /** 已执行轮次计数（用于会话恢复与记忆检索 key） */
   private turnCounter: number = 0;
+  /** §S2：用户画像是否已注入 system prompt（仅首轮注入一次，避免重复/膨胀） */
+  private profileInjected: boolean = false;
+  /** §S2：上次偏好提炼时间戳（频率限制，避免每条消息都烧一次 LLM） */
+  private lastProfileDigestAt: number = 0;
   /** 会话恢复时预加载的历史消息，首次 run 注入后清空 */
   private historyMessages: Message[] = [];
   /** §18.6.1 H1: 取消标志。cancel() 置 true 后,各 await 后检查并提前结束生成器 */
@@ -231,6 +236,9 @@ export class AgentLoop {
     await this.projectContext.detectProject();
     const rules = this.projectRules || undefined;
     this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+
+    // §S2：确保全局 MainAgent 单例持有同一 RagService（使其 queryUserProfile/recordUserBehavior 可用，消除死代码）
+    try { mainAgent.setRagService(this.ragService); } catch { /* best-effort */ }
 
     // 注入历史对话上下文（如果通过 loadHistory 预加载了）
     if (this.historyMessages.length > 0) {
@@ -365,6 +373,21 @@ export class AgentLoop {
     const userText = typeof userMessage === 'string' ? userMessage : userMessage.find((b) => b.type === 'text')?.text || '';
     this.lastUserMessage = userText;
 
+    // §S2：查询增强——首轮把跨会话用户画像注入 system prompt（所有路径共享、不被裁剪、不重复注入）
+    if (!this.profileInjected) {
+      this.profileInjected = true;
+      try {
+        const profile = await mainAgent.queryUserProfile(userText, 5);
+        if (profile.length > 0) {
+          const sys = this.messages[0];
+          if (sys && typeof sys.content === 'string') {
+            sys.content += '\n\n[User profile — learned from past sessions, apply when relevant]\n' +
+              profile.map((p) => `- (${p.kind}) ${p.summary}`).join('\n');
+          }
+        }
+      } catch { /* 画像检索失败非致命，降级为空上下文继续 */ }
+    }
+
     // 会话记忆检索：在首次对话时注入相关历史轮次
     this.turnCounter++;
 
@@ -480,6 +503,8 @@ export class AgentLoop {
           }
         }
         yield { type: 'done' };
+        // §S2：对话完成后 best-effort 提炼并沉淀用户偏好（后台进行，不阻塞主流程）
+        void this.digestProfile();
         this.state = { ...this.state, status: 'done' };
         return;
       }
@@ -662,6 +687,8 @@ export class AgentLoop {
       this.toolRegistry.execute(toolName, params, {
         workspacePath: this.workspacePath,
         sessionId: this.sessionId,
+        provider: this.provider,
+        model: this.model,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -682,14 +709,14 @@ export class AgentLoop {
    * @param stepId 锚定步骤（可选）
    * @returns 用户响应（confirm/choice/input）
    */
-  private awaitInterrupt(interruptId: string, stepId?: string): Promise<InterruptResponse> {
+  private awaitInterrupt(interruptId: string, stepId?: string, event?: AgentEvent): Promise<InterruptResponse> {
     return new Promise<InterruptResponse>((resolve, reject) => {
       // §18.6.1 H1: 若已进入取消态,立即以「拒绝」解除挂起,避免 generator 永久挂起
       if (this.aborted) {
         resolve({ kind: 'confirm', approved: false, reason: '已取消' });
         return;
       }
-      this.pendingInterrupts.set(interruptId, { resolve, stepId });
+      this.pendingInterrupts.set(interruptId, { resolve, stepId, event });
       const timer = setTimeout(() => {
         if (this.pendingInterrupts.has(interruptId)) {
           this.pendingInterrupts.delete(interruptId);
@@ -722,6 +749,29 @@ export class AgentLoop {
     this.pendingInterrupts.delete(interruptId);
     entry.resolve(resp);
     return true;
+  }
+
+  /**
+   * 返回当前挂起的中断展示信息（用于 WS 重连/切会话后由后端补发，恢复 HITL 卡片，§S1）。
+   * 若无挂起中断则返回 null。
+   */
+  getPendingInterrupt(): AgentEvent | null {
+    for (const entry of this.pendingInterrupts.values()) {
+      if (entry.event && entry.event.type === 'interrupt') return entry.event;
+    }
+    return null;
+  }
+
+  /**
+   * §L7：判断本 agent 当前是否处于「正在运行（未结束、未取消）」的主运行循环。
+   * 用于 `/task-state` 快照，使前端在「run() 直接模式（无 plan、无挂起中断）的纯运行态」
+   * 切回会话时也能重建 WS 订阅、实时接收流式事件刷新 UI。
+   * 注意：挂起中断期间 this.state.status 仍保持 'acting'，因此本方法同时覆盖
+   * 「运行中」与「挂起中断」两种未结束态（与 hasPendingInterrupt 取并集，无副作用）。
+   */
+  isRunning(): boolean {
+    const s = this.state.status;
+    return s === 'thinking' || s === 'acting';
   }
 
   /**
@@ -826,7 +876,7 @@ export class AgentLoop {
     if (!needsToolConfirm) return true;
 
     const interruptId = `it_tool_${toolName}_${this.genId()}`;
-    yield {
+    const interruptEvent: AgentEvent = {
       type: 'interrupt',
       interruptId,
       stepId,
@@ -836,10 +886,11 @@ export class AgentLoop {
       message: `即将执行 ${toolName}${normalizedLevel !== 'safe' ? `（风险等级：${normalizedLevel}）` : ''}，是否继续？`,
       riskLevel: normalizedLevel,
       impact: this.describeImpact(toolName, params, normalizedLevel),
-    } as AgentEvent;
+    };
+    yield interruptEvent;
     let resp: InterruptResponse;
     try {
-      resp = await this.awaitInterrupt(interruptId, stepId);
+      resp = await this.awaitInterrupt(interruptId, stepId, interruptEvent);
     } catch {
       // 超时/断线（§6 中断生命周期）：按拒绝处理，避免 generator 永久挂起
       resp = { kind: 'confirm', approved: false, reason: '等待响应超时' };
@@ -848,6 +899,9 @@ export class AgentLoop {
     const reflowText = this.renderResponse(resp);
     this.messages.push({ role: 'user', content: reflowText });
     if (extraSink) extraSink.push({ role: 'user', content: reflowText });
+    // 越用越理解用户（§4.7.2 ②，L3 补全）：工具级中断（run 直接模式 + 步骤内工具确认）的响应
+    // 也沉淀为画像。executePlan 步骤级确认在 L1170 单独写入，此处不重复。
+    this.recordUserProfile('interrupt_feedback', reflowText);
     if (resp.kind === 'confirm' && !resp.approved) {
       // 用户拒绝：回填工具失败结果并跳过该 tool call，交由 LLM 重新决策
       const rejectMsg = {
@@ -901,12 +955,15 @@ export class AgentLoop {
       }
 
       // ② 跨会话用户画像（G1 规划推理 + 中断反馈沉淀，§4.7.2 ②）
-      const profileResults = await this.ragService.searchUserProfile(userText, 3);
-      if (profileResults.length > 0) {
-        parts.push(
-          '[User profile (learned from past sessions)]\n' +
-          profileResults.map((p) => `- (${p.kind}) ${p.summary}`).join('\n'),
-        );
+      // 注：画像已统一在 run() 首轮注入 system prompt（§S2），此处仅作未注入时的兜底，避免重复注入
+      if (!this.profileInjected) {
+        const profileResults = await this.ragService.searchUserProfile(userText, 3);
+        if (profileResults.length > 0) {
+          parts.push(
+            '[User profile (learned from past sessions)]\n' +
+            profileResults.map((p) => `- (${p.kind}) ${p.summary}`).join('\n'),
+          );
+        }
       }
 
       // ③ 过往任务步骤召回（双写集合，§4.7.2 ①）
@@ -941,6 +998,71 @@ export class AgentLoop {
     this.ragService
       .indexUserProfile([{ kind, text, sessionId: this.sessionId, timestamp: Date.now() }])
       .catch(() => { /* 画像写入失败不影响主流程 */ });
+  }
+
+  /**
+   * §S2：对话完成后 best-effort 从本轮对话提炼用户偏好，沉淀到跨会话画像（"越用越懂用户"）。
+   * 由 run() 在 done 时 `void` 调用（后台进行，不阻塞主流程）；带频率限制与去重，避免画像膨胀与 token 浪费。
+   */
+  private async digestProfile(): Promise<void> {
+    try {
+      // 频率限制：同一会话 30 秒内至多提炼一次，避免连续消息反复烧 LLM
+      const now = Date.now();
+      if (now - this.lastProfileDigestAt < 30 * 1000) return;
+      this.lastProfileDigestAt = now;
+
+      // 取最近若干条 user/assistant 消息作为提炼素材（控制 token）
+      // §L2：剔除 injectRetrievalContext 注入的合成检索消息（[Previous conversation context] /
+      // [User profile...] / [Related past tasks]），避免把召回噪声误提取为「偏好」。
+      const SYNTH_PREFIXES = [
+        '[Previous conversation context]',
+        '[User profile',
+        '[Related past tasks]',
+      ];
+      const recent = this.messages
+        .slice(-6)
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .filter((m) => {
+          if (m.role !== 'user' || typeof m.content !== 'string') return true;
+          const head = m.content.trimStart();
+          return !SYNTH_PREFIXES.some((p) => head.startsWith(p));
+        });
+      if (recent.length === 0) return;
+      const transcript = recent
+        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`)
+        .join('\n');
+
+      const prompt =
+        '你是用户偏好提取器。从下面的对话片段中，提取用户明确表达或隐含的、跨会话有用的偏好/习惯/约束。\n' +
+        '只提取"偏好类"信息（例如：用户喜欢简洁回答、用户用 Java、用户要求不自动 git 提交、用户偏好中文、用户讨厌冗余注释）。\n' +
+        '不要提取一次性的任务细节或代码内容。若没有明确的偏好，返回空数组 []。\n' +
+        '输出严格 JSON 数组，每个元素 { "text": "偏好描述" }，不要输出其他内容。\n\n' +
+        '对话片段：\n' + transcript;
+
+      const result = await this.provider.chat(
+        [{ role: 'user', content: prompt }],
+        { model: this.model, maxTokens: 300 },
+      );
+      let raw = '';
+      for await (const chunk of result) {
+        if (chunk.content) raw += chunk.content;
+      }
+      const match = raw.match(/\[[\s\S]*\]/);
+      if (!match) return;
+      const items = JSON.parse(match[0]) as Array<{ text?: string }>;
+      for (const it of items) {
+        const text = (it.text || '').trim();
+        if (!text) continue;
+        // 去重：与已有画像高度相似则跳过，避免画像膨胀
+        try {
+          const sim = await mainAgent.queryUserProfile(text, 1);
+          if (sim.length > 0 && (sim[0].score || 0) > 0.9) continue;
+        } catch { /* 检索失败不阻断写入 */ }
+        await mainAgent.recordUserBehavior('preference', text, this.sessionId);
+      }
+    } catch {
+      /* 偏好提炼失败非致命，不影响主流程 */
+    }
   }
 
   /**
@@ -1049,7 +1171,7 @@ export class AgentLoop {
         const stepImpact = step.safety === 'safe'
           ? undefined
           : `${(step.safety === 'dangerous' ? '⚠️ 高风险：' : '注意：')}执行步骤「${step.description}」将运行工具并可能修改你的工作区/数据，请确认后果。`;
-        yield {
+        const interruptEvent: AgentEvent = {
           type: 'interrupt',
           interruptId,
           stepId: step.id,
@@ -1059,10 +1181,11 @@ export class AgentLoop {
           message: step.expectedOutcome || step.description,
           riskLevel: step.safety,
           impact: stepImpact,
-        } as AgentEvent;
+        };
+        yield interruptEvent;
         let resp: InterruptResponse;
         try {
-          resp = await this.awaitInterrupt(interruptId, step.id);
+          resp = await this.awaitInterrupt(interruptId, step.id, interruptEvent);
         } catch {
           // 超时/断线（§6 中断生命周期）：按拒绝处理，避免 generator 永久挂起
           resp = { kind: 'confirm', approved: false, reason: '等待响应超时' };
