@@ -85,6 +85,10 @@ export interface TaskStateSnapshot {
     /** 创建时间（ISO 字符串） */
     created_at: string;
   }>;
+  /** §S1/L1：后台 agent 是否有挂起（未解决）的 HITL 中断；直接模式（无 plan）中断也依赖此字段驱动卡片恢复 */
+  hasPendingInterrupt?: boolean;
+  /** §L7：后台 agent 是否处于主运行循环进行中（thinking/acting，含挂起中断态）；用于「无 plan、无挂起中断的纯运行态」切回时重建 WS 订阅实时刷新 UI */
+  isRunning?: boolean;
 }
 
 /**
@@ -121,7 +125,7 @@ export function createChatWS(sessionId: string): {
   onEvent: (handler: (msg: WSMessage) => void) => void;
   offEvent: (handler: (msg: WSMessage) => void) => void;
   sendCancel: () => void;
-  sendRaw: (obj: unknown) => void;
+  sendRaw: (obj: unknown) => boolean;
   close: () => void;
 } {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -211,11 +215,17 @@ export function createChatWS(sessionId: string): {
     }
   }
 
-  /** 透传任意 JSON 对象（确认结果等），连接不可用时静默忽略 */
-  function sendRaw(obj: unknown) {
+  /**
+   * 透传任意 JSON 对象（确认结果等）。
+   * @returns 是否实际发出：连接不可用时返回 false（供调用方决定是否保留 UI 态以便重试），
+   *          避免「消息静默丢弃但 UI 已清空」导致的挂起（m1）。
+   */
+  function sendRaw(obj: unknown): boolean {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
+      return true;
     }
+    return false;
   }
 
   function close() {

@@ -252,6 +252,21 @@ function hasActionIntent(message: string | any[]): boolean {
   return actionPatterns.some((p) => p.test(text));
 }
 
+/** RES-4：同会话在途时排队的待执行消息（串行执行，避免并发消息静默丢弃）。 */
+interface QueuedRun {
+  message: string | { type: string; text?: string; image_url?: { url: string } }[];
+  config: {
+    providerId: string;
+    apiKey: string;
+    model: string;
+    baseURL: string;
+    maxTurns: number;
+    toolTimeout: number;
+    projectPath?: string;
+    execution?: { autoConfirmSafe?: boolean; autoConfirmDestructive?: boolean };
+  };
+}
+
 export class AgentService extends EventEmitter {
   /** 当前正在运行（活跃）的 Agent 实例，按 sessionId 索引。 */
   private activeAgents = new Map<string, any>();
@@ -261,6 +276,10 @@ export class AgentService extends EventEmitter {
   private sessionAgents = new Map<string, any>();
   /** 每个会话正在进行的 runAgent Promise(§18.6.3 H3 在途守卫,避免 WS 抖动重发导致双开)。 */
   private runPromises = new Map<string, Promise<void>>();
+  /** RES-4：同会话在途时的消息队列，当前任务结束后依次串行执行。 */
+  private messageQueue = new Map<string, QueuedRun[]>();
+  /** RES-4：当前在途请求的用户消息，用于重连复用时去重（相同消息直接复用而非重复执行）。 */
+  private currentMessage = new Map<string, string | { type: string; text?: string; image_url?: { url: string } }[]>();
   /** 每个会话最近一次使用的配置键，用于判断是否需要重建 Agent。 */
   private sessionConfigKeys = new Map<string, string>();
   /** 每个会话的对话线程管理器（记忆/上下文用）。 */
@@ -439,6 +458,11 @@ export class AgentService extends EventEmitter {
           embeddingProvider: this.embeddingProvider,
         });
         await this.ragService.initialize();
+        // 问题9/§4.9：把 ragService 注入全局 MainAgent 单例，供 WorkspaceAgent 通过 mainAgent 查询/记录用户画像
+        try {
+          const { mainAgent } = await import("@ai-tool/core");
+          mainAgent.setRagService(this.ragService);
+        } catch { /* best-effort */ }
       } catch { /* RAG init failure is non-fatal */ }
     }
     this.initialized_ = true;
@@ -496,6 +520,85 @@ export class AgentService extends EventEmitter {
         mgr.resolveTaskInterrupt(interruptId, responseText);
       }
     } catch { /* persistence is best-effort */ }
+  }
+
+  /**
+   * 把中断事件转发给前端并登记元数据（实时转发与 WS 重连补发共用，§S1/§4.6）。
+   */
+  private emitInterruptToClient(sessionId: string, event: any): void {
+    this.emit("agentEvent", sessionId, {
+      type: "interrupt",
+      interruptId: event.interruptId,
+      stepId: event.stepId,
+      planId: event.planId,
+      kind: event.kind,
+      title: event.title,
+      message: event.message,
+      options: event.options,
+      allowCustom: event.allowCustom,
+      mask: event.mask,
+      placeholder: event.placeholder,
+      riskLevel: event.riskLevel,
+      impact: event.impact,
+    } as WSMessage);
+    // 记录元数据，供 resolve 时按 mask 脱敏落库
+    this.pendingInterruptMeta.set(event.interruptId, {
+      mask: !!event.mask,
+      planId: event.planId,
+      stepId: event.stepId,
+      kind: event.kind,
+      title: event.title,
+      message: event.message,
+      options: event.options,
+    });
+    try {
+      const mgr = this.getSessionMgr();
+      if (mgr && typeof mgr.saveTaskInterrupt === 'function') {
+        mgr.saveTaskInterrupt({
+          id: event.interruptId,
+          planId: event.planId,
+          stepId: event.stepId,
+          type: event.kind,
+          prompt: `${event.title || ''}${event.message ? `\n${event.message}` : ''}`.trim(),
+          options: event.options,
+          allowCustom: event.allowCustom,
+          mask: event.mask,
+          riskLevel: event.riskLevel,
+        });
+      }
+    } catch { /* persistence is best-effort */ }
+  }
+
+  /**
+   * §S1：WS 连接建立时若该会话有挂起 HITL 中断，主动补发给前端恢复卡片，
+   * 避免「切会话再切回」后中断卡消失、core 仍在 await resolveInterrupt 导致 agent 永久挂起。
+   */
+  replayPendingInterrupt(sessionId: string): void {
+    const agent = this.activeAgents.get(sessionId) || this.sessionAgents.get(sessionId);
+    if (!agent || typeof agent.getPendingInterrupt !== 'function') return;
+    const pending = agent.getPendingInterrupt();
+    if (pending) this.emitInterruptToClient(sessionId, pending);
+  }
+
+  /**
+   * §S1/L1：判断某会话后台 agent 是否仍有「挂起（未解决）的 HITL 中断」。
+   * 用于 `/task-state` 快照，使前端在「run() 直接模式（无 plan）中断」场景下也能触发 resumeWS 恢复卡片。
+   */
+  hasPendingInterrupt(sessionId: string): boolean {
+    const agent = this.activeAgents.get(sessionId) || this.sessionAgents.get(sessionId);
+    if (!agent || typeof agent.getPendingInterrupt !== 'function') return false;
+    return !!agent.getPendingInterrupt();
+  }
+
+  /**
+   * §L7：判断某会话后台 agent 是否仍处于「主运行循环进行中（thinking/acting）」。
+   * 用于 `/task-state` 快照，使前端在「run() 直接模式（无 plan、无挂起中断）的纯运行态」
+   * 切回会话时也能触发 resumeWS 重建 WS 订阅、实时刷新 UI。
+   */
+  isRunning(sessionId: string): boolean {
+    const agent = this.activeAgents.get(sessionId) || this.sessionAgents.get(sessionId);
+    if (!agent || typeof agent.isRunning !== 'function') return false;
+    return !!agent.isRunning();
   }
 
   /** 列出本会话全部「记住的授权」（§4.8.2 信任管理面板） */
@@ -595,16 +698,45 @@ export class AgentService extends EventEmitter {
       };
     }
   ): Promise<void> {
-    // §18.6.3 H3: 同会话在途守卫。WS 抖动断线后端仍在跑时,用户重发会复用同一 Promise,
-    // 避免两路 .run() 共享 this.messages 导致消息交错/上下文污染。
+    // §18.6.3 H3 + RES-4：同会话在途守卫。WS 抖动断开后，前端 close 会把 isRunning 重置为 false，
+    // 用户可能误以为任务已停而发出新消息；后端不能静默丢弃，也不能重复开 run 共享 messages。
+    // 策略：
+    //  - 与当前在途消息相同（重连复用同一请求）→ 去重，直接复用在途 Promise，避免重复执行；
+    //  - 不同的新消息（真实并发）→ 入队，当前任务结束后自动串行执行，不再静默丢失。
     const inFlight = this.runPromises.get(sessionId);
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      if (this.isSameMessage(this.currentMessage.get(sessionId), message)) {
+        return inFlight; // 重连去重
+      }
+      const q = this.messageQueue.get(sessionId) || [];
+      q.push({ message, config });
+      this.messageQueue.set(sessionId, q);
+      return; // 不入队这条的 Promise，HTTP 立即返回；消息已留存，待当前任务结束续跑
+    }
+    this.currentMessage.set(sessionId, message);
     const p = this.guardedRun(sessionId, message, config);
     this.runPromises.set(sessionId, p);
     p.finally(() => {
       if (this.runPromises.get(sessionId) === p) this.runPromises.delete(sessionId);
+      this.currentMessage.delete(sessionId);
+      // RES-4：当前任务结束，若有排队消息则串行续跑（递归复用同一守卫逻辑）
+      const next = this.messageQueue.get(sessionId)?.shift();
+      if (next) {
+        void this.runAgent(sessionId, next.message, next.config);
+      } else {
+        this.messageQueue.delete(sessionId);
+      }
     });
     return p;
+  }
+
+  /** RES-4：判断两条用户消息是否相同（用于重连复用去重）。 */
+  private isSameMessage(
+    a: string | { type: string; text?: string; image_url?: { url: string } }[] | undefined,
+    b: string | { type: string; text?: string; image_url?: { url: string } }[],
+  ): boolean {
+    if (!a) return false;
+    return JSON.stringify(a) === JSON.stringify(b);
   }
 
   /**
@@ -683,6 +815,7 @@ export class AgentService extends EventEmitter {
       const { createTaskTools } = await import("@ai-tool/core");
       const { createEnvCheckTool, previewTool } = await import("@ai-tool/core");
       const { createCodeGenTools } = await import("@ai-tool/core");
+      const { createBrowserTools, createImageTools } = await import("@ai-tool/core");
       registry.registerAll(createFileTools());
       registry.registerAll(createSearchTools());
       registry.registerAll(createGitTools());
@@ -694,6 +827,9 @@ export class AgentService extends EventEmitter {
       registry.registerAll(createEnvCheckTool());
       registry.register(previewTool);
       registry.registerAll(createCodeGenTools());
+      // 问题6/§4.6.2：浏览器抽取 + 图片处理工具
+      registry.registerAll(createBrowserTools());
+      registry.registerAll(createImageTools());
       if (bashTool) {
         registry.register(bashTool);
       }
@@ -798,7 +934,14 @@ export class AgentService extends EventEmitter {
     //   - 有动作 + 简单任务(requiresPlan=false) → 不建 plan，直接 agent.run 执行（缓解「一步卡三步」）；
     //   - 有动作 + 复杂任务(requiresPlan=true)  → 建多步 plan，走 executePlan（P1-2 嵌套步骤已生成）。
     if (IntentAnalyzer && TaskPlanner && provider) {
+      // 问题1/§4.1：规划阶段（analyze + plan 两次 LLM 调用）全程每 5s 心跳，配合下方 progress 占位，
+      // 让对话区始终有「思考线」，不再长时间空白（规划阶段本不发 text 事件）。finally 统一清理。
+      const planHeartbeat = setInterval(() => {
+        this.emit("agentEvent", sessionId, { type: "heartbeat", phase: "plan", ts: Date.now() } as WSMessage);
+      }, 5000);
       try {
+        // 问题1/§4.1：第一次 LLM 调用（意图分析）前下发进度占位
+        this.emit("agentEvent", sessionId, { type: "progress", phase: "plan", message: "⏳ 正在分析需求…" } as WSMessage);
         const analyzer = new IntentAnalyzer(provider);
         const intent = await analyzer.analyze(message);
         this.sessionIntents.set(sessionId, {
@@ -810,6 +953,8 @@ export class AgentService extends EventEmitter {
         needsPlan = !!intent.requiresPlan;         // 维度2
 
         if (shouldExecute && needsPlan) {
+          // 问题1/§4.1：第二次 LLM 调用（拆解步骤）前下发进度占位
+          this.emit("agentEvent", sessionId, { type: "progress", phase: "plan", message: "⏳ 正在规划执行步骤…" } as WSMessage);
           const planner = new TaskPlanner(provider);
           rawPlan = await planner.plan(intent);
           if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
@@ -902,6 +1047,10 @@ export class AgentService extends EventEmitter {
         // useExecutePlan 保持 false，后续走经典 agent.run（带工具）或纯 LLM 答，不建 plan。
         isSimpleTask = shouldExecute && !needsPlan;
       } catch { /* task planning is optional */ }
+      finally {
+        // 问题1/§4.1：规划结束（无论成败）停止心跳
+        clearInterval(planHeartbeat);
+      }
     }
 
     try {
@@ -1176,47 +1325,7 @@ export class AgentService extends EventEmitter {
     // 统一中断-恢复（HITL，决策①，§4.6）：转发 interrupt 给前端 InterruptCard，
     // 并落 task_interrupts(pending) 供回放/审计（resolve 时再更新为 resolved）。
     if (event.type === "interrupt") {
-      this.emit("agentEvent", sessionId, {
-        type: "interrupt",
-        interruptId: event.interruptId,
-        stepId: event.stepId,
-        planId: event.planId,
-        kind: event.kind,
-        title: event.title,
-        message: event.message,
-        options: event.options,
-        allowCustom: event.allowCustom,
-        mask: event.mask,
-        placeholder: event.placeholder,
-        riskLevel: event.riskLevel,
-        impact: event.impact,
-      } as WSMessage);
-      // 记录元数据，供 resolve 时按 mask 脱敏落库
-      this.pendingInterruptMeta.set(event.interruptId, {
-        mask: !!event.mask,
-        planId: event.planId,
-        stepId: event.stepId,
-        kind: event.kind,
-        title: event.title,
-        message: event.message,
-        options: event.options,
-      });
-      try {
-        const mgr = this.getSessionMgr();
-        if (mgr && typeof mgr.saveTaskInterrupt === 'function') {
-          mgr.saveTaskInterrupt({
-            id: event.interruptId,
-            planId: event.planId,
-            stepId: event.stepId,
-            type: event.kind,
-            prompt: `${event.title || ''}${event.message ? `\n${event.message}` : ''}`.trim(),
-            options: event.options,
-            allowCustom: event.allowCustom,
-            mask: event.mask,
-            riskLevel: event.riskLevel,
-          });
-        }
-      } catch { /* persistence is best-effort */ }
+      this.emitInterruptToClient(sessionId, event);
       return;
     }
 
@@ -1356,6 +1465,9 @@ export class AgentService extends EventEmitter {
     }
     // 清除在途 Promise,确保下次 runAgent 能新建实例
     this.runPromises.delete(sessionId);
+    // RES-4：取消时一并清空排队消息与在途消息记录，避免取消后仍续跑
+    this.messageQueue.delete(sessionId);
+    this.currentMessage.delete(sessionId);
   }
 }
 

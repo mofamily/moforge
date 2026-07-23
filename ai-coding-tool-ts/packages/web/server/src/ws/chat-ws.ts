@@ -48,6 +48,16 @@ export function setupWebSocket(httpServer: Server) {
 
     agentService.on("agentEvent", eventHandler);
 
+    // §S1：连接建立后若本会话有挂起的 HITL 中断，主动补发给前端恢复卡片
+    // （避免「切会话再切回」后中断卡丢失、agent 永久挂起）。
+    // 必须在 on("agentEvent") 注册之后调用：replayPendingInterrupt 会同步 emit("agentEvent")，
+    // 若在注册前调用，本 socket 尚未订阅，补发事件会丢失。
+    try {
+      agentService.replayPendingInterrupt(sessionId);
+    } catch {
+      /* best-effort，中断恢复失败不影响正常连接 */
+    }
+
     // 客户端 -> 服务端 指令分发：取消、工具确认、HITL 中断响应
     ws.on("message", (data) => {
       try {

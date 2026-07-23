@@ -48,9 +48,12 @@
         </div>
       </div>
 
-      <!-- 中断卡挂载（§4.6）：本步骤存在待处理中断时渲染 -->
+      <!-- 中断卡挂载（§4.6）：本步骤存在待处理中断时渲染。
+           M1 去重：V3 已在对话区（ChatPanelV3，问题3/§4.3）内联唯一渲染中断卡，
+           此处通过 inject('hitlInlineInChat') 关闭，避免同一中断卡双份渲染；
+           V2（App.vue，未提供该标志）仍在步骤内渲染，保持兼容。 -->
       <InterruptCard
-        v-if="pendingInterruptForStep"
+        v-if="pendingInterruptForStep && !hitlInlineInChat"
         :interrupt="pendingInterruptForStep"
       />
     </div>
@@ -68,10 +71,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { useTaskStore, type TaskStepItem } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 import InterruptCard from "./InterruptCard.vue";
+
+// M1 去重开关：由 V3 根组件 AppV3 provide('hitlInlineInChat', true) 注入。
+// true 时中断卡改由对话区（ChatPanelV3）唯一渲染，本步骤节点不再重复挂卡；
+// V2（App.vue）未提供该标志，默认 false，仍在步骤内渲染，行为不变。
+const hitlInlineInChat = inject<boolean>("hitlInlineInChat", false);
 
 /**
  * TaskStepNode —— 计划步骤的递归渲染节点（P2-2）。

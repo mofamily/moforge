@@ -33,21 +33,65 @@ export const useSessionStore = defineStore("session", () => {
     return session;
   }
 
+  /** 任务快照轮询定时器（§18.7 N1 切会话恢复用），store 单例共享一份 */
+  let resumePollTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** 停止任务快照轮询（切换会话/任务结束时调用） */
+  function stopResumePolling() {
+    if (resumePollTimer) {
+      clearInterval(resumePollTimer);
+      resumePollTimer = null;
+    }
+  }
+
+  /**
+   * §18.7 N1（问题7）：切回会话后若任务仍在后台运行，按快照轮询刷新任务面板（近实时恢复进度）。
+   * 后端 PlanRecorder 会持续把 task_step/task_plan 落库，这里每 2s 拉一次 getTaskState 同步进度；
+   * 任务结束/暂停/取消后自动停止。用 updateStep 轻量刷新各步骤状态，避免 hydratePlan 清掉 HITL/推理等瞬态。
+   */
+  function startResumePolling(sessionId: string) {
+    stopResumePolling();
+    resumePollTimer = setInterval(async () => {
+      try {
+        const { chatApi } = await import("../api/chat");
+        const { useTaskStore } = await import("../stores/task");
+        const taskStore = useTaskStore();
+        const snap = await chatApi.getTaskState(sessionId);
+        if (snap.plan) {
+          for (const s of snap.steps) {
+            taskStore.updateStep(s.id, s.status, s.result_summary || undefined, s.result_summary || undefined);
+          }
+          const st = snap.plan.status;
+          if (st === "completed") {
+            taskStore.setDone();
+            stopResumePolling();
+          } else if (st === "failed" || st === "paused" || st === "cancelled") {
+            stopResumePolling();
+          }
+        } else {
+          stopResumePolling();
+        }
+      } catch {
+        // 单次轮询失败静默，等待下一轮
+      }
+    }, 2000);
+  }
+
   /**
    * 切换到指定会话：先取消/清理旧会话的 WebSocket，再依次加载
    * 消息、任务计划、时间线、项目信息与文件树，最后按需初始化项目。
    */
   async function switchSession(id: string) {
-    const previousSessionId = activeSessionId.value;
     switchError.value = null;
     try {
       const { useAgent } = await import("../composables/useAgent");
       const agent = useAgent();
-      if (previousSessionId && previousSessionId !== id) {
-        await agent.cancelSession(previousSessionId);
-      } else {
-        agent.cleanupWS();
-      }
+      // 停止上一会话（若有）的任务快照轮询
+      stopResumePolling();
+      // §18.7 N1（问题7）：不再调用 cancelSession 取消旧会话的后端 Agent —— 原逻辑会 POST /api/chat/cancel
+      // 把正在运行的任务直接杀掉，导致「切走再切回，任务被中断/丢失」。改为仅断开本地 WS（cleanupWS，
+      // 不发 cancel），旧任务在后台继续运行；切回时靠 hydratePlan + 快照轮询恢复任务视图。
+      agent.cleanupWS();
 
       activeSessionId.value = id;
       const { useChatStore } = await import("../stores/chat");
@@ -82,6 +126,22 @@ export const useSessionStore = defineStore("session", () => {
         } else {
           taskStore.clear();
           if (snapshot.simpleTaskDone) taskStore.setSimpleTaskDone(true);
+        }
+        // §18.7 N1：切回后若任务仍在后台运行，启动快照轮询 + WS 重订阅（resume 完整版）。
+        // §S1/L1：run() 直接模式（无 plan）的 HITL 中断切回后也需重建 WS → replayPendingInterrupt 恢复卡片。
+        // §L7：run() 直接模式「无 plan、无挂起中断的纯运行态」切回后同样需重建 WS 实时接收流式事件刷新 UI。
+        // 故判定条件在「plan 运行中」之外，补上「hasPendingInterrupt || isRunning」。轮询仅在 plan 场景启动（无 plan 无可轮询）。
+        const planRunning =
+          !!snapshot.plan &&
+          (snapshot.plan.status === "running" || snapshot.plan.status === "pending");
+        if (planRunning) startResumePolling(id);
+        if (planRunning || snapshot.hasPendingInterrupt || snapshot.isRunning) {
+          // 问题7/§4.7/§S1/§L7：重建 WS 连接订阅后续流式事件与挂起中断补发
+          try {
+            await agent.resumeWS(id);
+          } catch {
+            // WS 重订阅失败时快照轮询仍作为兜底
+          }
         }
         timelineStore.hydrateFromHistory(id, chatStore.messages, snapshot);
       } catch {

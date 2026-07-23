@@ -96,7 +96,11 @@ export interface WSMessage {
     /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用（§4.6） */
     | "interrupt"
     /** 简单任务（有动作 + 不建 plan）执行完成标记，前端展示「简单任务·已完成」 */
-    | "task_simple";
+    | "task_simple"
+    /** 进度占位（问题1/§4.1）：规划等无 text 阶段下发，避免对话区长时间空白 */
+    | "progress"
+    /** 心跳保活（问题1/§4.1）：长 LLM 调用期间每 5s 一次，前端据此更新「思考线」 */
+    | "heartbeat";
   /** 文本/错误信息内容 */
   content?: string;
   /** 简短标签（如 task_simple 事件的「简单任务已完成」） */
@@ -143,6 +147,8 @@ export interface WSMessage {
   summary?: string | TaskSummary;
   /** 深度思考事件阶段（thinking 事件）：plan=规划期，step=步骤期 */
   phase?: 'plan' | 'step';
+  /** 心跳时间戳（heartbeat 事件，问题1/§4.1） */
+  ts?: number;
   /** 中断 id（interrupt 事件，配合 interrupt_result 回传锚定） */
   interruptId?: string;
   /** 中断种类（confirm 授权 / choice 选项 / input 自由录入） */

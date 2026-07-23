@@ -24,7 +24,17 @@ chatRouter.get("/task-state", (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
   const snapshot = sessionManager.getLatestTaskSnapshot(sessionId);
-  res.json(snapshot);
+  // §S1/L1：即使无 plan，若后台 agent 仍有挂起中断，也要让前端恢复卡片（覆盖 run() 直接模式）
+  let hasPendingInterrupt = false;
+  try {
+    hasPendingInterrupt = agentService.hasPendingInterrupt(sessionId);
+  } catch { /* 查询失败按无挂起处理 */ }
+  // §L7：若后台 agent 处于主运行循环进行中（thinking/acting，含挂起中断态），让前端重建 WS 订阅实时刷新 UI
+  let isRunning = false;
+  try {
+    isRunning = agentService.isRunning(sessionId);
+  } catch { /* 查询失败按未运行处理 */ }
+  res.json({ ...snapshot, hasPendingInterrupt, isRunning });
 });
 
 /**

@@ -1,10 +1,7 @@
 <template>
-  <div class="global-hitl" v-if="showGlobalInterrupt || hasGrants">
-    <!-- 全局中断卡：仅当 pendingInterrupt 无 stepId 时显示（步骤内卡已由 TaskStepNode 渲染） -->
-    <InterruptCard
-      v-if="showGlobalInterrupt"
-      :interrupt="taskStore.pendingInterrupt!"
-    />
+  <div class="global-hitl" v-if="hasGrants">
+    <!-- M1 去重：中断卡统一由对话区 ChatPanelV3 内联渲染（问题3/§4.3，覆盖 run 直接模式与
+         计划步骤两种中断），此处不再重复渲染，仅保留「信任授权」管理面板。 -->
 
     <!-- 信任管理（§4.8.2）：列出「记住的授权」，可一键收回 -->
     <div class="trust-mgmt">
@@ -28,22 +25,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useAgent } from "../composables/useAgent";
-import { useTaskStore } from "../stores/task";
-import InterruptCard from "./InterruptCard.vue";
 
 /**
- * 全局 HITL 兜底区（§4.6 / §4.8.2）：
- *  - run() 直接模式无 plan、无步骤节点，中断卡无处挂载 → 在此渲染（仅当 pendingInterrupt 无 stepId）。
- *  - 附「信任授权」管理面板，列出本会话记住的授权并可收回。
- * 注意：执行计划（有 stepId）的中断仍由 TaskStepNode 内卡渲染，此处通过 stepId 判定避免双卡。
+ * 全局 HITL 兜底区（§4.8.2）：「信任授权」管理面板，列出本会话记住的授权并可收回。
+ * M1 去重：中断卡已统一由对话区 ChatPanelV3 内联渲染（问题3/§4.3，覆盖 run 直接模式与计划步骤
+ * 两种中断），本组件不再渲染任何中断卡，仅保留信任管理，避免同一中断卡多处重复。
  */
 const agent = useAgent();
-const taskStore = useTaskStore();
 const open = ref(false);
 
-const showGlobalInterrupt = computed(
-  () => !!taskStore.pendingInterrupt && !taskStore.pendingInterrupt.stepId,
-);
 const hasGrants = computed(() => agent.trustGrants.value.length > 0);
 
 onMounted(() => {

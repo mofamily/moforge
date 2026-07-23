@@ -56,6 +56,8 @@ const sharedContextUsage = ref<{
 const sharedReconnecting = ref(false);
 /** 当前重连尝试次数（#113，用于提示条展示） */
 const sharedReconnectAttempt = ref(0);
+/** 问题1/§4.1：规划阶段进度状态（progress/heartbeat 事件），供空 streaming 占位显示「仍在思考」 */
+const sharedPlanningStatus = ref("");
 /** 最近一次用户消息内容（V3 重新生成功能使用） */
 const sharedLastUserMessage = ref("");
 /** 本会话「记住的授权」列表（§4.8.2 信任管理面板） */
@@ -195,6 +197,8 @@ export function useAgent() {
     error.value = null;
     sharedReconnecting.value = false;
     sharedReconnectAttempt.value = 0;
+    // 问题1/§4.1：每次发消息重置规划占位状态
+    sharedPlanningStatus.value = "";
     sharedContextUsage.value = {
       historyTokens: 0,
       retrievedTokens: 0,
@@ -228,6 +232,17 @@ export function useAgent() {
           // #113 自动重连中：提示用户等待，不重置运行态（Agent 仍在服务端执行）
           sharedReconnecting.value = true;
           sharedReconnectAttempt.value = (msg.attempt as number) || 0;
+          break;
+        case "progress":
+          // 问题1/§4.1：规划阶段进度占位（分析需求/规划步骤），以系统行填入对话区「思考线」，避免长时间空白。
+          if (msg.message) {
+            sharedPlanningStatus.value = msg.message;
+            chatStore.addMessage({ role: "system", content: msg.message });
+          }
+          break;
+        case "heartbeat":
+          // 问题1/§4.1：规划期心跳。不刷消息（避免每 5s 刷屏），仅更新共享规划状态供空 streaming 占位显示「仍在思考」。
+          sharedPlanningStatus.value = sharedPlanningStatus.value || "⏳ 正在思考…";
           break;
         case "context_hint":
           // P2-7 / P1-4 上下文提示：累积召回轮次与话题
@@ -270,6 +285,8 @@ export function useAgent() {
           }
           break;
         case "text":
+          // 问题1/§4.1：第一个真实文本 chunk 到达，清掉规划占位状态（对话区已有正文，不再需要「思考线」）
+          sharedPlanningStatus.value = "";
           // 过滤后端自动重试的提示文本（如「[重试 N/M，等待 Xs...]」），
           // 这类噪声不应刷到对话区；右栏任务面板仍保留步骤级重试详情。
           if (!isRetryNoise(msg.content || "")) {
@@ -495,6 +512,8 @@ export function useAgent() {
             currentWS = null;
           }
           projectStore.loadFileTree();
+          // §18.7 N2：任务结束后刷新「变更记录」面板
+          projectStore.bumpChangesVersion();
           break;
         case "task_simple":
           // P2-1 简单任务信号：无 Plan，标记已完成态，让 TaskPanel 展示「简单任务·已完成」卡片
@@ -511,6 +530,8 @@ export function useAgent() {
           break;
         case "file_changed":
           projectStore.loadFileTree();
+          // §18.7 N2：通知「变更记录」面板同步刷新 git 状态（原先只刷左列文件树，变更记录不更新）
+          projectStore.bumpChangesVersion();
           if (msg.filePath) {
             projectStore.loadFileContent(msg.filePath);
           }
@@ -533,6 +554,8 @@ export function useAgent() {
             chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
           }
           projectStore.loadFileTree();
+          // §18.7 N2：任务结束后刷新「变更记录」面板
+          projectStore.bumpChangesVersion();
           currentWS?.close();
           currentWS = null;
           break;
@@ -665,7 +688,14 @@ export function useAgent() {
   function submitInterrupt(resp: InterruptResponse) {
     if (!taskStore.pendingInterrupt) return;
     const id = taskStore.pendingInterrupt.interruptId;
-    currentWS?.sendRaw({ type: "interrupt_result", interruptId: id, result: resp });
+    // m1：仅当 WS 确实发出响应后才清除本地中断卡。
+    // 若连接不可用（sendRaw 返回 false），保留卡片并提示用户重试——
+    // 否则会「响应静默丢弃 + 卡片消失」导致 core 仍在 awaitInterrupt 而永久挂起。
+    const sent = currentWS?.sendRaw({ type: "interrupt_result", interruptId: id, result: resp }) ?? false;
+    if (!sent) {
+      error.value = "连接已断开，确认未能送达。请等待重连后重试。";
+      return;
+    }
     taskStore.clearInterrupt();
     activeToolStatus.value = "";
   }
@@ -714,6 +744,146 @@ export function useAgent() {
     chatStore.setPendingConfirmation(null);
   }
 
+  /**
+   * 问题7/§4.7（resume 完整版）：切回仍在运行任务的会话时，重建 WS 连接订阅后续流式事件。
+   * 与 sendMessage 不同：不创建新 assistant 消息（已有），只建 WS + 挂事件处理器，
+   * 后续 text/task_step/tool 等事件直接追加到现有消息流。
+   */
+  async function resumeWS(sessionId: string) {
+    if (currentWS) return; // 已有连接，不重复建
+    // 找到最后一条 assistant 消息作为追加目标
+    const lastAssistant = [...chatStore.messages].reverse().find((m) => m.role === "assistant");
+    if (!lastAssistant) return; // 无 assistant 消息，无法续接
+    const assistantId = lastAssistant.id;
+
+    const { createChatWS } = await import("../api/chat");
+    currentWS = createChatWS(sessionId);
+    currentWS.onEvent((msg: WSMessage) => {
+      switch (msg.type) {
+        case "text":
+          sharedPlanningStatus.value = "";
+          if (!isRetryNoise(msg.content || "")) {
+            chatStore.appendContent(assistantId, msg.content || "");
+          }
+          break;
+        case "tool_start":
+          {
+            const tcId = msg.toolCallId || crypto.randomUUID();
+            const needsApproval = msg.requiresApproval || false;
+            activeToolName.value = msg.toolName || "未知工具";
+            activeToolStatus.value = needsApproval ? "awaiting_approval" : "running";
+            chatStore.addActiveToolCall({
+              id: tcId,
+              name: msg.toolName || "未知工具",
+              status: needsApproval ? "awaiting_approval" : "running",
+              params: msg.params,
+            });
+            if (msg.params) chatStore.appendContent(assistantId, `\n🔧 调用工具: ${msg.toolName || ""}\n`);
+          }
+          break;
+        case "tool_end":
+          {
+            activeToolStatus.value = "completed";
+            chatStore.updateActiveToolCall(msg.toolCallId || "", { status: "completed", result: msg.result });
+            activeToolName.value = "";
+            activeToolStatus.value = "";
+          }
+          break;
+        case "task_plan":
+          if (msg.planId) {
+            taskStore.setPlan(msg.planId);
+            if (msg.steps) {
+              for (const s of msg.steps) {
+                taskStore.updateStep(s.id, "pending");
+              }
+            }
+            chatStore.addMessage({ role: "system", content: `📋 已生成执行计划（共 ${msg.steps?.length || 0} 步）` });
+          }
+          break;
+        case "task_step":
+          if (msg.stepId) {
+            taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
+          }
+          break;
+        case "task_done":
+          if (msg.summary && typeof msg.summary !== "string") taskStore.setSummary(msg.summary);
+          taskStore.setDone();
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          currentWS?.close();
+          currentWS = null;
+          projectStore.loadFileTree();
+          projectStore.bumpChangesVersion();
+          break;
+        case "done":
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          if (msg.cancelled) chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
+          projectStore.loadFileTree();
+          projectStore.bumpChangesVersion();
+          currentWS?.close();
+          currentWS = null;
+          break;
+        case "error":
+          error.value = msg.content || "发生错误";
+          chatStore.updateMessage(assistantId, { streaming: false });
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          currentWS?.close();
+          currentWS = null;
+          break;
+        case "close":
+          sharedReconnecting.value = false;
+          if (isRunning.value) {
+            chatStore.updateMessage(assistantId, { streaming: false });
+            chatStore.setStreaming(false);
+            isRunning.value = false;
+            stopElapsedTimer();
+          }
+          currentWS = null;
+          break;
+        case "file_changed":
+          projectStore.loadFileTree();
+          projectStore.bumpChangesVersion();
+          if (msg.filePath) projectStore.loadFileContent(msg.filePath);
+          break;
+        case "interrupt":
+          if (msg.interruptId) {
+            // 复用闭包已捕获的 taskStore（resumeWS 是定义在 useAgent 内的闭包，可直接访问）；
+            // 字段对齐主流程 sendMessage 的 interrupt 分支，确保 InterruptCard 正常渲染。
+            taskStore.setInterrupt({
+              interruptId: msg.interruptId,
+              stepId: msg.stepId,
+              planId: msg.planId,
+              kind: msg.kind || "confirm",
+              title: msg.title || "需要你的确认",
+              message: msg.message,
+              options: msg.options,
+              allowCustom: msg.allowCustom,
+              mask: msg.mask,
+              placeholder: msg.placeholder,
+              impact: msg.impact,
+              riskLevel: (msg.riskLevel as "safe" | "risky" | "dangerous" | undefined) || undefined,
+            });
+            activeToolStatus.value = "awaiting_approval";
+          }
+          break;
+        default:
+          break;
+      }
+    });
+    isRunning.value = true;
+    startElapsedTimer();
+    chatStore.setStreaming(true);
+    chatStore.updateMessage(assistantId, { streaming: true });
+    await currentWS.whenReady();
+  }
+
   return {
     isReady: readonly(isReady),
     isRunning: readonly(isRunning),
@@ -724,6 +894,7 @@ export function useAgent() {
     contextUsage: readonly(sharedContextUsage),
     reconnecting: readonly(sharedReconnecting),
     reconnectingAttempt: readonly(sharedReconnectAttempt),
+    planningStatus: readonly(sharedPlanningStatus),
     initialize,
     sendMessage,
     cancelRequest,
@@ -737,6 +908,7 @@ export function useAgent() {
     regenerate,
     cleanupWS,
     cancelSession,
+    resumeWS,
   };
 }
 
