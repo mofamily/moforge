@@ -2,6 +2,17 @@ import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { sessionApi } from "../api/session";
 
+/** 单文件变更状态：修改 / 新增 / 删除 / 重命名 / 未跟踪 */
+export type FileStatus = "M" | "A" | "D" | "R" | "??";
+
+/** 结构化单文件变更（变更记录 master-detail 的「文件列表」数据；diff 按需懒加载） */
+export interface FileChangeLite {
+  path: string;
+  status: FileStatus;
+  additions: number;
+  deletions: number;
+}
+
 /**
  * 文件树节点：既可能是文件也可能是目录，目录通过 `children` 嵌套子节点。
  */
@@ -31,6 +42,10 @@ export const useProjectStore = defineStore("project", () => {
   const files = ref<ProjectFile[]>([]);
   const selectedFile = ref<string | null>(null);
   const fileContent = ref<Record<string, string>>({});
+  /** 变更版本号：Agent 写文件(file_changed)/任务结束时自增，驱动右侧「变更记录」面板实时刷新（§18.7 N2）。 */
+  const changesVersion = ref(0);
+  /** 最近打开的文件列表（问题5/§4.5.3：FilePreviewModal 顶部「最近打开」下拉数据源） */
+  const recentFiles = ref<string[]>([]);
 
   const fileTree = computed(() => files.value);
   const currentWorkspace = computed(() => rootPath.value || projectName.value || "未设置");
@@ -97,6 +112,11 @@ export const useProjectStore = defineStore("project", () => {
     files.value = newFiles;
   }
 
+  /** 自增变更版本号，通知「变更记录」面板重新拉取 git 状态（§18.7 N2）。 */
+  function bumpChangesVersion() {
+    changesVersion.value++;
+  }
+
   function toggleExpand(filePath: string) {
     const toggle = (items: ProjectFile[]): boolean => {
       for (const item of items) {
@@ -113,6 +133,8 @@ export const useProjectStore = defineStore("project", () => {
 
   function selectFile(path: string) {
     selectedFile.value = path;
+    // 问题5/§4.5.3：记录最近打开（去重 + 移到首位 + 最多 10 条）
+    recentFiles.value = [path, ...recentFiles.value.filter((f) => f !== path)].slice(0, 10);
     if (!fileContent.value[path]) {
       loadFileContent(path);
     }
@@ -176,12 +198,15 @@ export const useProjectStore = defineStore("project", () => {
     fileContent,
     fileTree,
     currentWorkspace,
+    changesVersion,
+    recentFiles,
     setSessionId,
     loadProjectInfo,
     loadFileTree,
     loadFileContent,
     setProject,
     setFiles,
+    bumpChangesVersion,
     setWorkspace,
     toggleExpand,
     selectFile,

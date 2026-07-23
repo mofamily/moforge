@@ -2,164 +2,249 @@
   <div class="change-record">
     <!-- 未提交变更 -->
     <div class="cr-section">
-      <div class="cr-section-head" @click="uncommittedCollapsed = !uncommittedCollapsed">
-        <span class="cr-caret" :class="{ collapsed: uncommittedCollapsed }">›</span>
+      <div class="cr-section-head" @click="toggleUncommitted">
+        <span class="cr-caret" :class="{ collapsed: !uncommittedOpen }">›</span>
         <span class="cr-title">未提交变更</span>
-        <span class="cr-badge" v-if="totalChanges > 0">{{ totalChanges }}</span>
+        <span class="cr-badge notrepo" v-if="!isRepo">非 Git 仓库</span>
+        <span class="cr-badge" v-else-if="uncommittedFiles.length">{{ uncommittedFiles.length }}</span>
         <span class="cr-badge clean" v-else>干净</span>
       </div>
-      <div class="cr-section-body" v-show="!uncommittedCollapsed">
-        <div v-if="!changes.isRepo" class="cr-hint">当前目录不是 Git 仓库</div>
-        <div v-else-if="totalChanges === 0" class="cr-hint">工作区无未提交改动</div>
-        <template v-else>
-          <div class="cr-status-row">
-            <span v-for="s in statusChips" :key="s.label" class="cr-chip" :class="s.cls">
-              {{ s.label }} {{ s.count }}
-            </span>
-          </div>
-          <button class="cr-view-diff" @click="diffOpen = !diffOpen">
-            {{ diffOpen ? "收起差异" : "查看完整差异" }}
-          </button>
-          <div v-if="diffOpen" class="cr-diff-wrap">
-            <DiffViewer :diff-content="changes.diff" @close="diffOpen = false" />
-          </div>
-        </template>
+      <div class="cr-section-body" v-show="uncommittedOpen">
+        <div v-if="!isRepo" class="cr-hint">当前目录不是 Git 仓库</div>
+        <div v-else-if="uncommittedFiles.length === 0" class="cr-hint">工作区无未提交改动</div>
+        <!-- master-detail：未选中文件 → 文件列表；选中 → 单文件 diff 详情 -->
+        <FileDiffPanel
+          v-else-if="uncommittedSelected"
+          :file="uncommittedSelected"
+          :diff="uncommittedDiff"
+          :loading="uncommittedDiffLoading"
+          @back="uncommittedSelected = null"
+        />
+        <FileChangeList v-else :files="uncommittedFiles" @select="onSelectUncommitted" />
       </div>
     </div>
 
     <!-- 提交历史 -->
     <div class="cr-section cr-commits">
-      <div class="cr-section-head" @click="commitsCollapsed = !commitsCollapsed">
-        <span class="cr-caret" :class="{ collapsed: commitsCollapsed }">›</span>
+      <div class="cr-section-head" @click="commitsOpen = !commitsOpen">
+        <span class="cr-caret" :class="{ collapsed: !commitsOpen }">›</span>
         <span class="cr-title">提交历史</span>
-        <span class="cr-badge" v-if="changes.commits.length">{{ changes.commits.length }}</span>
+        <span class="cr-badge" v-if="commits.length">{{ commits.length }}</span>
       </div>
-      <div class="cr-section-body cr-commits-body" v-show="!commitsCollapsed">
-        <div v-if="!changes.isRepo" class="cr-hint">—</div>
-        <div v-else-if="changes.commits.length === 0" class="cr-hint">暂无提交记录</div>
-        <div v-for="c in changes.commits" :key="c.hash" class="cr-commit">
-          <div class="cr-commit-head" @click="toggleCommit(c.hash)">
-            <span class="cr-caret small" :class="{ collapsed: expandedCommit !== c.hash }">›</span>
-            <div class="cr-commit-meta">
-              <div class="cr-commit-msg" :title="c.message">{{ c.message }}</div>
-              <div class="cr-commit-sub">{{ c.author }} · {{ c.date }}<span v-if="c.shortstat"> · {{ c.shortstat }}</span></div>
+      <div class="cr-section-body cr-commits-body" v-show="commitsOpen">
+        <div v-if="!isRepo" class="cr-hint">—</div>
+        <div v-else-if="commits.length === 0" class="cr-hint">暂无提交记录</div>
+        <template v-else>
+          <div v-for="c in commits" :key="c.hash" class="cr-commit">
+            <div class="cr-commit-head" @click="onToggleCommit(c.hash)">
+              <span class="cr-caret small" :class="{ collapsed: activeCommit !== c.hash }">›</span>
+              <div class="cr-commit-meta">
+                <div class="cr-commit-msg" :title="c.message">{{ c.message }}</div>
+                <div class="cr-commit-sub">{{ c.author }} · {{ c.date }}<span v-if="c.shortstat"> · {{ c.shortstat }}</span></div>
+              </div>
+            </div>
+            <!-- 某提交展开后：先文件列表，点文件 → 单文件 diff 详情 -->
+            <div class="cr-commit-files" v-if="activeCommit === c.hash">
+              <div v-if="commitFilesLoading" class="cr-hint">加载中…</div>
+              <FileDiffPanel
+                v-else-if="commitSelected"
+                :file="commitSelected"
+                :diff="commitDiff"
+                :loading="commitDiffLoading"
+                @back="commitSelected = null"
+              />
+              <FileChangeList v-else :files="commitFiles" @select="onSelectCommitFile" />
             </div>
           </div>
-          <div v-if="expandedCommit === c.hash" class="cr-commit-body">
-            <div v-if="commitLoading" class="cr-hint">加载中…</div>
-            <template v-else>
-              <div class="cr-files" v-if="commitFiles.length">
-                <span v-for="f in commitFiles" :key="f" class="cr-file" :title="f">{{ f }}</span>
-              </div>
-              <div class="cr-diff-wrap">
-                <DiffViewer :diff-content="commitDiff" @close="expandedCommit = null" />
-              </div>
-            </template>
-          </div>
-        </div>
+        </template>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, onMounted, watch } from "vue";
 import { useProjectStore } from "../stores/project";
-import DiffViewer from "./DiffViewer.vue";
+import type { FileChangeLite } from "../stores/project";
+import FileChangeList from "./FileChangeList.vue";
+import FileDiffPanel from "./FileDiffPanel.vue";
 
 /**
- * ChangeRecord —— 右列「变更记录」面板（P2-4）。
- * 职责：通过后端 /api/project/git/changes 拉取未提交改动与提交历史；
- * 「未提交变更」可展开查看完整 diff；「提交历史」每条可点击懒加载该次提交 diff 与文件列表。
+ * ChangeRecord —— 右列「变更记录」面板（master-detail 重设计）。
+ * - 后端 /git/changes 返回结构化文件数组（uncommittedFiles），先渲染可滚动「文件列表」；
+ * - 点击某文件 → 经 /git/file-diff 懒加载该文件单文件 diff，进入「详情」视图；
+ * - 提交历史同理：展开提交 → 拉取该提交文件列表 → 点击文件懒加载 diff。
  * 数据来源为 projectStore.rootPath 对应的 Git 仓库；非仓库时给出友好提示。
  */
 
-interface GitStatus { modified: string[]; added: string[]; deleted: string[]; untracked: string[]; renamed: string[]; }
 interface GitCommit { hash: string; author: string; date: string; message: string; shortstat: string; }
-interface GitChanges {
-  rootPath: string;
-  isRepo: boolean;
-  status: GitStatus;
-  diff: string;
-  commits: GitCommit[];
-}
 
 const projectStore = useProjectStore();
 
-const changes = ref<GitChanges>({
-  rootPath: "",
-  isRepo: false,
-  status: { modified: [], added: [], deleted: [], untracked: [], renamed: [] },
-  diff: "",
-  commits: [],
-});
-const uncommittedCollapsed = ref(false);
-const commitsCollapsed = ref(false);
-const diffOpen = ref(false);
-const expandedCommit = ref<string | null>(null);
-const commitDiff = ref("");
-const commitFiles = ref<string[]>([]);
-const commitLoading = ref(false);
+const isRepo = ref(false);
+const commits = ref<GitCommit[]>([]);
+const uncommittedFiles = ref<FileChangeLite[]>([]);
 
-const totalChanges = computed(() => {
-  const s = changes.value.status;
-  return s.modified.length + s.added.length + s.deleted.length + s.untracked.length + s.renamed.length;
-});
+const uncommittedOpen = ref(true);
+const commitsOpen = ref(false);
 
-const statusChips = computed(() => {
-  const s = changes.value.status;
-  return [
-    { label: "修改", count: s.modified.length, cls: "m" },
-    { label: "新增", count: s.added.length, cls: "a" },
-    { label: "删除", count: s.deleted.length, cls: "d" },
-    { label: "未跟踪", count: s.untracked.length, cls: "u" },
-    { label: "重命名", count: s.renamed.length, cls: "r" },
-  ].filter((c) => c.count > 0);
-});
+// 未提交变更：选中文件 + 懒加载 diff
+const uncommittedSelected = ref<string | null>(null);
+const uncommittedDiff = ref<string | null>(null);
+const uncommittedDiffLoading = ref(false);
+
+// 提交历史：当前展开的提交 + 文件列表 + 选中文件 + 懒加载 diff
+const activeCommit = ref<string | null>(null);
+const commitFiles = ref<FileChangeLite[]>([]);
+const commitFilesLoading = ref(false);
+const commitSelected = ref<string | null>(null);
+const commitDiff = ref<string | null>(null);
+const commitDiffLoading = ref(false);
+
+function root() {
+  return projectStore.rootPath;
+}
 
 async function loadChanges() {
-  const root = projectStore.rootPath;
-  if (!root) return;
+  const r = root();
+  if (!r) return;
   try {
-    const res = await fetch(`/api/project/git/changes?repo=${encodeURIComponent(root)}&limit=20`);
-    if (res.ok) changes.value = await res.json();
+    const res = await fetch(`/api/project/git/changes?repo=${encodeURIComponent(r)}&limit=20`);
+    if (res.ok) {
+      const data = await res.json();
+      isRepo.value = data.isRepo;
+      commits.value = data.commits || [];
+      uncommittedFiles.value = data.uncommittedFiles || [];
+      // 列表刷新后，重校已打开的详情（保持打开但拉取最新 diff，或文件已不存在则收起）
+      reconcileDetail();
+    }
   } catch {
     // 网络异常静默兜底
   }
 }
 
-async function toggleCommit(hash: string) {
-  if (expandedCommit.value === hash) {
-    expandedCommit.value = null;
-    return;
-  }
-  expandedCommit.value = hash;
-  commitLoading.value = true;
-  commitDiff.value = "";
-  commitFiles.value = [];
+function toggleUncommitted() {
+  uncommittedOpen.value = !uncommittedOpen.value;
+  if (!uncommittedOpen.value) uncommittedSelected.value = null;
+}
+
+async function onSelectUncommitted(file: string) {
+  uncommittedSelected.value = file;
+  uncommittedDiff.value = null;
+  uncommittedDiffLoading.value = true;
   try {
-    const root = projectStore.rootPath;
-    const res = await fetch(`/api/project/git/commit?repo=${encodeURIComponent(root)}&hash=${encodeURIComponent(hash)}`);
+    const r = root();
+    const res = await fetch(`/api/project/git/file-diff?repo=${encodeURIComponent(r)}&file=${encodeURIComponent(file)}`);
     if (res.ok) {
       const data = await res.json();
-      commitDiff.value = data.diff || "";
-      commitFiles.value = data.files || [];
+      uncommittedDiff.value = data.diff || "";
     }
   } catch {
     // 网络异常静默兜底
   } finally {
-    commitLoading.value = false;
+    uncommittedDiffLoading.value = false;
+  }
+}
+
+async function fetchCommitFiles(hash: string) {
+  const r = root();
+  const res = await fetch(`/api/project/git/commit?repo=${encodeURIComponent(r)}&hash=${encodeURIComponent(hash)}`);
+  if (res.ok) {
+    const data = await res.json();
+    commitFiles.value = data.files || [];
+  }
+}
+
+async function onToggleCommit(hash: string) {
+  if (activeCommit.value === hash) {
+    activeCommit.value = null;
+    commitSelected.value = null;
+    return;
+  }
+  activeCommit.value = hash;
+  commitSelected.value = null;
+  commitFiles.value = [];
+  commitFilesLoading.value = true;
+  try {
+    await fetchCommitFiles(hash);
+  } catch {
+    // 网络异常静默兜底
+  } finally {
+    commitFilesLoading.value = false;
+  }
+}
+
+/**
+ * 实时刷新（changesVersion 自增）后重校「已打开的详情」：
+ * - 文件仍在变更列表中 → 重新拉取最新 diff（消除旧内容滞后）；
+ * - 文件已不在列表中（如被提交）→ 自动收起详情。
+ * 切换工作区时选中已被清空，此处对两者均为 no-op。
+ */
+function reconcileDetail() {
+  // 未提交变更详情
+  if (uncommittedSelected.value) {
+    const still = uncommittedFiles.value.some((f) => f.path === uncommittedSelected.value);
+    if (!still) {
+      uncommittedSelected.value = null;
+      uncommittedDiff.value = null;
+    } else {
+      onSelectUncommitted(uncommittedSelected.value);
+    }
+  }
+  // 提交历史详情：刷新该提交文件列表并重校选中文件
+  if (activeCommit.value) {
+    commitFilesLoading.value = true;
+    fetchCommitFiles(activeCommit.value)
+      .then(() => {
+        if (commitSelected.value) {
+          const still = commitFiles.value.some((f) => f.path === commitSelected.value);
+          if (!still) {
+            commitSelected.value = null;
+            commitDiff.value = null;
+          } else {
+            onSelectCommitFile(commitSelected.value);
+          }
+        }
+      })
+      .finally(() => {
+        commitFilesLoading.value = false;
+      });
+  }
+}
+
+async function onSelectCommitFile(file: string) {
+  commitSelected.value = file;
+  commitDiff.value = null;
+  commitDiffLoading.value = true;
+  try {
+    const r = root();
+    const h = activeCommit.value || "";
+    const res = await fetch(`/api/project/git/file-diff?repo=${encodeURIComponent(r)}&hash=${encodeURIComponent(h)}&file=${encodeURIComponent(file)}`);
+    if (res.ok) {
+      const data = await res.json();
+      commitDiff.value = data.diff || "";
+    }
+  } catch {
+    // 网络异常静默兜底
+  } finally {
+    commitDiffLoading.value = false;
   }
 }
 
 onMounted(loadChanges);
 watch(() => projectStore.rootPath, (p) => {
   if (p) {
-    // 切换工作区后重置展开态并重新拉取
-    expandedCommit.value = null;
-    diffOpen.value = false;
+    // 切换工作区后重置 drill-down 状态并重新拉取
+    activeCommit.value = null;
+    commitSelected.value = null;
+    uncommittedSelected.value = null;
     loadChanges();
   }
+});
+// Agent 写文件(file_changed)/任务结束会自增 changesVersion，实时刷新变更记录，
+// 解决「左列文件已变更、右侧变更记录仍显示干净」的滞后问题。
+watch(() => projectStore.changesVersion, () => {
+  if (projectStore.rootPath) loadChanges();
 });
 </script>
 
@@ -236,6 +321,11 @@ watch(() => projectStore.rootPath, (p) => {
   color: var(--success);
 }
 
+.cr-badge.notrepo {
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--text-muted);
+}
+
 .cr-section-body {
   padding: 0 12px 10px;
   overflow: auto;
@@ -249,49 +339,6 @@ watch(() => projectStore.rootPath, (p) => {
   font-size: 12px;
   color: var(--text-muted);
   padding: 6px 0;
-}
-
-.cr-status-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.cr-chip {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  font-weight: 600;
-}
-
-.cr-chip.m { background: rgba(249, 226, 175, 0.18); color: #f9e2af; }
-.cr-chip.a { background: rgba(166, 227, 161, 0.18); color: var(--success); }
-.cr-chip.d { background: rgba(243, 139, 168, 0.18); color: var(--danger); }
-.cr-chip.u { background: rgba(137, 180, 250, 0.18); color: var(--accent); }
-.cr-chip.r { background: rgba(203, 166, 247, 0.18); color: #cba6f7; }
-
-.cr-view-diff {
-  font-size: 12px;
-  padding: 4px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-input);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.cr-view-diff:hover {
-  border-color: var(--accent);
-  color: var(--text-primary);
-}
-
-.cr-diff-wrap {
-  margin-top: 8px;
-  height: 280px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
 }
 
 .cr-commit {
@@ -333,31 +380,7 @@ watch(() => projectStore.rootPath, (p) => {
   margin-top: 2px;
 }
 
-.cr-commit-body {
-  padding: 6px 0 10px 18px;
-}
-
-.cr-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 8px;
-}
-
-.cr-file {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-input);
-  color: var(--text-secondary);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cr-commit-body .cr-diff-wrap {
-  height: 260px;
+.cr-commit-files {
+  padding: 4px 0 10px 18px;
 }
 </style>

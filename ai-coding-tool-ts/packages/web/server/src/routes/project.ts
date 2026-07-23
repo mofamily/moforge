@@ -4,6 +4,17 @@ import { join, basename, dirname } from "path";
 import { execFileSync } from "child_process";
 import { getSessionManager } from "@ai-tool/core";
 
+/** 单文件变更状态：修改 / 新增 / 删除 / 重命名 / 未跟踪 */
+export type FileStatus = "M" | "A" | "D" | "R" | "??";
+
+/** 结构化单文件变更（不含 diff 文本，用于「文件列表」master 视图，按需懒加载 diff） */
+export interface FileChangeLite {
+  path: string;
+  status: FileStatus;
+  additions: number;
+  deletions: number;
+}
+
 /**
  * 项目文件浏览器相关的 REST 路由处理器集合。
  *
@@ -179,6 +190,31 @@ projectRouter.put("/file", (req, res) => {
   }
 });
 
+/**
+ * POST /mkdir — 在指定路径下创建子目录（问题11/§4.11.2）。
+ * 校验 name 仅允许字母数字下划线短横线，路径须存在（防止在工作区外建目录）。
+ */
+projectRouter.post("/mkdir", (req, res) => {
+  const { path: basePath, name } = req.body || {};
+  if (!basePath || !name) return res.status(400).json({ error: "path and name are required" });
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+    return res.status(400).json({ error: "name must be alphanumeric, underscore, or hyphen only" });
+  }
+  if (!existsSync(basePath)) {
+    return res.status(400).json({ error: "base path does not exist" });
+  }
+  const newPath = join(basePath, name);
+  try {
+    mkdirSync(newPath, { recursive: false });
+    res.json({ path: newPath });
+  } catch (err: any) {
+    if (err.code === "EEXIST") {
+      return res.status(409).json({ error: "directory already exists", path: newPath });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
 /** GET /dirs?path= — 浏览目录（仅目录），返回子目录列表、父目录与当前路径。 */
 projectRouter.get("/dirs", (req, res) => {
   const dirPath = (req.query.path as string) || "/";
@@ -249,13 +285,76 @@ function parseGitCommits(logRaw: string): Array<{
   });
 }
 
-/** 解析 git show --stat 输出，提取变更文件路径列表。 */
-function parseShowStat(statRaw: string): string[] {
-  const files: string[] = [];
-  const re = /^\s*(.+?)\s*\|\s*\d+/gm;
-  let mt: RegExpExecArray | null;
-  while ((mt = re.exec(statRaw)) !== null) {
-    files.push(mt[1].trim());
+/**
+ * 解析 `git diff --numstat` / `git show --numstat` 输出，建立「文件路径 → 增删行数」映射。
+ * 每行格式：`<additions>\t<deletions>\t<path>`；二进制文件两项为 `-`；路径可能含空格。
+ */
+function parseNumstat(raw: string): Map<string, { additions: number; deletions: number }> {
+  const map = new Map<string, { additions: number; deletions: number }>();
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const addRaw = parts[0];
+    const delRaw = parts[1];
+    const path = parts.slice(2).join("\t");
+    if (!path) continue;
+    const additions = addRaw === "-" ? 0 : parseInt(addRaw, 10) || 0;
+    const deletions = delRaw === "-" ? 0 : parseInt(delRaw, 10) || 0;
+    map.set(path, { additions, deletions });
+  }
+  return map;
+}
+
+/** 将 porcelain 状态字符归一化为单字符 FileStatus。 */
+function statusChar(x: string, y: string): FileStatus {
+  if (x === "?" && y === "?") return "??";
+  if (x === "R" || y === "R") return "R";
+  if (x === "D" || y === "D") return "D";
+  if (x === "A" || y === "A") return "A";
+  return "M";
+}
+
+/** 取重命名后的「新路径」（porcelain 形如 `old -> new`）。 */
+function renamedNewPath(raw: string): string {
+  if (raw.includes(" -> ")) return raw.split(" -> ").pop() as string;
+  return raw;
+}
+
+/** 构建未提交改动的结构化文件列表（状态 + 增删行数，不含 diff）。 */
+function getUncommittedFiles(root: string): FileChangeLite[] {
+  const porcelain = runGitCommand(["status", "--porcelain", "-b"], root);
+  const numstat = runGitCommand(["diff", "HEAD", "--numstat"], root);
+  const counts = parseNumstat(numstat);
+  const files: FileChangeLite[] = [];
+  for (const raw of porcelain.split("\n")) {
+    if (!raw.trim() || raw.startsWith("##")) continue;
+    const x = raw[0];
+    const y = raw[1];
+    const rawPath = raw.slice(3).trim();
+    const status = statusChar(x, y);
+    const path = status === "R" ? renamedNewPath(rawPath) : rawPath;
+    const c = counts.get(path);
+    files.push({ path, status, additions: c?.additions ?? 0, deletions: c?.deletions ?? 0 });
+  }
+  return files;
+}
+
+/** 构建某次提交的结构化文件列表（状态 + 增删行数，不含 diff）。 */
+function getCommitFiles(hash: string, root: string): FileChangeLite[] {
+  const nameStatus = runGitCommand(["show", hash, "--name-status", "--format="], root);
+  const numstat = runGitCommand(["show", hash, "--numstat", "--format="], root);
+  const counts = parseNumstat(numstat);
+  const known: FileStatus[] = ["M", "A", "D", "R", "??"];
+  const files: FileChangeLite[] = [];
+  for (const line of nameStatus.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const code = parts[0] || "M";
+    // 仅接受已知状态字符（M/A/D/R/??）；罕见的非标准状态（如复制 C）归一为 M，避免前端渲染空徽标
+    const status: FileStatus = (known.includes(code[0] as FileStatus) ? code[0] : "M") as FileStatus;
+    const path = parts[parts.length - 1]; // 重命名时取新路径
+    const c = counts.get(path);
+    files.push({ path, status, additions: c?.additions ?? 0, deletions: c?.deletions ?? 0 });
   }
   return files;
 }
@@ -294,14 +393,17 @@ projectRouter.get("/git/changes", (req, res) => {
       root,
     );
     const commits = parseGitCommits(logRaw);
-    res.json({ rootPath: root, isRepo: true, status, diff, commits });
+    // 变更记录 master-detail：未提交改动的结构化文件列表（含状态/增删行数，不含 diff），供前端先渲染「文件列表」
+    const uncommittedFiles = getUncommittedFiles(root);
+    res.json({ rootPath: root, isRepo: true, status, diff, commits, uncommittedFiles });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
 /**
- * GET /git/commit — 返回某次提交的完整 diff 与变更文件列表（供变更记录展开查看）。
+ * GET /git/commit — 返回某次提交的结构化文件列表（状态/增删行数，不含 diff）+ 完整 diff（向后兼容）。
+ * 前端先渲染 `files` 列表，点击具体文件时再经 /git/file-diff 懒加载单文件 diff。
  */
 projectRouter.get("/git/commit", (req, res) => {
   const root = resolveRepoRoot(req);
@@ -309,9 +411,59 @@ projectRouter.get("/git/commit", (req, res) => {
   if (!root || !hash) return res.status(400).json({ error: "repo and hash are required" });
   try {
     const diff = runGitCommand(["show", "--format=", hash], root);
-    const statRaw = runGitCommand(["show", "--stat", "--format=", hash], root);
-    const files = parseShowStat(statRaw);
+    const files = getCommitFiles(hash, root);
     res.json({ hash, diff, files });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * GET /git/uncommitted — 仅返回未提交改动的结构化文件列表（供变更记录按需刷新 master 视图，不携带 diff）。
+ */
+projectRouter.get("/git/uncommitted", (req, res) => {
+  const root = resolveRepoRoot(req);
+  if (!root || !existsSync(join(root, ".git"))) {
+    return res.json({ rootPath: root, isRepo: false, files: [] });
+  }
+  try {
+    const files = getUncommittedFiles(root);
+    res.json({ rootPath: root, isRepo: true, files });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * GET /git/file-diff — 懒加载单文件 diff（master-detail 的 detail 视图）。
+ * 有 hash 取该提交的单文件 diff；无 hash 取未提交改动（git diff HEAD -- <file>）；
+ * 未跟踪文件（无 diff）回退为「整文件作为新增」的伪 diff，保证详情区有内容可展示。
+ */
+projectRouter.get("/git/file-diff", (req, res) => {
+  const root = resolveRepoRoot(req);
+  const file = req.query.file as string;
+  const hash = req.query.hash as string | undefined;
+  if (!root || !file) return res.status(400).json({ error: "repo and file are required" });
+  if (!existsSync(join(root, ".git"))) return res.json({ path: file, diff: "" });
+  try {
+    let diff = "";
+    if (hash) {
+      diff = runGitCommand(["show", hash, "--format=", "--", file], root);
+    } else {
+      diff = runGitCommand(["diff", "HEAD", "--", file], root);
+      if (!diff.trim() && existsSync(join(root, file))) {
+        const content = readFileSync(join(root, file), "utf-8");
+        const lines = content.split("\n");
+        diff =
+          `diff --git a/${file} b/${file}\n` +
+          `new file mode 100644\n` +
+          `--- /dev/null\n` +
+          `+++ b/${file}\n` +
+          lines.map((l) => `+${l}`).join("\n") +
+          "\n";
+      }
+    }
+    res.json({ path: file, diff });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
