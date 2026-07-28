@@ -1,82 +1,10 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { TaskPlanStep, TaskSummary } from "@ai-tool/core";
+import type { TaskStepItem, TaskPlanItem, InterruptView } from "../types/task";
 
-/** 单个任务步骤的展示模型（由后端 TaskStateSnapshot 转换而来） */
-export interface TaskStepItem {
-  /** 步骤唯一标识 */
-  id: string;
-  /** 步骤标题 */
-  title: string;
-  /** 步骤描述（可选） */
-  description?: string;
-  /** 执行状态 */
-  status: "pending" | "running" | "completed" | "failed" | "skipped";
-  /** 安全等级（可选） */
-  safety?: "safe" | "risky" | "dangerous";
-  /** 复杂度（可选） */
-  complexity?: "simple" | "moderate" | "complex";
-  /** 依赖的步骤 id 列表 */
-  dependencies?: string[];
-  /** 执行详情 */
-  detail?: string;
-  /** 执行结果 */
-  result?: string;
-  /** 重试次数 */
-  retryCount?: number;
-  /** 父步骤 id（用于子任务） */
-  parentStepId?: string;
-  /** 嵌套深度 */
-  depth?: number;
-  /** 关联文件路径（可选） */
-  path?: string;
-}
-
-/** 当前计划的轻量摘要 */
-export interface TaskPlanItem {
-  /** 计划 id */
-  planId: string;
-  /** 计划状态（字符串透传后端） */
-  status: string;
-}
-
-/** 计划确认弹窗所需的数据 */
-export interface PlanConfirmData {
-  /** 总步骤数 */
-  stepsCount: number;
-  /** 待确认步骤数 */
-  pendingCount: number;
-  /** 待确认步骤列表（含原因） */
-  pendingSteps: Array<{ index: number; title: string; reason: string }>;
-}
-
-/** 当前待处理的中断（HITL，§4.6）：前端据此在对应步骤节点渲染 InterruptCard */
-export interface InterruptView {
-  /** 中断 id（回传锚点） */
-  interruptId: string;
-  /** 锚定的步骤 id（V3 树节点渲染） */
-  stepId?: string;
-  /** 计划 id */
-  planId?: string;
-  /** 中断种类（confirm 授权 / choice 选项 / input 自由录入） */
-  kind: "confirm" | "choice" | "input";
-  /** 标题/提问 */
-  title: string;
-  /** 补充说明 */
-  message?: string;
-  /** 选项列表（choice 事件） */
-  options?: { id: string; label: string }[];
-  /** 选项不足时允许自由录入（场景 C） */
-  allowCustom?: boolean;
-  /** 密码/密钥输入（前端掩码，不回显明文） */
-  mask?: boolean;
-  /** 输入框占位提示 */
-  placeholder?: string;
-  /** 高危影响说明（confirm 事件，§4.8） */
-  impact?: string;
-  /** 风险等级（confirm 事件） */
-  riskLevel?: "safe" | "risky" | "dangerous";
-}
+// 视图类型已拆分至 ../types/task，此处 re-export 保持旧导入路径兼容
+export type { TaskStepItem, TaskPlanItem, PlanConfirmData, InterruptView } from "../types/task";
 
 /**
  * 任务（计划）Store — 维护当前 Agent 任务的计划与步骤列表、暂停状态、
@@ -102,6 +30,25 @@ export const useTaskStore = defineStore("task", () => {
   const planSteps = ref<TaskPlanStep[]>([]);
   /** 当前待处理的中断（HITL，§4.6）——同一时刻仅一个；用户响应后清除 */
   const pendingInterrupt = ref<InterruptView | null>(null);
+  /** §6.3/§6.10:文件改动列表（file_changed 事件累积，按 path 去重保留最新），供 Inline Diff 逐条 accept/reject */
+  const fileDiffs = ref<Array<{
+    path: string; operation: 'create' | 'modify' | 'delete';
+    oldContent: string; newContent: string; diff: string; additions: number; deletions: number;
+    accepted?: boolean[];
+  }>>([]);
+  /** §10.7 成本透明:累计 token 与估算成本（cost_update 事件累积） */
+  const cost = ref<{ inputTokens: number; outputTokens: number; estimatedCostUsd: number } | null>(null);
+  /** §10.7 停滞告警:当前停滞提示文案（stuck_warning 事件），null 表示无 */
+  const stuckWarning = ref<string | null>(null);
+
+  /** §10.6 快捷键信号:递增计数触发 TaskCard 相应动作（解耦全局快捷键与卡片本地状态）。
+   *  collapse=Ctrl+. 折叠/展开任务卡；pin=Ctrl+Enter 标注思考；replay=Ctrl+R 打开重放。 */
+  const sigCollapse = ref(0);
+  const sigPin = ref(0);
+  const sigReplay = ref(0);
+  function bumpCollapse() { sigCollapse.value++; }
+  function bumpPin() { sigPin.value++; }
+  function bumpReplay() { sigReplay.value++; }
 
   const pendingSteps = computed(() => steps.value.filter((s) => s.status === "pending" || s.status === "running"));
   const completedSteps = computed(() => steps.value.filter((s) => s.status === "completed" || s.status === "failed"));
@@ -168,6 +115,26 @@ export const useTaskStore = defineStore("task", () => {
     pendingInterrupt.value = null;
   }
 
+  /** §6.3/§6.10:累积一条文件改动（按 path 去重，保留最新） */
+  function addFileDiff(d: {
+    path: string; operation: 'create' | 'modify' | 'delete';
+    oldContent: string; newContent: string; diff: string; additions: number; deletions: number;
+  }) {
+    const existing = fileDiffs.value.findIndex((f) => f.path === d.path);
+    if (existing >= 0) fileDiffs.value[existing] = { ...d };
+    else fileDiffs.value.push({ ...d });
+  }
+
+  /** §10.7:更新成本累计（取最新一次 cost_update 即可，后端已累计） */
+  function setCost(c: { inputTokens: number; outputTokens: number; estimatedCostUsd: number }) {
+    cost.value = c;
+  }
+
+  /** §10.7:设置/清除停滞告警 */
+  function setStuckWarning(msg: string | null) {
+    stuckWarning.value = msg;
+  }
+
   /**
    * 合并更新计划步骤（#113 plan_resplit 用）：按 id 增量合并，
    * 已存在的步骤保留其执行状态（避免覆盖 completed/failed），
@@ -211,6 +178,9 @@ export const useTaskStore = defineStore("task", () => {
     pauseReason.value = "";
     pauseMessage.value = "";
     planConfirming.value = false;
+    fileDiffs.value = [];
+    cost.value = null;
+    stuckWarning.value = null;
   }
 
   /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划。
@@ -287,14 +257,20 @@ export const useTaskStore = defineStore("task", () => {
     summary.value = null;
     planSteps.value = [];
     pendingInterrupt.value = null;
+    fileDiffs.value = [];
+    cost.value = null;
+    stuckWarning.value = null;
   }
 
   return {
     plan, steps, simpleTaskDone, paused, pauseReason, pauseMessage, planConfirming,
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
-    thinkings, summary, planSteps, pendingInterrupt,
+    thinkings, summary, planSteps, pendingInterrupt, fileDiffs, cost, stuckWarning,
+    sigCollapse, sigPin, sigReplay,
     pendingSteps, completedSteps, progress, runningStep,
     setPlan, hydratePlan, clearTransient, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
     setPlanSteps, setThinking, setSummary, setInterrupt, clearInterrupt,
+    addFileDiff, setCost, setStuckWarning,
+    bumpCollapse, bumpPin, bumpReplay,
   };
 });

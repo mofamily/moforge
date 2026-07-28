@@ -8,38 +8,10 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { ActiveToolCall, PendingConfirmation, ChatInputImage } from "../types";
+import type { ChatMessage } from "../types/chat";
 
-export interface ChatMessage {
-  /** 消息唯一标识 */
-  id: string;
-  /** 消息来源角色 */
-  role: "user" | "assistant" | "system" | "tool";
-  /** 文本内容（流式输出时会被增量追加） */
-  content: string;
-  /** 附带图片（多模态输入用），每项为一个 dataUrl */
-  images?: { dataUrl: string }[];
-  /** 助手发起的工具调用列表 */
-  toolCalls?: { id: string; function: { name: string; arguments: string } }[];
-  /** 工具调用结果列表，便于在消息气泡内联展示执行结果 */
-  toolResults?: {
-    /** 关联的工具调用 id */
-    toolCallId?: string;
-    /** 工具名称 */
-    name: string;
-    /** 执行结果：是否成功及输出/错误 */
-    result: { success: boolean; output?: string; error?: string };
-    /** 所属任务步骤 id（可选） */
-    stepId?: string;
-    /** 所属任务步骤标题（可选） */
-    stepTitle?: string;
-    /** 所属任务步骤序号（可选） */
-    stepIndex?: number;
-  }[];
-  /** 创建时间戳（毫秒） */
-  timestamp: number;
-  /** 是否处于流式输出中（用于显示打字动画） */
-  streaming?: boolean;
-}
+// 视图类型已拆分至 ../types/chat，此处 re-export 保持旧导入路径兼容
+export type { ChatMessage } from "../types/chat";
 
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
@@ -91,6 +63,26 @@ export const useChatStore = defineStore("chat", () => {
   function clearMessages() {
     messages.value = [];
   }
+
+  /** 向指定助手消息追加一段推理流文本（§H2：真实 LLM 思考流可见化） */
+  function appendThinking(id: string, text: string) {
+    const msg = messages.value.find((m) => m.id === id);
+    if (msg) {
+      if (!msg.thinking) msg.thinking = [];
+      msg.thinking.push(text);
+    }
+  }
+
+  /** 向指定助手消息追加一个工具调用（§H2：对话气泡内联展示工具调用，替代 3s 消失的死路径） */
+  function addMessageToolCall(msgId: string, tc: { id: string; name: string; args: string }) {
+    const msg = messages.value.find((m) => m.id === msgId);
+    if (msg) {
+      if (!msg.toolCalls) msg.toolCalls = [];
+      msg.toolCalls.push({ id: tc.id, function: { name: tc.name, arguments: tc.args } });
+    }
+  }
+
+  /** 设置是否处于流式输出中（控制输入框禁用与停止按钮显示） */
 
   /** 用后端拉取的完整消息列表整体替换当前消息 */
   function setMessages(msgs: ChatMessage[]) {
@@ -168,6 +160,8 @@ export const useChatStore = defineStore("chat", () => {
     updateMessage,
     appendContent,
     addToolResult,
+    appendThinking,
+    addMessageToolCall,
     clearMessages,
     setMessages,
     loadMessages,

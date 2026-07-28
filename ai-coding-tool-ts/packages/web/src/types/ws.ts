@@ -30,7 +30,22 @@ export interface WSMessage {
   /** 进度占位（问题1/§4.1）：规划等无 text 阶段下发，避免对话区长时间空白 */
   | "progress"
   /** 心跳保活（问题1/§4.1）：长 LLM 调用期间每 5s 一次，更新「思考线」 */
-  | "heartbeat";
+  | "heartbeat"
+  // ---- 协议预留（§5.1.1）：并行 agent 泳道 / 子任务 / 增量参数 / 进度 / 成本停滞 ----
+  /** 嵌套子任务开始（协议预留，后端暂未 emit） */
+  | "subtask_start"
+  /** 嵌套子任务结束（协议预留） */
+  | "subtask_end"
+  /** 工具参数增量（协议预留） */
+  | "tool_params_delta"
+  /** 工具执行中进度（协议预留） */
+  | "tool_progress"
+  /** 用户主动中断（协议预留，§6.5 三级语义） */
+  | "user_interrupt"
+  /** 成本透明（协议预留，§10.7） */
+  | "cost_update"
+  /** 停滞告警（协议预留，§10.7） */
+  | "stuck_warning";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */
@@ -71,8 +86,8 @@ export interface WSMessage {
   summary?: string | TaskSummary;
   /** 计划步骤列表（task_plan / plan_resplit 事件，权威类型 TaskPlanStep，§4.1.1） */
   steps?: TaskPlanStep[];
-  /** 深度思考事件阶段（thinking 事件）：plan=规划期，step=步骤期 */
-  phase?: 'plan' | 'step';
+  /** 深度思考事件阶段（thinking 事件）：plan=规划期，step=步骤期，chat=对话期实时推理流（§H2） */
+  phase?: 'plan' | 'step' | 'chat';
   /** 心跳时间戳（heartbeat 事件，问题1/§4.1） */
   ts?: number;
   /** 中断 id（interrupt 事件，配合 interrupt_result 回传锚定） */
@@ -95,8 +110,20 @@ export interface WSMessage {
   status?: string;
   /** 步骤详情 */
   detail?: string;
-  /** 变更的文件路径（file_changed 事件） */
-  filePath?: string;
+  /** 变更的文件路径（file_changed 事件，§6.3/§6.10） */
+  path?: string;
+  /** 操作类型（file_changed 事件）：create/modify/delete */
+  operation?: 'create' | 'modify' | 'delete';
+  /** 旧内容（file_changed 事件，供 Inline Diff 重建） */
+  oldContent?: string;
+  /** 新内容（file_changed 事件，供 Inline Diff 重建） */
+  newContent?: string;
+  /** unified diff 文本（file_changed 事件） */
+  diff?: string;
+  /** 新增行数（file_changed 事件） */
+  additions?: number;
+  /** 删除行数（file_changed 事件） */
+  deletions?: number;
   /** 计划总步数（task_plan_confirm 事件） */
   stepsCount?: number;
   /** 需用户确认的步骤数（task_plan_confirm 事件） */
@@ -128,6 +155,33 @@ export interface WSMessage {
   label?: string;
   /** 扩展元数据（context_info 等事件的附加结构） */
   metadata?: unknown;
+  // ---- 协议预留事件字段（§5.1.1，后端暂未 emit，前端可先行消费/渲染） ----
+  /** 子任务 id（subtask_start / subtask_end） */
+  subtaskId?: string;
+  /** 父步骤 id（subtask_start 锚定父步骤） */
+  parentStepId?: string;
+  /** 子任务名称（subtask_start） */
+  name?: string;
+  /** 嵌套深度（subtask_start，0=根） */
+  depth?: number;
+  /** 工具参数增量片段（tool_params_delta） */
+  delta?: string;
+  /** 工具实时标准输出切片（tool_progress） */
+  stdout?: string;
+  /** 工具实时标准错误切片（tool_progress） */
+  stderr?: string;
+  /** 工具退出码（tool_progress） */
+  exitCode?: number;
+  /** 已输出行数（tool_progress） */
+  linesEmitted?: number;
+  /** 累计输入 token（cost_update） */
+  inputTokens?: number;
+  /** 累计输出 token（cost_update） */
+  outputTokens?: number;
+  /** 估算成本（美元，cost_update） */
+  estimatedCostUsd?: number;
+  /** 停滞秒数（stuck_warning） */
+  stuckSeconds?: number;
 }
 
 /** 当前正在进行的工具调用（状态栏/进行中工具列表展示用） */

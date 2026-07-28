@@ -1,33 +1,10 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { sessionApi } from "../api/session";
+import type { ProjectFile } from "../types/project";
 
-/** 单文件变更状态：修改 / 新增 / 删除 / 重命名 / 未跟踪 */
-export type FileStatus = "M" | "A" | "D" | "R" | "??";
-
-/** 结构化单文件变更（变更记录 master-detail 的「文件列表」数据；diff 按需懒加载） */
-export interface FileChangeLite {
-  path: string;
-  status: FileStatus;
-  additions: number;
-  deletions: number;
-}
-
-/**
- * 文件树节点：既可能是文件也可能是目录，目录通过 `children` 嵌套子节点。
- */
-export interface ProjectFile {
-  /** 完整路径（用于读取内容与定位） */
-  path: string;
-  /** 展示名（文件名/目录名） */
-  name: string;
-  /** 节点类型 */
-  type: "file" | "directory";
-  /** 子节点（仅目录有），用于前端懒加载/展开 */
-  children?: ProjectFile[];
-  /** 目录当前是否已展开 */
-  expanded?: boolean;
-}
+// 视图类型已拆分至 ../types/project，此处 re-export 保持旧导入路径兼容
+export type { FileStatus, FileChangeLite, ProjectFile } from "../types/project";
 
 /**
  * 项目（工作区）Store — 负责当前会话绑定项目的元信息、文件树、文件内容与增删改。
@@ -39,6 +16,9 @@ export const useProjectStore = defineStore("project", () => {
   const rootPath = ref("");
   const projectName = ref("");
   const projectType = ref<string>("unknown");
+  /** 本机真实默认工作目录（由后端 /default-workspace 提供，替代历史上不存在的 `/workspace` 占位）。
+   *  首次访问时懒加载并缓存，供各处兜底使用，避免把无效路径绑定到会话导致文件读取全空。 */
+  const defaultWorkspace = ref("");
   const files = ref<ProjectFile[]>([]);
   const selectedFile = ref<string | null>(null);
   const fileContent = ref<Record<string, string>>({});
@@ -58,6 +38,21 @@ export const useProjectStore = defineStore("project", () => {
 
   function _query() {
     return currentSessionId ? `workspaceId=${encodeURIComponent(currentSessionId)}` : "";
+  }
+
+  /** 懒加载本机默认工作目录并缓存；失败时返回空串（调用方需自行决定是否弹选择器）。 */
+  async function fetchDefaultWorkspace(): Promise<string> {
+    if (defaultWorkspace.value) return defaultWorkspace.value;
+    try {
+      const res = await fetch("/api/project/default-workspace");
+      if (res.ok) {
+        const data = await res.json();
+        defaultWorkspace.value = data.path || "";
+      }
+    } catch {
+      // ignore
+    }
+    return defaultWorkspace.value;
   }
 
   async function loadProjectInfo(sessionId?: string) {
@@ -193,6 +188,7 @@ export const useProjectStore = defineStore("project", () => {
     rootPath,
     projectName,
     projectType,
+    defaultWorkspace,
     files,
     selectedFile,
     fileContent,
@@ -201,6 +197,7 @@ export const useProjectStore = defineStore("project", () => {
     changesVersion,
     recentFiles,
     setSessionId,
+    fetchDefaultWorkspace,
     loadProjectInfo,
     loadFileTree,
     loadFileContent,
