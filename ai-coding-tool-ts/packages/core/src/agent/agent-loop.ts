@@ -42,7 +42,9 @@ import type {
   InterruptRequest,
   InterruptResponse,
 } from '../index';
-import { buildSystemPrompt, DEFAULT_CONFIG } from '../config/default-config';
+import { buildSystemPrompt } from '../prompts/system-prompt';
+import { buildPreferenceExtractPrompt } from '../prompts/agent-prompt';
+import { DEFAULT_CONFIG } from '../config/default-config';
 import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
 import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
 import { McpManager } from '../mcp/mcp-manager';
@@ -52,8 +54,24 @@ import type { RagService, UserProfileEntry } from '../rag/rag-service';
 import { getSessionManager } from '../session/session-manager';
 import type { ContextComposer } from '../context/context-composer';
 import type { PostProcessor } from '../context/post-processor';
+import { unifiedDiff, diffToUnifiedText } from '../utils/diff';
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
+
+/** §10.7 成本透明:每百万 token 价格（美元），用于成本标签估算。粗粒度映射，后续可接 Provider 真实账单。 */
+const COST_PRICE_TABLE: Record<string, { in: number; out: number }> = {
+  default: { in: 3, out: 15 },
+  'qwen-plus': { in: 0.4, out: 1.2 },
+  'qwen-max': { in: 1.6, out: 6.4 },
+  'qwen-turbo': { in: 0.2, out: 0.6 },
+  'deepseek-chat': { in: 0.27, out: 1.1 },
+  'deepseek-reasoner': { in: 0.55, out: 2.19 },
+  'deepseek-r1': { in: 0.55, out: 2.19 },
+  'gpt-4o': { in: 2.5, out: 10 },
+  'gpt-4o-mini': { in: 0.15, out: 0.6 },
+  'claude-sonnet-4': { in: 3, out: 15 },
+  'claude-opus-4': { in: 15, out: 75 },
+};
 
 export interface AgentLoopConfig {
   /** LLM 提供方（实现 chat / countTokens / supportsFunctionCalling） */
@@ -80,6 +98,16 @@ export interface AgentLoopConfig {
   postProcessor?: PostProcessor;
   /** 执行监督策略（§4.8）：step=每步确认 / risky-only=仅危险 / full=逐操作。默认 'step' */
   supervision?: Supervision;
+  /**
+   * §3.6 预留（B 架构扩展位）：agent 角色（如 coder / reviewer / profile-sync）。
+   * 当前**不填、不使用**，未来总 agent 聚合（§3.3）按角色路由画像增量同步。
+   */
+  agentRole?: string;
+  /**
+   * §3.6 预留（B 架构扩展位）：父 agent id（指向总 agent / 派发方）。
+   * 当前**不填、不使用**，未来嵌套 agent（目录 agent → 总 agent）锚定归属。
+   */
+  parentAgentId?: string;
 }
 
 export class AgentLoop {
@@ -139,6 +167,17 @@ export class AgentLoop {
   private aborted = false;
   /** §18.6.1 H1: 取消控制器,信号透传给底层 LLM/工具调用,使其可被中断 */
   private abortController: AbortController | null = null;
+  /** §6.3/§6.10:文件工具写/改/删后暂存改动，待 tool_end 后统一 yield file_changed（executeWithTimeout 非 generator，无法直接 yield） */
+  private pendingFileChanges: Array<{ path: string; operation: 'create' | 'modify' | 'delete'; oldContent: string; newContent: string }> = [];
+  /** §10.7 成本透明:累计输入/输出字符（估算 token = 字符/4），支持成本标签实时显示 */
+  private costInputChars = 0;
+  private costOutputChars = 0;
+  /** §10.7 停滞告警:工具执行看门狗定时器（超阈值未结束 → 发 stuck_warning） */
+  private stuckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** §10.7 停滞告警:待下发的 stuck_warning（看门狗触发后置位，tool_end 后 yield） */
+  private pendingStuckWarning: { stepId?: string; stuckSeconds: number; hint: string } | null = null;
+  /** §10.7 当前步骤 id（executePlan 模式设置，用于 stuck_warning 锚定；run() 直接模式为 undefined） */
+  private currentStepId?: string;
 
   /**
    * 过滤 LLM 输出中可能泄密凭据的文本。
@@ -292,30 +331,37 @@ export class AgentLoop {
     tools?: ReturnType<ToolRegistry['getDefinitions']>,
     maxRetries = 3,
     signal?: AbortSignal,
-  ): AsyncGenerator<{ content: string; toolCalls: ToolCall[]; finishReason: string | null }> {
+  ): AsyncGenerator<{ content: string; toolCalls: ToolCall[]; finishReason: string | null; reasoning?: string | null; usage?: { promptTokens?: number; completionTokens?: number } }> {
     let lastError: unknown;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
         let fullContent = '';
         let finalToolCalls: ToolCall[] = [];
         let finishReason: string | null = null;
+        let lastUsage: { promptTokens?: number; completionTokens?: number } | undefined;
 
         for await (const chunk of this.provider.chat(messages, {
           model: this.model,
           tools,
           signal,
         })) {
+          // §H2：推理流（reasoning_content）原样透传为 reasoning 字段，
+          // 不再丢弃——这是「真实 LLM 思考流」可见化的数据源头。
+          if (chunk.reasoning_content) {
+            yield { content: '', toolCalls: [], finishReason: null, reasoning: chunk.reasoning_content };
+          }
           if (chunk.content) {
             fullContent += chunk.content;
-            yield { content: chunk.content, toolCalls: [], finishReason: null };
+            yield { content: chunk.content, toolCalls: [], finishReason: null, reasoning: null, usage: chunk.usage };
           }
+          if (chunk.usage) lastUsage = chunk.usage;
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
           }
           if (chunk.finishReason === 'tool_calls') { finishReason = 'tool_calls'; break; }
           if (chunk.finishReason === 'stop') { finishReason = 'stop'; break; }
         }
-        yield { content: '', toolCalls: finalToolCalls, finishReason };
+        yield { content: '', toolCalls: finalToolCalls, finishReason, reasoning: null, usage: lastUsage };
         return;
       } catch (error: unknown) {
         lastError = error;
@@ -359,6 +405,21 @@ export class AgentLoop {
     if (this.aborted) return;
     this.aborted = true;
     this.abortController?.abort();
+  }
+
+  /** §10.7 成本透明:根据累计字符估算 token 与成本，产出 cost_update 事件。估算系数 chars/4，价格按模型粗粒度映射。 */
+  private buildCostUpdate(): AgentEvent {
+    const inputTokens = Math.round(this.costInputChars / 4);
+    const outputTokens = Math.round(this.costOutputChars / 4);
+    const price = COST_PRICE_TABLE[this.model] ?? COST_PRICE_TABLE.default;
+    const estimatedCostUsd = (inputTokens / 1_000_000) * price.in + (outputTokens / 1_000_000) * price.out;
+    return {
+      type: 'cost_update',
+      sessionId: this.sessionId,
+      inputTokens,
+      outputTokens,
+      estimatedCostUsd: Number(estimatedCostUsd.toFixed(6)),
+    };
   }
 
   async *run(userMessage: string | ContentBlock[]): AsyncGenerator<AgentEvent> {
@@ -439,15 +500,29 @@ export class AgentLoop {
         activeMessages = this.messages;
       }
 
+      // §10.7 成本透明:累计输入字符（估算 token = 字符/4）
+      this.costInputChars += JSON.stringify(activeMessages).length;
+
       const tools = this.toolRegistry.getDefinitions();
       let fullContent = '';
       let finalToolCalls: ToolCall[] = [];
 
       try {
         for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined, 3, this.abortController?.signal)) {
+          // §H2：推理流可见化——reasoning_content 转为 thinking(chat) 事件
+          if (chunk.reasoning) {
+            this.costOutputChars += chunk.reasoning.length;
+            yield { type: 'thinking', phase: 'chat', content: this.filterCredentials(chunk.reasoning) };
+          }
           if (chunk.content) {
+            this.costOutputChars += chunk.content.length;
             fullContent += chunk.content;
             yield { type: 'text', content: this.filterCredentials(chunk.content) };
+          }
+          // §10.7 成本透明:若 Provider 返回真实用量则采用（优先于估算）
+          if (chunk.usage) {
+            this.costInputChars = Math.max(this.costInputChars, (chunk.usage.promptTokens ?? 0) * 4);
+            this.costOutputChars = Math.max(this.costOutputChars, (chunk.usage.completionTokens ?? 0) * 4);
           }
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
@@ -502,6 +577,7 @@ export class AgentLoop {
             ).catch(() => {});
           }
         }
+        yield this.buildCostUpdate();
         yield { type: 'done' };
         // §S2：对话完成后 best-effort 提炼并沉淀用户偏好（后台进行，不阻塞主流程）
         void this.digestProfile();
@@ -562,6 +638,31 @@ export class AgentLoop {
             const result = await this.executeWithTimeout(toolName, params);
 
             yield { type: 'tool_end', toolCallId: tc.id, toolName, result };
+
+            // §6.3/§6.10:文件改动 → 下发 file_changed（带 unified diff，供 Inline Diff 逐条 accept/reject）
+            if (this.pendingFileChanges.length) {
+              for (const fc of this.pendingFileChanges) {
+                const diffResult = unifiedDiff(fc.oldContent, fc.newContent);
+                yield {
+                  type: 'file_changed',
+                  path: fc.path,
+                  operation: fc.operation,
+                  oldContent: fc.oldContent,
+                  newContent: fc.newContent,
+                  diff: diffToUnifiedText(diffResult),
+                  additions: diffResult.additions,
+                  deletions: diffResult.deletions,
+                } as AgentEvent;
+              }
+              this.pendingFileChanges = [];
+            }
+            // §10.7 停滞告警:看门狗触发 → 下发 stuck_warning
+            if (this.pendingStuckWarning) {
+              yield { type: 'stuck_warning', ...this.pendingStuckWarning } as AgentEvent;
+              this.pendingStuckWarning = null;
+            }
+            // §10.7 成本透明:每步结束更新成本标签
+            yield this.buildCostUpdate();
 
             // 记录操作日志
             logOperation({
@@ -638,6 +739,43 @@ export class AgentLoop {
     this.state = { ...this.state, status: 'done' };
   }
 
+  /**
+   * 单步重跑（§6.7 ↻）：同参重跑某工具调用，独立产出 tool_start / tool_end / file_changed / cost_update 事件流。
+   * 不进入主对话循环、不消耗 LLM，仅复用工具执行链路（含安全路径校验与文件改动回调）。
+   */
+  async *runSingleTool(toolName: string, params: Record<string, unknown>): AsyncGenerator<AgentEvent> {
+    const tool = this.toolRegistry.get(toolName);
+    const safeLevel = tool?.riskLevel || 'safe';
+    const needsApprove = tool?.requiresApproval || false;
+    const normalizedLevel: 'safe' | 'risky' | 'dangerous' = safeLevel === 'moderate' ? 'risky' : (safeLevel as 'safe' | 'risky' | 'dangerous');
+    const tcId = `rerun-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    yield { type: 'tool_start', toolCallId: tcId, toolName, params, riskLevel: safeLevel, requiresApproval: needsApprove };
+
+    // 危险工具重跑仍需 HITL 授权
+    const proceed = yield* this.gateToolExecution(toolName, params, normalizedLevel, needsApprove, undefined, undefined);
+    if (!proceed) return;
+
+    try {
+      const result = await this.executeWithTimeout(toolName, params);
+      yield { type: 'tool_end', toolCallId: tcId, toolName, result };
+
+      // 文件改动 / 停滞 / 成本 与主线一致
+      if (this.pendingFileChanges.length) {
+        for (const fc of this.pendingFileChanges) {
+          const diffResult = unifiedDiff(fc.oldContent, fc.newContent);
+          yield { type: 'file_changed', path: fc.path, operation: fc.operation, oldContent: fc.oldContent, newContent: fc.newContent, diff: diffToUnifiedText(diffResult), additions: diffResult.additions, deletions: diffResult.deletions } as AgentEvent;
+        }
+        this.pendingFileChanges = [];
+      }
+      if (this.pendingStuckWarning) { yield { type: 'stuck_warning', ...this.pendingStuckWarning } as AgentEvent; this.pendingStuckWarning = null; }
+      yield this.buildCostUpdate();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      yield { type: 'tool_end', toolCallId: tcId, toolName, result: { success: false, output: '', error: msg } };
+    }
+  }
+
   private async indexTurnMemory(assistantContent: string): Promise<void> {
     if (!this.ragService || !this.lastUserMessage) return;
     try {
@@ -683,12 +821,25 @@ export class AgentLoop {
    * @returns 工具执行结果（成功/失败均含在 ToolResult 中）
    */
   private executeWithTimeout(toolName: string, params: Record<string, unknown>): Promise<ToolResult> {
+    // §10.7 停滞告警:工具执行看门狗——超阈值(120s)无结果 → 发 stuck_warning（仅一次）
+    if (this.stuckTimer) clearTimeout(this.stuckTimer);
+    const STUCK_MS = 120_000;
+    this.stuckTimer = setTimeout(() => {
+      this.pendingStuckWarning = {
+        stepId: this.currentStepId ?? undefined,
+        stuckSeconds: Math.round(STUCK_MS / 1000),
+        hint: `工具「${toolName}」已执行超过 120 秒无进展，可能卡死或阻塞。是否停止任务？`,
+      };
+    }, STUCK_MS);
     return Promise.race([
       this.toolRegistry.execute(toolName, params, {
         workspacePath: this.workspacePath,
         sessionId: this.sessionId,
         provider: this.provider,
         model: this.model,
+        onFileChanged: (path, operation, oldContent, newContent) => {
+          this.pendingFileChanges.push({ path, operation, oldContent, newContent });
+        },
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -696,7 +847,9 @@ export class AgentLoop {
           this.toolTimeout,
         ),
       ),
-    ]);
+    ]).finally(() => {
+      if (this.stuckTimer) { clearTimeout(this.stuckTimer); this.stuckTimer = null; }
+    });
   }
 
   /**
@@ -1032,12 +1185,7 @@ export class AgentLoop {
         .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`)
         .join('\n');
 
-      const prompt =
-        '你是用户偏好提取器。从下面的对话片段中，提取用户明确表达或隐含的、跨会话有用的偏好/习惯/约束。\n' +
-        '只提取"偏好类"信息（例如：用户喜欢简洁回答、用户用 Java、用户要求不自动 git 提交、用户偏好中文、用户讨厌冗余注释）。\n' +
-        '不要提取一次性的任务细节或代码内容。若没有明确的偏好，返回空数组 []。\n' +
-        '输出严格 JSON 数组，每个元素 { "text": "偏好描述" }，不要输出其他内容。\n\n' +
-        '对话片段：\n' + transcript;
+      const prompt = buildPreferenceExtractPrompt(transcript);
 
       const result = await this.provider.chat(
         [{ role: 'user', content: prompt }],
@@ -1458,11 +1606,15 @@ export class AgentLoop {
     } as AgentEvent;
 
     let finalOutput = '';
+    this.currentStepId = step.id;
 
     for (let turn = 0; turn < maxTurns; turn++) {
       const tools = this.toolRegistry.getDefinitions();
       let fullContent = '';
       let finalToolCalls: ToolCall[] = [];
+
+      // §10.7 成本透明:累计输入字符
+      this.costInputChars += JSON.stringify(this.messages).length;
 
       for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined, 3, this.abortController?.signal)) {
         if (chunk.content) {
@@ -1560,6 +1712,31 @@ export class AgentLoop {
           toolName,
           result: toolResult,
         };
+
+        // §6.3/§6.10:文件改动 → file_changed（带 unified diff）
+        if (this.pendingFileChanges.length) {
+          for (const fc of this.pendingFileChanges) {
+            const diffResult = unifiedDiff(fc.oldContent, fc.newContent);
+            yield {
+              type: 'file_changed',
+              path: fc.path,
+              operation: fc.operation,
+              oldContent: fc.oldContent,
+              newContent: fc.newContent,
+              diff: diffToUnifiedText(diffResult),
+              additions: diffResult.additions,
+              deletions: diffResult.deletions,
+            } as AgentEvent;
+          }
+          this.pendingFileChanges = [];
+        }
+        // §10.7 停滞告警
+        if (this.pendingStuckWarning) {
+          yield { type: 'stuck_warning', ...this.pendingStuckWarning } as AgentEvent;
+          this.pendingStuckWarning = null;
+        }
+        // §10.7 成本透明
+        yield this.buildCostUpdate();
       }
     }
 

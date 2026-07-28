@@ -1,6 +1,7 @@
 import type { ConversationTurn, RagService } from '../rag/rag-service';
 import { ThreadManager } from './thread-manager';
 import type { LLMProvider } from '../index';
+import { buildTopicSummaryPrompt } from '../prompts/topic-prompt';
 
 /**
  * 对话后处理器 — 在每轮对话结束后做索引与摘要。
@@ -75,7 +76,7 @@ export class PostProcessor {
           .map((f) => f.content)
           .join('; ');
 
-        const prompt = `为以下对话话题生成200字中文摘要:\n话题: ${thread.name}\n用户最新消息: ${userMessage.slice(0, 500)}\n助手回复: ${assistantMessage.slice(0, 500)}\n已有关键事实: ${factContent || '无'}\n\n仅输出摘要内容，不要其他:`;
+        const prompt = buildTopicSummaryPrompt({ threadName: thread.name, userMessage, assistantMessage, factContent });
 
         try {
           const messages = [{ role: 'user' as const, content: prompt }];

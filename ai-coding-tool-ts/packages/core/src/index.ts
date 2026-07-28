@@ -58,6 +58,8 @@ export interface ChatChunk {
   finishReason: 'stop' | 'tool_calls' | 'length' | null;
   /** 推理过程（部分 Provider 如 o1 / DeepSeek-R1 / Qwen-QwQ 在 content 之前先吐 reasoning，用于 G1 深度思考零成本复用） */
   reasoning_content?: string;
+  /** 用量统计（成本透明 §10.7）：Provider 返回的 token 用量，缺失时由 AgentLoop 估算 */
+  usage?: { promptTokens?: number; completionTokens?: number };
 }
 
 export interface LLMProvider {
@@ -105,6 +107,11 @@ export interface ToolContext {
   provider?: LLMProvider;
   /** 当前会话使用的模型名（供工具按需传入 provider.chat） */
   model?: string;
+  /**
+   * 文件工具写/改/删后回调（§6.3/§6.10）：携带旧/新内容，由 AgentLoop 转为 file_changed 事件。
+   * 可选——历史回放/测试场景构造 context 时可能不传。
+   */
+  onFileChanged?: (path: string, operation: 'create' | 'modify' | 'delete', oldContent: string, newContent: string) => void;
 }
 
 export interface ToolResult {
@@ -141,9 +148,26 @@ export type AgentEvent =
   /** 计划动态调整/再拆分：执行中发现需重排步骤时下发（前端合并刷新任务面板） */
   | { type: 'plan_resplit'; planId: string; steps: TaskPlanStep[]; reason?: string }
   /** 规划/步骤推理（G1）：phase='plan' 由 Web 在 planner 后产出；phase='step' 由 core 每步 running 时产出（§4.3.5） */
-  | { type: 'thinking'; phase: 'plan' | 'step'; stepId?: string; content: string }
+  | { type: 'thinking'; phase: 'plan' | 'step' | 'chat'; stepId?: string; content: string }
   /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用一条通道（§4.6） */
-  | { type: 'interrupt'; interruptId: string; stepId?: string; planId?: string; kind: 'confirm' | 'choice' | 'input'; title: string; message?: string; options?: { id: string; label: string }[]; allowCustom?: boolean; mask?: boolean; placeholder?: string; riskLevel?: 'safe' | 'risky' | 'dangerous'; /** 高危影响说明（§4.8）：执行该操作可能的不可逆后果，前端红色/琥珀警示 */ impact?: string };
+  | { type: 'interrupt'; interruptId: string; stepId?: string; planId?: string; kind: 'confirm' | 'choice' | 'input'; title: string; message?: string; options?: { id: string; label: string }[]; allowCustom?: boolean; mask?: boolean; placeholder?: string; riskLevel?: 'safe' | 'risky' | 'dangerous'; /** 高危影响说明（§4.8）：执行该操作可能的不可逆后果，前端红色/琥珀警示 */ impact?: string }
+  // ---- 协议预留（§5.1.1）：并行 agent 泳道 / 子任务 / 增量参数 / 进度 / 成本停滞 ----
+  // 以下事件当前为「协议预留」——core AgentLoop 为单 agent 串行，尚未 emit；
+  // 提前把事件类型钉进协议，供后续多 agent / 可观测性扩展时直接使用，避免协议二次分裂。
+  /** 嵌套子任务开始（像 Task agent 派生）；depth 为嵌套层级（0=根），parentStepId 锚定父步骤 */
+  | { type: 'subtask_start'; subtaskId: string; parentStepId?: string; name: string; summary: string; depth: number }
+  /** 嵌套子任务结束；status 终态 + 可选结果/错误 */
+  | { type: 'subtask_end'; subtaskId: string; status: 'success' | 'error' | 'cancelled'; result?: string; error?: string }
+  /** 工具参数增量（边解析边推，用于长 diff / 大 JSON 的流式预览） */
+  | { type: 'tool_params_delta'; toolCallId: string; delta: string }
+  /** 工具执行中（子命令行脉冲 + 实时输出切片） */
+  | { type: 'tool_progress'; toolCallId: string; stdout?: string; stderr?: string; exitCode?: number; linesEmitted?: number }
+  /** 成本透明（§10.7）：每会话累计 token 与估算成本（美元） */
+  | { type: 'cost_update'; sessionId: string; inputTokens: number; outputTokens: number; estimatedCostUsd: number }
+  /** 停滞告警（§10.7）：某步骤超阈值无进展时提示「疑似卡死」 */
+  | { type: 'stuck_warning'; stepId?: string; stuckSeconds: number; hint: string }
+  /** 文件改动（§6.3/§6.10）：文件工具写/改/删后下发，携带 unified diff 供 Inline Diff 逐条 accept/reject */
+  | { type: 'file_changed'; path: string; operation: 'create' | 'modify' | 'delete'; oldContent: string; newContent: string; diff: string; additions: number; deletions: number };
 
 /** 中断种类（confirm 授权 / choice 选项 / input 自由录入，§4.6） */
 export type InterruptKind = 'confirm' | 'choice' | 'input';
@@ -451,7 +475,11 @@ export { OpenAICompatibleProvider, LLM_PROVIDERS } from './llm/openai-compatible
 export type { LLMProviderName } from './llm/openai-compatible-provider';
 export { AnthropicProvider } from './llm/anthropic-provider';
 export { createProvider, createProviderFromEnv, listProviders } from './llm/providers';
-export { buildSystemPrompt, isChineseNativeModel, DEFAULT_CONFIG } from './config/default-config';
+export { DEFAULT_CONFIG } from './config/default-config';
+export { buildSystemPrompt, isChineseNativeModel } from './prompts/system-prompt';
+export { buildPlanPrompt, buildModifyPlanPrompt, buildEvaluatePrompt } from './prompts/planning-prompt';
+export { buildPreferenceExtractPrompt } from './prompts/agent-prompt';
+export { buildImageDescribePrompt, IMAGE_DESCRIPTION_FALLBACK } from './prompts/image-prompt';
 export { ConfigPersistence, configStore } from './config/config-persistence';
 export { ProjectContextManager, type AitoolrcConfig } from './context/project-context';
 export { ToolRegistry } from './tools/tool-registry';
@@ -470,6 +498,12 @@ export { createImageTools } from './tools/image-tools';
 export { AgentLoop } from './agent/agent-loop';
 export type { AgentLoopConfig } from './agent/agent-loop';
 export { MainAgent, mainAgent } from './agent/main-agent';
+// ---- Agent 注册表（§3.1，按目录取 agent，替代散落的 new AgentLoop）----
+export { SingleAgentRegistry } from './agent/agent-registry';
+export type { AgentRegistry, AgentSpec } from './agent/agent-registry';
+// ---- 目录级用户画像约定（§3.2/3.3/3.4，B 预留，类型 + 纯函数 + 契约）----
+export { resolveDirectoryProfilePath, emptyDirectoryProfile, syncDirectoryProfileToMainAgent } from './agent/directory-profile';
+export type { DirectoryProfile, DirectoryProfileRole } from './agent/directory-profile';
 export { getSessionManager, normalizeProjectPath } from './session/session-manager';
 export type { SessionMeta } from './session/session-manager';
 export { encryptApiKey, decryptApiKey, logOperation, readOperationLog } from './security/security-manager';
@@ -503,3 +537,7 @@ export type { Plugin, PluginManifest, PluginRegistration, AgentContext as Plugin
 // ---- AST 解析器导出 ----
 export { AstParser, astParser } from './context/ast-parser';
 export type { SyntaxNode, ParseResult } from './context/ast-parser';
+
+// ---- Inline Diff 工具（§6.10，零依赖 Myers 算法）----
+export { unifiedDiff, diffToUnifiedText, applyAcceptedLines } from './utils/diff';
+export type { DiffResult, DiffHunk, DiffLine } from './utils/diff';

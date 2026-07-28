@@ -1,4 +1,5 @@
 import type { LLMProvider, ExecutionResult, TaskIntent } from '../index';
+import { buildEvaluatePrompt } from '../prompts/planning-prompt';
 
 /**
  * 执行评估器 — 借助 LLM 判定任务目标是否达成，并给出下一步建议。
@@ -46,23 +47,7 @@ export class Evaluator {
     suggestions: string[];
     shouldAutoContinue: boolean;
   }> {
-    const stepsSummary = result.steps
-      .map((s) => `  ${s.index}. [${s.status}] ${s.description}`)
-      .join('\n');
-
-    const prompt = `判断以下任务执行结果是否达到目标。
-
-原始目标: ${intent.goal}
-执行统计: 成功 ${result.summary.succeeded} 步, 失败 ${result.summary.failed} 步, 跳过 ${result.summary.skipped} 步
-步骤清单:
-${stepsSummary}
-
-以JSON输出（仅输出JSON）:
-{
-  "goalAchieved": true/false,
-  "suggestions": ["如有未完成部分，建议下一步操作"]
-}
-`;
+    const prompt = buildEvaluatePrompt(intent, result);
 
     try {
       const messages = [{ role: 'user' as const, content: prompt }];

@@ -1,4 +1,5 @@
 import type { Tool, Message, LLMProvider } from '../index';
+import { buildImageDescribePrompt } from '../prompts/image-prompt';
 import { readFileSync, statSync } from 'fs';
 import { extname, resolve, relative, isAbsolute } from 'path';
 
@@ -91,8 +92,7 @@ export const imageDescribeTool: Tool = {
   handler: async (params, context) => {
     const filePath = resolveInWorkspace(params.path, context.workspacePath);
     // m3：prompt 可能为空/纯空白（某些 vision provider 会对空 text 块 400），trim 后为空则回退默认文案
-    const prompt =
-      (typeof params.prompt === 'string' ? params.prompt.trim() : '') || '请描述这张图片的内容';
+    const prompt = buildImageDescribePrompt(params.prompt);
     try {
       const buffer = readFileSync(filePath);
       const ext = extname(filePath).toLowerCase().slice(1) || 'png';

@@ -1,5 +1,6 @@
 import type { EmbeddingProvider } from '../rag/embedding-provider';
 import type { ConversationThread, LLMProvider } from '../index';
+import { buildTopicNamePrompt } from '../prompts/topic-prompt';
 
 /**
  * 话题检测器 — 判断新消息应归入既有话题还是开新话题。
@@ -113,7 +114,7 @@ export class TopicDetector {
     provider: LLMProvider
   ): Promise<string> {
     try {
-      const prompt = `为以下对话起一个5字以内的简短中文名称，仅输出名称: "${firstMessage.slice(0, 200)}"`;
+      const prompt = buildTopicNamePrompt(firstMessage);
       const messages = [{ role: 'user' as const, content: prompt }];
       let name = '';
       for await (const chunk of provider.chat(messages, { model: 'deepseek-chat' })) {

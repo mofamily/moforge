@@ -1,4 +1,5 @@
 import type { LLMProvider, TaskIntent, TaskPlan, TaskStep } from '../index';
+import { buildPlanPrompt, buildModifyPlanPrompt } from '../prompts/planning-prompt';
 
 /**
  * 任务规划器 — 将任务意图分解为有序、可执行的步骤计划（TaskPlan）。
@@ -22,26 +23,7 @@ export class TaskPlanner {
    * @returns 任务计划（含步骤、总复杂度、预估耗时）
    */
   async plan(intent: TaskIntent): Promise<TaskPlan> {
-    const prompt = `将以下任务分解为有序执行步骤（支持多级嵌套拆分）。每个步骤包含:
-- description: 步骤描述（中文）
-- 安全等级: "safe"(只读操作/搜索), "caution"(写文件/执行脚本), "danger"(删除文件/系统操作)
-- complexity: 预估子步骤数(1-10)
-- dependencies: 依赖的步骤序号列表(从1开始)，无依赖则为空数组
-- subSteps（可选）: 若该步骤可继续细分为子步骤，给出嵌套数组（结构与顶层步骤一致，可再嵌套 subSteps）
-
-任务目标: ${intent.goal}
-约束条件: ${intent.constraints.join(', ') || '无'}
-
-以JSON输出（仅输出JSON数组）:
-[{
-  "index": 1,
-  "description": "步骤描述",
-  "safety": "safe/caution/danger",
-  "complexity": 3,
-  "dependencies": [],
-  "subSteps": []
-}]
-`;
+    const prompt = buildPlanPrompt(intent);
 
     try {
       const messages = [{ role: 'user' as const, content: prompt }];
@@ -81,24 +63,7 @@ export class TaskPlanner {
    * @returns 新计划（LLM 失败时返回原计划）
    */
   async modifyPlan(plan: TaskPlan, userChanges: string): Promise<TaskPlan> {
-    const currentSteps = plan.steps
-      .map((s) => `${s.index}. [${s.safety.level}] ${s.description}`)
-      .join('\n');
-
-    const prompt = `修改以下任务计划（允许嵌套 subSteps）。修改要求: ${userChanges}
-
-当前计划:
-${currentSteps}
-
-以JSON数组输出新计划（仅输出JSON）:
-[{
-  "index": 1,
-  "description": "步骤描述",
-  "safety": "safe/caution/danger",
-  "complexity": 3,
-  "dependencies": [],
-  "subSteps": []
-}]`;
+    const prompt = buildModifyPlanPrompt(plan, userChanges);
 
     try {
       const messages = [{ role: 'user' as const, content: prompt }];

@@ -1,4 +1,5 @@
 import type { LLMProvider, Message, TaskIntent } from '../index';
+import { buildIntentExtractPrompt, buildIntentRefinePrompt } from '../prompts/intent-prompt';
 
 /**
  * 意图分析器 — 将用户自然语言请求解析为结构化任务意图（TaskIntent）。
@@ -33,24 +34,7 @@ export class IntentAnalyzer {
           .join('\n')
       : '无';
 
-    const prompt = `分析以下用户请求，按JSON格式输出（仅输出JSON，不要其他内容）:
-{
-  "goal": "一句话描述目标",
-  "scope": {
-    "files": ["涉及的文件路径"],
-    "operations": ["操作类型: read/write/delete/search/run/install"],
-    "riskLevel": "low/medium/high"
-  },
-  "complexity": "simple/moderate/complex（任务复杂度，simple=单步可直接完成；moderate=几步；complex=多步需规划）",
-  "requiresPlan": true/false（是否复杂到需要先拆成多步计划再执行；单步能搞定的简单任务填 false）,
-  "constraints": ["约束条件"],
-  "missingInfo": ["缺少的信息，用户未明确提供"]
-}
-
-历史上下文:
-${contextText}
-
-用户请求: ${message}`;
+    const prompt = buildIntentExtractPrompt(message, contextText);
 
     try {
       const messages: Message[] = [{ role: 'user', content: prompt }];
@@ -125,12 +109,7 @@ ${contextText}
     intent: TaskIntent,
     userFeedback: string
   ): Promise<TaskIntent> {
-    const prompt = `基于用户反馈补充修改任务意图。
-
-原始意图: ${JSON.stringify(intent, null, 2)}
-用户反馈: ${userFeedback}
-
-以JSON输出更新后的意图（仅输出JSON）:`;
+    const prompt = buildIntentRefinePrompt(intent, userFeedback);
 
     try {
       const messages: Message[] = [{ role: 'user', content: prompt }];
