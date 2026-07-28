@@ -9,7 +9,7 @@
  *   → 返回与"用户认证逻辑"语义最相近的代码片段
  */
 
-import type { Tool, ToolContext, ToolResult } from "../index";
+import type { Tool, ToolContext, ToolResult } from "../types";
 import { RagService } from "../rag/rag-service";
 
 export function createRagTool(ragService: RagService): Tool {
@@ -57,6 +57,8 @@ export function createRagTool(ragService: RagService): Tool {
       }
 
       try {
+        // 注意：definition.parameters 中声明的 fileTypes（按文件类型过滤）当前并未在此处转发给 ragService.search，
+        // 这里第三参传的是空对象 {}，即 fileTypes 目前仅作为 schema 占位、暂未生效。
         const results = await ragService.search(query, topK, {});
 
         if (results.length === 0) {

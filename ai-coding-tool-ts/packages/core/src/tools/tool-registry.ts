@@ -19,7 +19,7 @@
  * 5. 执行结果反馈给 LLM，LLM 决定下一步
  */
 
-import type { Tool, ToolDefinition, ToolContext, ToolResult } from '../index';
+import type { Tool, ToolDefinition, ToolContext, ToolResult } from "../types";
 
 export class ToolRegistry {
   /** 工具存储：名称 → 工具实例 */
@@ -84,8 +84,8 @@ export class ToolRegistry {
     if (!tool) {
       return {
         success: false,
-        output: '',
-        error: `未知工具: "${name}"。可用工具: ${this.listNames().join(', ')}`,
+        output: "",
+        error: `未知工具: "${name}"。可用工具: ${this.listNames().join(", ")}`,
       };
     }
 
@@ -98,7 +98,7 @@ export class ToolRegistry {
       const errMsg = error instanceof Error ? error.message : String(error);
       return {
         success: false,
-        output: '',
+        output: "",
         error: `工具 "${name}" 执行失败: ${errMsg}`,
       };
     }

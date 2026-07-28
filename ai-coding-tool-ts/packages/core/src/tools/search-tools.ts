@@ -12,9 +12,9 @@
  * Phase 1 先用 Node.js 实现简单版本，Phase 3 替换为 rg。
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
-import type { Tool, ToolContext, ToolResult } from '../index';
+import * as fs from "fs";
+import * as path from "path";
+import type { Tool, ToolContext, ToolResult } from "../types";
 
 /**
  * 创建所有搜索工具
@@ -27,56 +27,71 @@ export function createSearchTools(): Tool[] {
 
 const grepTool: Tool = {
   definition: {
-    type: 'function' as const,
+    type: "function" as const,
     function: {
-      name: 'grep',
+      name: "grep",
       description:
-        '在项目文件中搜索匹配指定正则表达式的内容。返回匹配的文件路径、行号和内容。' +
-        '适合查找函数定义、变量引用、API 端点等。',
+        "在项目文件中搜索匹配指定正则表达式的内容。返回匹配的文件路径、行号和内容。" +
+        "适合查找函数定义、变量引用、API 端点等。",
       parameters: {
-        type: 'object',
+        type: "object",
         properties: {
           pattern: {
-            type: 'string',
-            description: '正则表达式搜索模式',
+            type: "string",
+            description: "正则表达式搜索模式",
           },
           include: {
-            type: 'string',
+            type: "string",
             description: '文件类型过滤（如 "*.ts", "*.java"），支持 glob 模式',
           },
           path: {
-            type: 'string',
-            description: '搜索目录（相对于项目根目录），不传则搜索整个项目',
+            type: "string",
+            description: "搜索目录（相对于项目根目录），不传则搜索整个项目",
           },
         },
-        required: ['pattern'],
+        required: ["pattern"],
       },
     },
   },
-  riskLevel: 'safe',
+  riskLevel: "safe",
   requiresApproval: false,
 
-  handler: async (
-    params: Record<string, unknown>,
-    context: ToolContext,
-  ): Promise<ToolResult> => {
+  handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
     const pattern = params.pattern as string;
     const include = params.include as string | undefined;
-    const searchPath = (params.path as string) || '.';
+    const searchPath = (params.path as string) || ".";
 
     try {
+      // 注意边界：path.resolve(workspace, searchPath) 在 searchPath 为绝对路径时会直接采用该绝对路径，
+      // 从而可能越过 workspacePath 去搜索工作目录外的文件（grep 工具本身未做越权拦截，依赖上层约束）。
       const absolutePath = path.resolve(context.workspacePath, searchPath);
-      const regex = new RegExp(pattern, 'g');
+      const regex = new RegExp(pattern, "g");
 
       // 递归搜索文件
       const results: string[] = [];
       const maxResults = 50; // 最多返回 50 条匹配
       const excludeDirs = new Set([
-        'node_modules', '.git', 'dist', 'build', 'target',
-        '.next', '.nuxt', '__pycache__', '.venv', 'venv',
+        "node_modules",
+        ".git",
+        "dist",
+        "build",
+        "target",
+        ".next",
+        ".nuxt",
+        "__pycache__",
+        ".venv",
+        "venv",
       ]);
 
-      searchDir(absolutePath, regex, include, excludeDirs, results, maxResults, context.workspacePath);
+      searchDir(
+        absolutePath,
+        regex,
+        include,
+        excludeDirs,
+        results,
+        maxResults,
+        context.workspacePath,
+      );
 
       if (results.length === 0) {
         return { success: true, output: `未找到匹配 "${pattern}" 的内容` };
@@ -84,13 +99,13 @@ const grepTool: Tool = {
 
       return {
         success: true,
-        output: `搜索 "${pattern}": 找到 ${results.length} 条匹配\n\n${results.join('\n')}`,
+        output: `搜索 "${pattern}": 找到 ${results.length} 条匹配\n\n${results.join("\n")}`,
         metadata: { matchCount: results.length },
       };
     } catch (error: unknown) {
       return {
         success: false,
-        output: '',
+        output: "",
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -124,7 +139,7 @@ function searchDir(
     const fullPath = path.join(dir, entry.name);
 
     if (entry.isDirectory()) {
-      if (!excludeDirs.has(entry.name) && !entry.name.startsWith('.')) {
+      if (!excludeDirs.has(entry.name) && !entry.name.startsWith(".")) {
         searchDir(fullPath, regex, includePattern, excludeDirs, results, maxResults, workspacePath);
       }
     } else if (entry.isFile()) {
@@ -134,8 +149,8 @@ function searchDir(
       }
 
       try {
-        const content = fs.readFileSync(fullPath, 'utf-8');
-        const lines = content.split('\n');
+        const content = fs.readFileSync(fullPath, "utf-8");
+        const lines = content.split("\n");
 
         for (let i = 0; i < lines.length && results.length < maxResults; i++) {
           if (regex.test(lines[i])) {
@@ -157,10 +172,7 @@ function searchDir(
  */
 function matchGlob(filename: string, pattern: string): boolean {
   // 将 glob 转为正则：* → .*, ? → .
-  const regexStr = pattern
-    .replace(/\./g, '\\.')
-    .replace(/\*/g, '.*')
-    .replace(/\?/g, '.');
+  const regexStr = pattern.replace(/\./g, "\\.").replace(/\*/g, ".*").replace(/\?/g, ".");
   return new RegExp(`^${regexStr}$`).test(filename);
 }
 
@@ -168,44 +180,39 @@ function matchGlob(filename: string, pattern: string): boolean {
 
 const globTool: Tool = {
   definition: {
-    type: 'function' as const,
+    type: "function" as const,
     function: {
-      name: 'glob',
+      name: "glob",
       description:
-        '根据文件名模式搜索文件。支持通配符 * 和 **。' +
+        "根据文件名模式搜索文件。支持通配符 * 和 **。" +
         '例如："**/*.ts" 搜索所有 TypeScript 文件，"src/**/*.vue" 搜索 src 下的所有 Vue 文件。',
       parameters: {
-        type: 'object',
+        type: "object",
         properties: {
           pattern: {
-            type: 'string',
+            type: "string",
             description: 'Glob 文件名模式（如 "**/*.ts", "src/**/*.java"）',
           },
           path: {
-            type: 'string',
-            description: '搜索根目录（相对于项目根目录），不传则搜索整个项目',
+            type: "string",
+            description: "搜索根目录（相对于项目根目录），不传则搜索整个项目",
           },
         },
-        required: ['pattern'],
+        required: ["pattern"],
       },
     },
   },
-  riskLevel: 'safe',
+  riskLevel: "safe",
   requiresApproval: false,
 
-  handler: async (
-    params: Record<string, unknown>,
-    context: ToolContext,
-  ): Promise<ToolResult> => {
+  handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
     const pattern = params.pattern as string;
-    const searchPath = (params.path as string) || '.';
+    const searchPath = (params.path as string) || ".";
 
     try {
       const absolutePath = path.resolve(context.workspacePath, searchPath);
       const results: string[] = [];
-      const excludeDirs = new Set([
-        'node_modules', '.git', 'dist', 'build', 'target',
-      ]);
+      const excludeDirs = new Set(["node_modules", ".git", "dist", "build", "target"]);
 
       globSearch(absolutePath, pattern, excludeDirs, results, 100, context.workspacePath);
 
@@ -215,13 +222,13 @@ const globTool: Tool = {
 
       return {
         success: true,
-        output: `匹配 "${pattern}": 找到 ${results.length} 个文件\n\n${results.join('\n')}`,
+        output: `匹配 "${pattern}": 找到 ${results.length} 个文件\n\n${results.join("\n")}`,
         metadata: { matchCount: results.length },
       };
     } catch (error: unknown) {
       return {
         success: false,
-        output: '',
+        output: "",
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -243,7 +250,7 @@ function globSearch(
 
   // 将 glob 模式拆分为路径段
   // "src/**/*.ts" → ["src", "**", "*.ts"]
-  const segments = pattern.split('/');
+  const segments = pattern.split("/");
 
   let entries: fs.Dirent[];
   try {
@@ -258,7 +265,7 @@ function globSearch(
     const fullPath = path.join(dir, entry.name);
 
     if (entry.isDirectory()) {
-      if (excludeDirs.has(entry.name) || entry.name.startsWith('.')) continue;
+      if (excludeDirs.has(entry.name) || entry.name.startsWith(".")) continue;
       globSearch(fullPath, pattern, excludeDirs, results, maxResults, workspacePath);
     } else if (entry.isFile()) {
       const relativePath = path.relative(workspacePath, fullPath);

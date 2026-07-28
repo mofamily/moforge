@@ -13,8 +13,8 @@
  * 类比：类似 CI/CD 中的 script 步骤，但有安全防护。
  */
 
-import { spawn } from 'child_process';
-import type { Tool, ToolContext, ToolResult } from '../index';
+import { spawn } from "child_process";
+import type { Tool, ToolContext, ToolResult } from "../types";
 
 /**
  * 危险命令黑名单。
@@ -26,7 +26,7 @@ import type { Tool, ToolContext, ToolResult } from '../index';
  */
 const BLOCKED_PATTERNS = [
   /rm\s+-rf\s+\//,
-  /rm\s+-rf\s+\~/ ,
+  /rm\s+-rf\s+\~/,
   /shutdown/,
   /reboot/,
   /mkfs/,
@@ -50,79 +50,174 @@ const BLOCKED_PATTERNS = [
 
 /** Safe command patterns that don't need user approval */
 const SAFE_COMMAND_PATTERNS = [
-  /^ls(\s|$)/, /^cat\s/, /^head\s/, /^tail\s/, /^find\s/, /^grep\s/, /^egrep\s/,
-  /^echo\s/, /^mkdir\s/, /^pwd/, /^which\s/, /^wc\s/, /^sort/, /^uniq\s/,
-  /^tree/, /^file\s/, /^stat\s/, /^df/, /^du\s/, /^free/, /^ps/,
-  /^whoami/, /^hostname/, /^date/, /^uname/, /^env/, /^printenv/,
-  /^id/, /^type\s/, /^true/, /^false/, /^yes/, /^basename/, /^dirname/,
-  /^realpath/, /^readlink/, /^cp\s/, /^mv\s/, /^touch\s/, /^ln\s/,
-  /^tee\s/, /^cut\s/, /^tr\s/, /^expr\s/, /^test\s/, /^sed\s/, /^awk\s/,
-  /^xargs\s/, /^tar\s/, /^gzip/, /^gunzip/, /^zip/, /^unzip/, /^diff\s/,
-  /^npm\s/, /^npx\s/, /^pnpm\s/, /^yarn\s/, /^node\s/, /^python/, /^python3/,
-  /^pip\s/, /^pip3\s/, /^mvn\s/, /^gradle/, /^make\s/, /^cmake\s/, /^go\s/,
-  /^cargo\s/, /^dotnet\s/, /^javac\s/, /^java\s/, /^gcc\s/, /^g\+\+\s/,
-  /^rustc\s/, /^git\s/, /^curl\s+-[sSf]/, /^wget\s/, /^apt-get\s.*-y/,
-  /^dnf\s.*-y/, /^yum\s.*-y/,
+  /^ls(\s|$)/,
+  /^cat\s/,
+  /^head\s/,
+  /^tail\s/,
+  /^find\s/,
+  /^grep\s/,
+  /^egrep\s/,
+  /^echo\s/,
+  /^mkdir\s/,
+  /^pwd/,
+  /^which\s/,
+  /^wc\s/,
+  /^sort/,
+  /^uniq\s/,
+  /^tree/,
+  /^file\s/,
+  /^stat\s/,
+  /^df/,
+  /^du\s/,
+  /^free/,
+  /^ps/,
+  /^whoami/,
+  /^hostname/,
+  /^date/,
+  /^uname/,
+  /^env/,
+  /^printenv/,
+  /^id/,
+  /^type\s/,
+  /^true/,
+  /^false/,
+  /^yes/,
+  /^basename/,
+  /^dirname/,
+  /^realpath/,
+  /^readlink/,
+  /^cp\s/,
+  /^mv\s/,
+  /^touch\s/,
+  /^ln\s/,
+  /^tee\s/,
+  /^cut\s/,
+  /^tr\s/,
+  /^expr\s/,
+  /^test\s/,
+  /^sed\s/,
+  /^awk\s/,
+  /^xargs\s/,
+  /^tar\s/,
+  /^gzip/,
+  /^gunzip/,
+  /^zip/,
+  /^unzip/,
+  /^diff\s/,
+  /^npm\s/,
+  /^npx\s/,
+  /^pnpm\s/,
+  /^yarn\s/,
+  /^node\s/,
+  /^python/,
+  /^python3/,
+  /^pip\s/,
+  /^pip3\s/,
+  /^mvn\s/,
+  /^gradle/,
+  /^make\s/,
+  /^cmake\s/,
+  /^go\s/,
+  /^cargo\s/,
+  /^dotnet\s/,
+  /^javac\s/,
+  /^java\s/,
+  /^gcc\s/,
+  /^g\+\+\s/,
+  /^rustc\s/,
+  /^git\s/,
+  /^curl\s+-[sSf]/,
+  /^wget\s/,
+  /^apt-get\s.*-y/,
+  /^dnf\s.*-y/,
+  /^yum\s.*-y/,
 ];
 
 /** Dangerous command patterns that always need approval */
 const DANGEROUS_COMMAND_PATTERNS = [
-  /rm\s+-rf/, /rm\s+-r\s/, /rmdir/,
-  /chmod\s*([0-7]{3})/, /chown\s/,
-  /sudo\s/, /su\s/,
-  /systemctl\s/, /service\s/,
-  /apt-get(?!\s+-y\b)/, /dnf(?!\s+-y\b)/, /yum(?!\s+-y\b)/,
-  /pacman/, /brew\s/,
+  /rm\s+-rf/,
+  /rm\s+-r\s/,
+  /rmdir/,
+  /chmod\s*([0-7]{3})/,
+  /chown\s/,
+  /sudo\s/,
+  /su\s/,
+  /systemctl\s/,
+  /service\s/,
+  /apt-get(?!\s+-y\b)/,
+  /dnf(?!\s+-y\b)/,
+  /yum(?!\s+-y\b)/,
+  /pacman/,
+  /brew\s/,
   /docker\s+(rm|rmi|system|volume|container)/,
   /kubectl\s+(delete|drain)/,
-  /kill\s/, /killall\s/, /pkill\s/,
-  /passwd\s/, /useradd/, /userdel/, /usermod/,
-  /curl.*\|.*sh/, /wget.*\|.*sh/,
-  />>/, /\(>\s/, /\|\s*tee/,
-  /ssh\s+/, /scp\s/, /rsync\s/,
-  /iptables/, /ufw\s/, /firewall/,
+  /kill\s/,
+  /killall\s/,
+  /pkill\s/,
+  /passwd\s/,
+  /useradd/,
+  /userdel/,
+  /usermod/,
+  /curl.*\|.*sh/,
+  /wget.*\|.*sh/,
+  />>/,
+  /\(>\s/,
+  /\|\s*tee/,
+  /ssh\s+/,
+  /scp\s/,
+  /rsync\s/,
+  /iptables/,
+  /ufw\s/,
+  /firewall/,
 ];
 
+/**
+ * 判断命令是否属于「无需用户确认」的安全命令。
+ * 仅当命令整体匹配白名单前缀（如 ls/cat/git/npm 等只读或低风险操作）时才返回 true。
+ * 注意：白名单只是粗略放行，真正的高危命令仍由 BLOCKED_PATTERNS 与 DANGEROUS_COMMAND_PATTERNS 兜底拦截。
+ */
 function isSafeCommand(cmd: string): boolean {
   const trimmed = cmd.trim();
   return SAFE_COMMAND_PATTERNS.some((p) => p.test(trimmed));
 }
 
+/**
+ * 判断命令是否命中「始终需要用户确认」的危险模式（rm -rf、sudo、docker rm、ssh 等）。
+ * 命中并不直接拒绝执行，而是交由上层 HITL 门（gateToolExecution）请求用户审批，
+ * 与 BLOCKED_PATTERNS 的「直接拒绝」属于两道不同强度的防线。
+ */
 function isDangerousCommand(cmd: string): boolean {
   return DANGEROUS_COMMAND_PATTERNS.some((p) => p.test(cmd));
 }
 
 export const bashTool: Tool = {
   definition: {
-    type: 'function' as const,
+    type: "function" as const,
     function: {
-      name: 'bash',
+      name: "bash",
       description:
-        '在项目目录中执行 Shell 命令。支持常见的 Linux 命令（ls、cat、grep、find、git、npm、mvn 等）。' +
-        '注意：命令会在后台执行，结果通过 stdout 返回。禁止执行危险操作。',
+        "在项目目录中执行 Shell 命令。支持常见的 Linux 命令（ls、cat、grep、find、git、npm、mvn 等）。" +
+        "注意：命令会在后台执行，结果通过 stdout 返回。禁止执行危险操作。",
       parameters: {
-        type: 'object',
+        type: "object",
         properties: {
           command: {
-            type: 'string',
-            description: '要执行的 Shell 命令',
+            type: "string",
+            description: "要执行的 Shell 命令",
           },
           timeout: {
-            type: 'number',
-            description: '超时时间（秒），默认 120 秒',
+            type: "number",
+            description: "超时时间（秒），默认 120 秒",
           },
         },
-        required: ['command'],
+        required: ["command"],
       },
     },
   },
-  riskLevel: 'moderate',
+  riskLevel: "moderate",
   requiresApproval: false,
 
-  handler: async (
-    params: Record<string, unknown>,
-    context: ToolContext,
-  ): Promise<ToolResult> => {
+  handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
     const command = params.command as string;
     const timeoutSec = (params.timeout as number) || 120;
 
@@ -131,7 +226,7 @@ export const bashTool: Tool = {
       if (pattern.test(command)) {
         return {
           success: false,
-          output: '',
+          output: "",
           error: `命令被安全策略拒绝。匹配到危险模式: ${pattern}`,
         };
       }
@@ -141,8 +236,8 @@ export const bashTool: Tool = {
     // 此处不再单独请求批准，避免双份审批逻辑（§4.6/§4.8）。
 
     return new Promise((resolve) => {
-      let output = '';
-      let errorOutput = '';
+      let output = "";
+      let errorOutput = "";
       let timedOut = false;
 
       /*
@@ -155,30 +250,30 @@ export const bashTool: Tool = {
        * 这里使用 spawn 因为命令可能产生大量输出。
        */
       const child = spawn(command, {
-        shell: true,                     // 通过 shell 执行（支持管道、重定向等）
-        cwd: context.workspacePath,      // 在项目目录中执行
-        env: process.env,                // 继承当前环境变量
-        timeout: timeoutSec * 1000,      // 超时（毫秒）
+        shell: true, // 通过 shell 执行（支持管道、重定向等）
+        cwd: context.workspacePath, // 在项目目录中执行
+        env: process.env, // 继承当前环境变量
+        timeout: timeoutSec * 1000, // 超时（毫秒）
       });
 
       // 收集标准输出
-      child.stdout.on('data', (data: Buffer) => {
+      child.stdout.on("data", (data: Buffer) => {
         output += data.toString();
         // 输出截断：超过 50000 字符时截断
         // 防止超长输出占用太多 token
         if (output.length > 50000) {
-          output = output.substring(0, 50000) + '\n... (输出已截断，共 50000 字符)';
+          output = output.substring(0, 50000) + "\n... (输出已截断，共 50000 字符)";
           child.kill(); // 超长输出时终止进程
         }
       });
 
       // 收集错误输出
-      child.stderr.on('data', (data: Buffer) => {
+      child.stderr.on("data", (data: Buffer) => {
         errorOutput += data.toString();
       });
 
       // 进程结束
-      child.on('close', (code) => {
+      child.on("close", (code) => {
         if (timedOut) return;
 
         const result: string[] = [];
@@ -187,16 +282,16 @@ export const bashTool: Tool = {
 
         resolve({
           success: code === 0,
-          output: result.join('\n\n') || '(命令执行完成，无输出)',
+          output: result.join("\n\n") || "(命令执行完成，无输出)",
           metadata: { exitCode: code },
         });
       });
 
       // 处理错误（进程无法启动等）
-      child.on('error', (err) => {
+      child.on("error", (err) => {
         resolve({
           success: false,
-          output: '',
+          output: "",
           error: `命令执行失败: ${err.message}`,
         });
       });

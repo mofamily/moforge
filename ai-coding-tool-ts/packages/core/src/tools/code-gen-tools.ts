@@ -3,10 +3,14 @@
  *
  * apply_patch  - 应用 unified diff patch 到文件
  * write_files  - 批量写入多个文件
+ *
+ * 安全边界：两个工具都通过 resolveSafe() 把用户传入的相对/绝对路径解析进 workspacePath
+ * 并拒绝路径穿越（如 ../../etc/passwd），避免 Agent 在写文件时越权访问工作目录之外。
+ * apply_patch 的 hunk 解析与应用为纯内存操作，不依赖外部 patch 命令，结果可控、易裁剪。
  */
 import * as path from "path";
 import { promises as fs } from "fs";
-import type { Tool, ToolContext } from "../index";
+import type { Tool, ToolContext } from "../types";
 
 /**
  * 将相对路径解析为 workspacePath 内的绝对路径，并做路径穿越防护。
@@ -32,7 +36,9 @@ function resolveSafe(workspacePath: string, filePath: string): string {
  * @param header - 单个 hunk 的头部行
  * @returns 解析出的起止行与行数；非 hunk 头返回 null
  */
-function parseHunkHeader(header: string): { oldStart: number; oldCount: number; newStart: number; newCount: number } | null {
+function parseHunkHeader(
+  header: string,
+): { oldStart: number; oldCount: number; newStart: number; newCount: number } | null {
   const m = header.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
   if (!m) return null;
   return {
@@ -96,7 +102,10 @@ function parsePatch(patchText: string): Patch | null {
       } else if (line.startsWith("-")) {
         currentHunk.lines.push({ type: "remove", content: line.slice(1) });
       } else if (line.startsWith(" ") || line === "") {
-        currentHunk.lines.push({ type: "keep", content: line.startsWith(" ") ? line.slice(1) : "" });
+        currentHunk.lines.push({
+          type: "keep",
+          content: line.startsWith(" ") ? line.slice(1) : "",
+        });
       }
     }
   }
@@ -155,7 +164,10 @@ function applyHunk(originalLines: string[], hunk: Hunk): string[] {
  * @param patch - 解析后的 Patch
  * @returns 应用后的新内容，以及累计新增/删除行数
  */
-function applyPatchToContent(originalContent: string, patch: Patch): { content: string; added: number; removed: number } {
+function applyPatchToContent(
+  originalContent: string,
+  patch: Patch,
+): { content: string; added: number; removed: number } {
   const originalLines = originalContent.split("\n");
   let currentLines = [...originalLines];
   let totalAdded = 0;
@@ -176,6 +188,14 @@ function applyPatchToContent(originalContent: string, patch: Patch): { content: 
 
 // ============================================================
 
+/**
+ * 创建 apply_patch 工具：把 unified diff patch 应用到现有文件，避免整文件重写。
+ *
+ * 通过 resolveSafe 做路径穿越防护后解析 patch；若 patch 内声明的文件名与入参 filePath
+ * 不一致则走兜底分支（见下方注释）。返回新增/删除行数供 Agent 确认改动规模。
+ *
+ * @returns 应用补丁用的 Tool 实例
+ */
 export function createApplyPatchTool(): Tool {
   return {
     definition: {
@@ -220,9 +240,16 @@ export function createApplyPatchTool(): Tool {
 
         const patch = parsePatch(patchText);
         if (!patch) {
-          return { success: false, output: "", error: "无法解析 patch 文本，请确认格式正确 (unified diff)" };
+          return {
+            success: false,
+            output: "",
+            error: "无法解析 patch 文本，请确认格式正确 (unified diff)",
+          };
         }
 
+        // 兜底分支：patch 头部声明的目标文件名与入参 filePath 对不上（既不相等也不以它为后缀）时，
+        // 这里不再解析 hunk，而是把整段 patch 文本原样写进 filePath。属于容错降级，
+        // 行为上可能并非调用方预期（会把 diff 文本当文件内容），仅作为尽力补救。
         if (patch.filePath !== filePath && !filePath.endsWith(patch.filePath)) {
           await fs.writeFile(absPath, patchText, "utf-8");
           return { success: true, output: `已写入 patch 内容到 ${filePath}` };
@@ -243,6 +270,14 @@ export function createApplyPatchTool(): Tool {
   };
 }
 
+/**
+ * 创建 write_files 工具：一次性批量写入/创建多个文件。
+ *
+ * 每个文件都经 resolveSafe 校验路径合法性（防穿越），并自动创建缺失的父目录；
+ * 单个文件失败不影响其余文件，最终以逐文件 OK/FAIL 列表汇总返回，便于 Agent 定位问题。
+ *
+ * @returns 批量写文件用的 Tool 实例
+ */
 export function createWriteFilesTool(): Tool {
   return {
     definition: {

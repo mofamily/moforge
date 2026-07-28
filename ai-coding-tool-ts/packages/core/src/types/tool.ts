@@ -2,10 +2,10 @@
  * 工具系统相关类型（ToolDefinition / Tool / ToolContext / ToolResult）
  */
 
-import type { LLMProvider } from './llm';
+import type { LLMProvider } from "./llm";
 
 export interface ToolDefinition {
-  type: 'function';
+  type: "function";
   function: {
     name: string;
     description: string;
@@ -13,7 +13,7 @@ export interface ToolDefinition {
   };
 }
 
-export type RiskLevel = 'safe' | 'moderate' | 'dangerous';
+export type RiskLevel = "safe" | "moderate" | "dangerous"; // safe=无副作用；moderate=需留意；dangerous=高危，通常须人工审批
 
 export interface Tool {
   definition: ToolDefinition;
@@ -38,7 +38,12 @@ export interface ToolContext {
    * 文件工具写/改/删后回调（§6.3/§6.10）：携带旧/新内容，由 AgentLoop 转为 file_changed 事件。
    * 可选——历史回放/测试场景构造 context 时可能不传。
    */
-  onFileChanged?: (path: string, operation: 'create' | 'modify' | 'delete', oldContent: string, newContent: string) => void;
+  onFileChanged?: (
+    path: string,
+    operation: "create" | "modify" | "delete",
+    oldContent: string,
+    newContent: string,
+  ) => void;
 }
 
 export interface ToolResult {

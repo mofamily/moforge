@@ -1,9 +1,4 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-  pbkdf2Sync,
-} from "crypto";
+import { createCipheriv, createDecipheriv, randomBytes, pbkdf2Sync } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
 import os from "os";
@@ -44,18 +39,9 @@ export function encryptApiKey(plaintext: string): string {
   const key = deriveKey();
   const iv = randomBytes(IV_LENGTH);
   const cipher = createCipheriv(ALGORITHM, key, iv);
-  const encrypted = Buffer.concat([
-    cipher.update(plaintext, "utf-8"),
-    cipher.final(),
-  ]);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf-8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  return (
-    iv.toString("hex") +
-    ":" +
-    authTag.toString("hex") +
-    ":" +
-    encrypted.toString("hex")
-  );
+  return iv.toString("hex") + ":" + authTag.toString("hex") + ":" + encrypted.toString("hex");
 }
 
 /**
@@ -77,10 +63,7 @@ export function decryptApiKey(encoded: string): string {
     const key = deriveKey();
     const decipher = createDecipheriv(ALGORITHM, key, iv);
     decipher.setAuthTag(authTag);
-    return Buffer.concat([
-      decipher.update(encrypted),
-      decipher.final(),
-    ]).toString("utf-8");
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf-8");
   } catch {
     return encoded;
   }
@@ -328,7 +311,7 @@ export function addAllowedCommand(cmd: string): void {
  * 添加额外的允许路径
  */
 export function addAllowedPath(filePath: string): void {
-  extraAllowedPaths.push(path.resolve(filePath));
+  extraAllowedPaths.push(path.resolve(filePath)); // 解析为绝对路径，供白名单模式下以 startsWith 做前缀匹配
 }
 
 /**
@@ -355,26 +338,24 @@ function isDangerousCommand(command: string): boolean {
 
   // Special check: rm -rf / variants (rm -fr /, rm --recursive --force /, etc.)
   if (cmdName === "rm") {
-    const hasR = /(?:\s|^)-(?:[a-z]*r|r[a-z]*)/.test(" " + normalized) || /--recursive\b/.test(normalized);
-    const hasF = /(?:\s|^)-(?:[a-z]*f|f[a-z]*)/.test(" " + normalized) || /--force\b/.test(normalized);
+    const hasR =
+      /(?:\s|^)-(?:[a-z]*r|r[a-z]*)/.test(" " + normalized) || /--recursive\b/.test(normalized);
+    const hasF =
+      /(?:\s|^)-(?:[a-z]*f|f[a-z]*)/.test(" " + normalized) || /--force\b/.test(normalized);
     const targetRoot = /\s\/(?:\s|\*|$)/.test(normalized) || /\s~(?:\s|\*|$)/.test(normalized);
     if (hasR && hasF && targetRoot) {
       return true;
     }
   }
 
+  // 黑名单匹配：命中内置危险命令即判危险；但若该命令被用户通过 extraAllowedCommands 显式放行，则判为安全
+  // （用户白名单优先于内置黑名单——注意这是有意为之的逃生阀，需配合审计日志使用）
   return DANGEROUS_COMMANDS.some((d) => {
     if (d.includes(" ")) {
       return normalized.startsWith(d);
     }
-    if (
-      cmdName === d ||
-      cmdName.startsWith(d + ".") ||
-      normalized.startsWith(d + " ")
-    ) {
-      return !extraAllowedCommands.some(
-        (c) => cmdName === c || cmdName.startsWith(c),
-      );
+    if (cmdName === d || cmdName.startsWith(d + ".") || normalized.startsWith(d + " ")) {
+      return !extraAllowedCommands.some((c) => cmdName === c || cmdName.startsWith(c));
     }
     return false;
   });
@@ -436,18 +417,17 @@ export function validatePath(
   operation: "read" | "write" | "delete",
   workspaceRoot: string,
 ): { allowed: boolean; reason?: string } {
+  // 校验分层（由严到松，任意一层拒绝即整体拒绝）：
+  // ① 操作系统关键路径一律禁止（与平台相关，Windows 另有独立清单）
+  // ② 白名单模式下，路径必须落于工作空间或 extraAllowedPaths 内
+  // ③ 用户主目录下的敏感目录 / 凭证文件保护（仅 read 拦截密钥类文件）
   const resolved = path.resolve(filePath);
   const workspace = path.resolve(workspaceRoot);
 
   // 始终禁止操作系统关键路径（按平台区分，确保 Windows 下同样生效）
   const forbiddenPaths =
     process.platform === "win32"
-      ? [
-          "C:\\Windows",
-          "C:\\Program Files",
-          "C:\\Program Files (x86)",
-          "C:\\ProgramData",
-        ]
+      ? ["C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData"]
       : ["/etc", "/boot", "/sys", "/proc", "/dev", "/root/.ssh"];
   if (forbiddenPaths.some((fp) => resolved.startsWith(fp))) {
     return {
@@ -467,13 +447,7 @@ export function validatePath(
 
   // 敏感目录读写保护
   if (resolved.startsWith(os.homedir())) {
-    const protectedDirs = [
-      ".ssh",
-      ".gnupg",
-      ".aws",
-      ".azure",
-      ".config/gcloud",
-    ];
+    const protectedDirs = [".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"];
     const segments = resolved.split(path.sep);
     const matched = protectedDirs.find((pd) => {
       const pdSegments = pd.split("/");
@@ -485,12 +459,7 @@ export function validatePath(
       return false;
     });
     if (matched) {
-      const opLabel =
-        operation === "read"
-          ? "读取"
-          : operation === "delete"
-            ? "删除"
-            : "写入";
+      const opLabel = operation === "read" ? "读取" : operation === "delete" ? "删除" : "写入";
       return {
         allowed: false,
         reason: `路径包含敏感目录 "${matched}"，禁止${opLabel}`,
