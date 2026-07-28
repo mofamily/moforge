@@ -9,93 +9,27 @@
 
 import * as path from "path";
 import { promises as fs } from "fs";
-import { CollectionManager, SESSION_FIELDS, USER_PROFILE_FIELDS, TASK_STEP_FIELDS } from "./collection-manager";
-import { chunkFile, isIndexableFile, estimateTokens } from "./chunker";
+import {
+  CollectionManager,
+  SESSION_FIELDS,
+  USER_PROFILE_FIELDS,
+  TASK_STEP_FIELDS,
+} from "./collection-manager";
+import { chunkFile, isIndexableFile } from "./chunker";
 import { type EmbeddingProvider } from "./embedding-provider";
-
-export interface RagConfig {
-  workspacePath: string;
-  embeddingProvider: EmbeddingProvider;
-  maxFileSize?: number;
-  extensions?: string[];
-}
-
-export interface IndexOptions {
-  forceReindex?: boolean;
-  onProgress?: (current: number, total: number, filePath: string) => void;
-}
-
-export interface SearchOptions {
-  fileTypes?: string[];
-  minScore?: number;
-}
-
-export interface SearchResult {
-  filePath: string;
-  startLine: number;
-  endLine: number;
-  content: string;
-  score: number;
-}
-
-export interface ConversationTurn {
-  turnId: number;
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: number;
-}
-
-export interface MemorySearchResult {
-  summary: string;
-  score: number;
-  turnId: number;
-  role: string;
-  timestamp: number;
-}
-
-/** 跨会话用户画像条目（§4.7.2 ②，越用越理解用户） */
-export interface UserProfileEntry {
-  /** 画像来源：G1 规划推理 / 中断反馈(拒绝·选择·补充) / 显式偏好 */
-  kind: 'planner_thinking' | 'interrupt_feedback' | 'preference';
-  /** 待嵌入的画像文本（如规划推理全文、用户拒绝某危险操作的说明） */
-  text: string;
-  /** 来源会话 ID（可空，画像跨会话共享） */
-  sessionId?: string;
-  /** 产生时间戳（毫秒） */
-  timestamp?: number;
-}
-
-/** 跨会话用户画像检索结果 */
-export interface UserProfileResult {
-  summary: string;
-  score: number;
-  kind: string;
-}
-
-/** 任务步骤索引条目（§4.7.2 ①，双写 + 过往任务召回） */
-export interface TaskStepIndexEntry {
-  planId: string;
-  stepId: string;
-  sessionId?: string;
-  title: string;
-  description: string;
-  expectedOutcome?: string;
-  status?: string;
-}
-
-/** 任务步骤检索结果 */
-export interface TaskStepSearchResult {
-  summary: string;
-  score: number;
-  planId: string;
-  stepId: string;
-}
-
-export interface IndexStats {
-  files: number;
-  chunks: number;
-  durationMs: number;
-}
+import type {
+  RagConfig,
+  IndexOptions,
+  SearchOptions,
+  SearchResult,
+  ConversationTurn,
+  MemorySearchResult,
+  UserProfileEntry,
+  UserProfileResult,
+  TaskStepIndexEntry,
+  TaskStepSearchResult,
+  IndexStats,
+} from "./rag-types";
 
 /** 单文件索引大小上限（200KB），超出则跳过 */
 const DEFAULT_MAX_FILE_SIZE = 200 * 1024;
@@ -109,6 +43,10 @@ export class RagService {
   private embeddingProvider: EmbeddingProvider;
   private workspacePath: string;
   private maxFileSize: number;
+  /**
+   * 增量索引元数据：filePath → 上次索引时的 mtimeMs。
+   * indexDirectory 比对文件当前 mtime 与此值，相等则跳过（文件未变更），避免重复 embedding 浪费。
+   */
   private indexMeta: Map<string, number> = new Map(); // filePath → mtimeMs
 
   constructor(config: RagConfig) {
@@ -125,10 +63,7 @@ export class RagService {
    * @returns 集合就绪后 resolve
    */
   async initialize(): Promise<void> {
-    await this.cm.getOrCreate(
-      "code",
-      this.embeddingProvider.dimension,
-    );
+    await this.cm.getOrCreate("code", this.embeddingProvider.dimension);
     await this.cm.getOrCreate(
       "sessions",
       this.embeddingProvider.dimension,
@@ -162,10 +97,7 @@ export class RagService {
    * @param options.onProgress 进度回调（current/total/filePath）
    * @returns 索引统计（文件数/块数/耗时）
    */
-  async indexDirectory(
-    dirPath: string,
-    options: IndexOptions = {},
-  ): Promise<IndexStats> {
+  async indexDirectory(dirPath: string, options: IndexOptions = {}): Promise<IndexStats> {
     const startTime = Date.now();
     const absoluteDir = path.resolve(this.workspacePath, dirPath);
 
@@ -174,6 +106,7 @@ export class RagService {
     const files = await this.scanFiles(absoluteDir);
     let totalChunks = 0;
 
+    // 分批处理：每 BATCH_SIZE 个文件合并为一次 embedding 请求，减少网络往返与并发压力
     for (let i = 0; i < files.length; i += BATCH_SIZE) {
       const batch = files.slice(i, i + BATCH_SIZE);
       const batchDocs: Array<{
@@ -183,7 +116,12 @@ export class RagService {
       }> = [];
 
       const batchTexts: string[] = [];
-      const batchMetas: Array<{ id: string; filePath: string; startLine: number; endLine: number }> = [];
+      const batchMetas: Array<{
+        id: string;
+        filePath: string;
+        startLine: number;
+        endLine: number;
+      }> = [];
 
       for (const filePath of batch) {
         if (options.onProgress) {
@@ -201,6 +139,7 @@ export class RagService {
           }
 
           const content = await fs.readFile(filePath, "utf-8");
+          // 切块：chunkFile 按行/语法边界把文件拆成若干语义片段，便于后续精确召回
           const chunks = chunkFile(content);
           const relativePath = path.relative(this.workspacePath, filePath);
 
@@ -224,6 +163,7 @@ export class RagService {
       }
 
       if (batchTexts.length > 0) {
+        // 批量向量化：一次请求得到本批所有片段的 embedding 向量
         const embeddings = await this.embeddingProvider.embed(batchTexts);
 
         for (let j = 0; j < batchMetas.length; j++) {
@@ -269,6 +209,7 @@ export class RagService {
   ): Promise<SearchResult[]> {
     const minScore = options.minScore ?? MIN_SCORE;
 
+    // 把自然语言查询转成同一向量空间下的 queryVec，才能与代码/记忆片段做余弦相似度比较
     const [queryVec] = await this.embeddingProvider.embed([query]);
 
     // 先扩大召回（topK*2）再过滤，提升最终精度
@@ -290,6 +231,14 @@ export class RagService {
         score: r.score,
       }));
   }
+
+  // ============================================================
+  // 记忆索引 / 检索（三类长期记忆，§4.7.2）
+  // 1) 会话记忆：indexConversation / searchConversation —— 集合名带 sessionId 前缀，按会话隔离，召回"本会话聊过什么"
+  // 2) 用户画像：indexUserProfile / searchUserProfile —— 共享集合 user_profile，跨会话召回"用户偏好/习惯"
+  // 3) 任务步骤：indexTaskStep / searchTaskSteps —— 共享集合 task_steps，跨会话召回"用户做过什么"
+  // 三者写入不同向量集合互不干扰；集合未建立时检索方法直接返回空，不阻断主流程。
+  // ============================================================
 
   /**
    * 将一轮对话（user/assistant）向量化写入会话集合，供后续记忆检索。
@@ -424,8 +373,8 @@ export class RagService {
     try {
       const docs = await this.cm.listAll("user_profile");
       return docs.map((d) => ({
-        kind: (d.fields.kind as UserProfileEntry['kind']) || 'preference',
-        text: (d.fields.content as string) || '',
+        kind: (d.fields.kind as UserProfileEntry["kind"]) || "preference",
+        text: (d.fields.content as string) || "",
         sessionId: (d.fields.sessionId as string) || undefined,
         timestamp: (d.fields.timestamp as number) || undefined,
       }));
@@ -449,7 +398,7 @@ export class RagService {
   async importUserProfile(jsonStr: string): Promise<void> {
     const parsed: unknown = JSON.parse(jsonStr);
     if (!Array.isArray(parsed)) {
-      throw new Error('用户画像导入格式错误：根节点必须是数组');
+      throw new Error("用户画像导入格式错误：根节点必须是数组");
     }
     // RES-6：逐条 schema 校验，过滤畸形条目（缺 text / kind 非法会导致 embed(undefined)），
     // 全部无效时明确报错而非静默 no-op 仍返回 success。
@@ -457,20 +406,20 @@ export class RagService {
     for (const e of parsed) {
       if (
         e &&
-        typeof (e as any).text === 'string' &&
+        typeof (e as any).text === "string" &&
         (e as any).text.trim().length > 0 &&
-        ['planner_thinking', 'interrupt_feedback', 'preference'].includes((e as any).kind)
+        ["planner_thinking", "interrupt_feedback", "preference"].includes((e as any).kind)
       ) {
         valid.push({
           kind: (e as any).kind,
           text: (e as any).text,
-          sessionId: typeof (e as any).sessionId === 'string' ? (e as any).sessionId : undefined,
-          timestamp: typeof (e as any).timestamp === 'number' ? (e as any).timestamp : undefined,
+          sessionId: typeof (e as any).sessionId === "string" ? (e as any).sessionId : undefined,
+          timestamp: typeof (e as any).timestamp === "number" ? (e as any).timestamp : undefined,
         });
       }
     }
     if (valid.length === 0) {
-      throw new Error('用户画像导入失败：未找到任何有效条目（每条需含非空 text 与合法 kind）');
+      throw new Error("用户画像导入失败：未找到任何有效条目（每条需含非空 text 与合法 kind）");
     }
     await this.indexUserProfile(valid);
   }
@@ -493,10 +442,7 @@ export class RagService {
    * @param topK 返回的最大条数，默认 3
    * @returns 相关画像条目（按相似度降序）
    */
-  async searchUserProfile(
-    query: string,
-    topK: number = 3,
-  ): Promise<UserProfileResult[]> {
+  async searchUserProfile(query: string, topK: number = 3): Promise<UserProfileResult[]> {
     const collectionName = "user_profile";
     if (!this.cm.listNames().includes(collectionName)) return [];
 
@@ -542,8 +488,9 @@ export class RagService {
       TASK_STEP_FIELDS,
     );
 
-    const texts = entries.map((e) =>
-      `${e.title}\n${e.description}${e.expectedOutcome ? `\n预期: ${e.expectedOutcome}` : ""}`,
+    const texts = entries.map(
+      (e) =>
+        `${e.title}\n${e.description}${e.expectedOutcome ? `\n预期: ${e.expectedOutcome}` : ""}`,
     );
     const embeddings = await this.embeddingProvider.embed(texts);
     const batchDocs = entries.map((e, i) => ({
@@ -570,10 +517,7 @@ export class RagService {
    * @param topK 返回的最大条数，默认 3
    * @returns 相关历史步骤（按相似度降序）
    */
-  async searchTaskSteps(
-    query: string,
-    topK: number = 3,
-  ): Promise<TaskStepSearchResult[]> {
+  async searchTaskSteps(query: string, topK: number = 3): Promise<TaskStepSearchResult[]> {
     const collectionName = "task_steps";
     if (!this.cm.listNames().includes(collectionName)) return [];
 
@@ -634,6 +578,7 @@ export class RagService {
         const relative = path.relative(dir, fullPath);
 
         if (relative.startsWith(".") || relative.includes("node_modules")) continue;
+        // 命中任一 .gitignore 规则则跳过该路径（含其子目录，递归时已不再进入）
         if (gitignorePatterns.some((p) => p.test(relative))) continue;
 
         if (entry.isDirectory()) {
@@ -657,11 +602,14 @@ export class RagService {
   private async loadGitignore(dir: string): Promise<RegExp[]> {
     try {
       const content = await fs.readFile(path.join(dir, ".gitignore"), "utf-8");
-      return content
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith("#"))
-        .map((p) => new RegExp("^" + p.replace(/\*/g, ".*").replace(/\?/g, ".") + ""));
+      return (
+        content
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("#"))
+          // 把 gitignore 通配符转成正则：* → .*，? → .（最简转换，非完整 gitignore 语义）
+          .map((p) => new RegExp("^" + p.replace(/\*/g, ".*").replace(/\?/g, ".") + ""))
+      );
     } catch {
       return [];
     }

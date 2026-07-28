@@ -28,10 +28,10 @@ interface ProviderEndpoint {
 /** 各厂商的专属 endpoint 配置（目前仅智谱支持显式维度参数） */
 const PROVIDER_ENDPOINTS: Record<string, ProviderEndpoint> = {
   zhipu: {
-    path: '/embeddings',
-    defaultModel: 'embedding-3',
+    path: "/embeddings",
+    defaultModel: "embedding-3",
     dimension: 2048,
-    paramName: 'dimensions',
+    paramName: "dimensions",
   },
 };
 
@@ -62,15 +62,10 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
    * @param model 模型名，缺省按厂商取默认值
    * @param providerName 厂商名（如 zhipu）
    */
-  constructor(
-    baseURL: string,
-    apiKey: string,
-    model?: string,
-    providerName?: string,
-  ) {
-    this.baseURL = baseURL.replace(/\/+$/, '');
+  constructor(baseURL: string, apiKey: string, model?: string, providerName?: string) {
+    this.baseURL = baseURL.replace(/\/+$/, "");
     this.apiKey = apiKey;
-    this.providerName = providerName || '';
+    this.providerName = providerName || "";
 
     // 命中厂商专属 endpoint 时使用其维度/路径；否则回退 OpenAI 默认
     this.endpoint = PROVIDER_ENDPOINTS[this.providerName] || null;
@@ -78,7 +73,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
       this.model = model || this.endpoint.defaultModel;
       this.dimension = this.endpoint.dimension;
     } else {
-      this.model = model || 'text-embedding-3-small';
+      this.model = model || "text-embedding-3-small";
       this.dimension = 1536;
     }
   }
@@ -107,17 +102,18 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
       body = { model: this.model, input: texts };
     }
 
+    // 纯远程调用：当前实现无本地模型回退，网络/鉴权失败会直接抛错交由上层处理
     const res = await fetch(url, {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Content-Type': 'application/json',
+        "Content-Type": "application/json",
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(body),
     });
 
     if (!res.ok) {
-      const resBody = await res.text().catch(() => '');
+      const resBody = await res.text().catch(() => "");
       throw new Error(`Embedding API error ${res.status}: ${resBody.slice(0, 200)}`);
     }
 
@@ -128,4 +124,3 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
     return data.data.map((item) => item.embedding);
   }
 }
-

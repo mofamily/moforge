@@ -17,7 +17,7 @@
  * - DeepSeek API: https://platform.deepseek.com/api-docs
  */
 
-import OpenAI from 'openai';
+import OpenAI from "openai";
 import type {
   LLMProvider,
   Message,
@@ -25,7 +25,7 @@ import type {
   ChatChunk,
   ToolDefinition,
   ToolCall,
-} from '../index';
+} from "../types";
 
 /**
  * 国内主流 LLM 服务商的预设配置
@@ -35,38 +35,38 @@ import type {
  */
 export const LLM_PROVIDERS = {
   qwen: {
-    name: '通义千问 (Qwen)',
-    baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-plus',
+    name: "通义千问 (Qwen)",
+    baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultModel: "qwen-plus",
   },
   deepseek: {
-    name: 'DeepSeek',
-    baseURL: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
+    name: "DeepSeek",
+    baseURL: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
   },
   zhipu: {
-    name: '智谱 GLM',
-    baseURL: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
+    name: "智谱 GLM",
+    baseURL: "https://open.bigmodel.cn/api/paas/v4",
+    defaultModel: "glm-4-flash",
   },
   moonshot: {
-    name: 'Moonshot (Kimi)',
-    baseURL: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
+    name: "Moonshot (Kimi)",
+    baseURL: "https://api.moonshot.cn/v1",
+    defaultModel: "moonshot-v1-8k",
   },
   openai: {
-    name: 'OpenAI',
-    baseURL: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
+    name: "OpenAI",
+    baseURL: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
   },
   ollama: {
-    name: 'Ollama (本地)',
+    name: "Ollama (本地)",
     baseURL: getOllamaBaseURL(),
-    defaultModel: 'qwen2.5:7b',
+    defaultModel: "qwen2.5:7b",
   },
 } as const;
 
-export type LLMProviderName = keyof typeof LLM_PROVIDERS | 'anthropic';
+export type LLMProviderName = keyof typeof LLM_PROVIDERS | "anthropic";
 
 /**
  * 解析 Ollama 服务地址。
@@ -75,10 +75,10 @@ export type LLMProviderName = keyof typeof LLM_PROVIDERS | 'anthropic';
  * 使其兼容 OpenAI 客户端（如 "localhost:11434" → "http://localhost:11434/v1"）。
  */
 function getOllamaBaseURL(): string {
-  const host = process.env.OLLAMA_HOST || 'localhost:11434';
+  const host = process.env.OLLAMA_HOST || "localhost:11434";
   // 如果用户配置了 OLLAMA_HOST 但没有协议前缀，自动补充
-  const url = host.startsWith('http') ? host : `http://${host}`;
-  return url.endsWith('/v1') ? url : `${url}/v1`;
+  const url = host.startsWith("http") ? host : `http://${host}`;
+  return url.endsWith("/v1") ? url : `${url}/v1`;
 }
 
 /**
@@ -110,11 +110,13 @@ export class OpenAICompatibleProvider implements LLMProvider {
     customBaseURL?: string,
     proxy?: string,
   ) {
-    const provider = (LLM_PROVIDERS as Record<string, { name: string; baseURL: string; defaultModel: string }>)[providerName];
+    const provider = (
+      LLM_PROVIDERS as Record<string, { name: string; baseURL: string; defaultModel: string }>
+    )[providerName];
     const baseURL = customBaseURL || provider.baseURL;
 
     const clientOpts: any = {
-      apiKey: apiKey || 'ollama',
+      apiKey: apiKey || "ollama",
       baseURL,
     };
 
@@ -122,9 +124,11 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const proxyUrl = proxy || process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
     if (proxyUrl) {
       try {
-        const { HttpsProxyAgent } = require('https-proxy-agent');
+        const { HttpsProxyAgent } = require("https-proxy-agent");
         clientOpts.httpAgent = new HttpsProxyAgent(proxyUrl);
-      } catch { /* https-proxy-agent not available */ }
+      } catch {
+        /* https-proxy-agent not available */
+      }
     }
 
     this.client = new OpenAI(clientOpts);
@@ -141,17 +145,12 @@ export class OpenAICompatibleProvider implements LLMProvider {
    * @param options - 对话选项（模型、温度、工具列表等）
    * @returns 流式响应迭代器
    */
-  async *chat(
-    messages: Message[],
-    options: ChatOptions,
-  ): AsyncIterable<ChatChunk> {
+  async *chat(messages: Message[], options: ChatOptions): AsyncIterable<ChatChunk> {
     // 将内部消息格式转换为 OpenAI API 格式
     const apiMessages = this.toOpenAIMessages(messages);
 
     // 构建 tools 参数（Function Calling 定义，Phase 2 使用）
-    const apiTools = options.tools
-      ? this.toOpenAITools(options.tools)
-      : undefined;
+    const apiTools = options.tools ? this.toOpenAITools(options.tools) : undefined;
 
     // 调用 OpenAI 兼容的流式 API
     // stream: true 告诉服务端以 SSE 方式逐块返回
@@ -207,7 +206,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
           let acc = toolCallAccumulator.get(idx);
           if (!acc) {
-            acc = { id: '', name: '', args: '' };
+            acc = { id: "", name: "", args: "" };
             toolCallAccumulator.set(idx, acc);
           }
 
@@ -226,16 +225,16 @@ export class OpenAICompatibleProvider implements LLMProvider {
           // 只输出已经有 id 的（完整的调用）
           accumulatedToolCalls.push({
             id: acc.id,
-            type: 'function' as const,
+            type: "function" as const,
             function: { name: acc.name, arguments: acc.args },
           });
         }
       });
 
       yield {
-        content: delta.content || '',
+        content: delta.content || "",
         toolCalls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls : undefined,
-        finishReason: (finishReason as ChatChunk['finishReason']) || null,
+        finishReason: (finishReason as ChatChunk["finishReason"]) || null,
       };
     }
   }
@@ -253,10 +252,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   async countTokens(messages: Message[], model: string): Promise<number> {
     let totalChars = 0;
     for (const msg of messages) {
-      const content =
-        typeof msg.content === 'string'
-          ? msg.content
-          : JSON.stringify(msg.content);
+      const content = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content);
       totalChars += content.length;
     }
     // 保守估算：每 3 个字符算 1 个 token
@@ -288,13 +284,14 @@ export class OpenAICompatibleProvider implements LLMProvider {
     return messages.map((msg) => {
       const base: Record<string, unknown> = {
         role: msg.role,
-        content: typeof msg.content === 'string'
-          ? msg.content
-          : msg.content?.map(block => ({
-              type: block.type,
-              text: block.text,
-              image_url: block.image_url,
-            })) || '',
+        content:
+          typeof msg.content === "string"
+            ? msg.content
+            : msg.content?.map((block) => ({
+                type: block.type,
+                text: block.text,
+                image_url: block.image_url,
+              })) || "",
       };
 
       // 工具调用结果需要关联原始调用 ID
@@ -306,7 +303,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
       if (msg.tool_calls && msg.tool_calls.length > 0) {
         base.tool_calls = msg.tool_calls.map((tc) => ({
           id: tc.id,
-          type: 'function',
+          type: "function",
           function: {
             name: tc.function.name,
             arguments: tc.function.arguments,
@@ -333,7 +330,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
    */
   private toOpenAITools(tools: ToolDefinition[]) {
     return tools.map((tool) => ({
-      type: 'function' as const,
+      type: "function" as const,
       function: {
         name: tool.function.name,
         description: tool.function.description,

@@ -16,9 +16,6 @@ export type {
   IndexStats,
   ConversationTurn,
   MemorySearchResult,
-} from "./rag-service";
+} from "./rag-types";
 export { createRagTool, createRagIndexTool } from "../tools/rag-tool";
-export {
-  type EmbeddingProvider,
-  OpenAIEmbeddingProvider,
-} from "./embedding-provider";
+export { type EmbeddingProvider, OpenAIEmbeddingProvider } from "./embedding-provider";

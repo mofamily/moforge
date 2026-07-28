@@ -1,13 +1,13 @@
-import type { LLMProvider, ChatChunk, Message, ChatOptions, ToolCall } from '../index';
+import type { LLMProvider, ChatChunk, Message, ChatOptions, ToolCall } from "../types";
 
 /** Anthropic Messages API 端点 */
-const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
+const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 /** Anthropic API 协议版本号（必须随请求头下发） */
-const ANTHROPIC_VERSION = '2023-06-01';
+const ANTHROPIC_VERSION = "2023-06-01";
 
 interface AnthropicContent {
   /** 内容类型：文本或工具调用 */
-  type: 'text' | 'tool_use';
+  type: "text" | "tool_use";
   /** 文本内容（type 为 text 时） */
   text?: string;
   /** 工具调用 ID（type 为 tool_use 时） */
@@ -41,7 +41,7 @@ export class AnthropicProvider implements LLMProvider {
    * @param apiKey Anthropic API Key
    * @param model 模型标识，默认 claude-sonnet-4-20250514
    */
-  constructor(apiKey: string, model: string = 'claude-sonnet-4-20250514') {
+  constructor(apiKey: string, model: string = "claude-sonnet-4-20250514") {
     this.apiKey = apiKey;
     this.model = model;
   }
@@ -66,29 +66,30 @@ export class AnthropicProvider implements LLMProvider {
 
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i];
-      if (m.role === 'system') {
-        systemPrompt = (systemPrompt || '') + m.content + '\n';
+      if (m.role === "system") {
+        systemPrompt = (systemPrompt || "") + m.content + "\n";
         continue;
       }
       // 将内部角色转为 Anthropic 格式：system 已抽离，tool 结果归并为 user
-      const role = m.role === 'assistant' ? 'assistant' : 'user';
-      const content = typeof m.content === 'string' ? m.content : '';
-      const prev = anthropicMessages.length > 0
-        ? anthropicMessages[anthropicMessages.length - 1] : null;
+      const role = m.role === "assistant" ? "assistant" : "user";
+      const content = typeof m.content === "string" ? m.content : "";
+      const prev =
+        anthropicMessages.length > 0 ? anthropicMessages[anthropicMessages.length - 1] : null;
       if (prev && prev.role === role) {
-        const prevContent = typeof prev.content === 'string' ? prev.content : '';
-        prev.content = prevContent + '\n' + content;
+        const prevContent = typeof prev.content === "string" ? prev.content : "";
+        prev.content = prevContent + "\n" + content;
       } else {
         anthropicMessages.push({ role, content });
       }
     }
 
     // 将工具定义转为 Anthropic 格式
-    const anthropicTools = options.tools?.map((t) => ({
-      name: t.function.name,
-      description: t.function.description,
-      input_schema: t.function.parameters,
-    })) || undefined;
+    const anthropicTools =
+      options.tools?.map((t) => ({
+        name: t.function.name,
+        description: t.function.description,
+        input_schema: t.function.parameters,
+      })) || undefined;
 
     const body: Record<string, unknown> = {
       model,
@@ -103,20 +104,22 @@ export class AnthropicProvider implements LLMProvider {
     // 代理支持
     const proxyUrl = this.resolveProxy(options.proxy);
     const fetchOptions: RequestInit & { dispatcher?: unknown } = {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': this.apiKey,
-        'anthropic-version': ANTHROPIC_VERSION,
-        'anthropic-dangerous-direct-browser-access': 'true',
+        "Content-Type": "application/json",
+        "x-api-key": this.apiKey,
+        "anthropic-version": ANTHROPIC_VERSION,
+        "anthropic-dangerous-direct-browser-access": "true",
       },
       body: JSON.stringify(body),
     };
     if (proxyUrl) {
       try {
-        const { HttpsProxyAgent } = require('https-proxy-agent');
+        const { HttpsProxyAgent } = require("https-proxy-agent");
         (fetchOptions as any).dispatcher = new HttpsProxyAgent(proxyUrl);
-      } catch { /* proxy not available */ }
+      } catch {
+        /* proxy not available */
+      }
     }
 
     const response = await fetch(ANTHROPIC_API_URL, fetchOptions);
@@ -125,12 +128,12 @@ export class AnthropicProvider implements LLMProvider {
       throw new Error(`Anthropic API error ${response.status}: ${errText.substring(0, 200)}`);
     }
 
-    if (!response.body) throw new Error('No response body');
+    if (!response.body) throw new Error("No response body");
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
-    let fullText = '';
+    let buffer = "";
+    let fullText = "";
     const accumulatedToolCalls: Map<string, { name: string; input: string }> = new Map();
 
     while (true) {
@@ -138,39 +141,39 @@ export class AnthropicProvider implements LLMProvider {
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
 
       for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
+        if (!line.startsWith("data: ")) continue;
         const data = line.slice(6);
-        if (data === '[DONE]') continue;
+        if (data === "[DONE]") continue;
 
         try {
           const event = JSON.parse(data);
-          if (event.type === 'content_block_start') {
-            if (event.content_block?.type === 'tool_use') {
+          if (event.type === "content_block_start") {
+            if (event.content_block?.type === "tool_use") {
               const id = event.content_block.id;
               const name = event.content_block.name;
-              accumulatedToolCalls.set(id, { name, input: '' });
+              accumulatedToolCalls.set(id, { name, input: "" });
             }
-          } else if (event.type === 'content_block_delta') {
+          } else if (event.type === "content_block_delta") {
             const delta = event.delta;
-            if (delta?.type === 'text_delta') {
-              fullText += delta.text || '';
-              yield { content: delta.text || '', finishReason: null };
-            } else if (delta?.type === 'input_json_delta') {
+            if (delta?.type === "text_delta") {
+              fullText += delta.text || "";
+              yield { content: delta.text || "", finishReason: null };
+            } else if (delta?.type === "input_json_delta") {
               const index = event.index;
               // Find the tool call by index
               const keys = Array.from(accumulatedToolCalls.keys());
               if (index < keys.length) {
                 const tc = accumulatedToolCalls.get(keys[index]);
-                if (tc) tc.input += delta.partial_json || '';
+                if (tc) tc.input += delta.partial_json || "";
               }
             }
-          } else if (event.type === 'content_block_stop') {
+          } else if (event.type === "content_block_stop") {
             // Tool use block completed
-          } else if (event.type === 'message_stop') {
+          } else if (event.type === "message_stop") {
             // Build tool calls from accumulated data
             const toolCalls: ToolCall[] = [];
             for (const [id, tc] of accumulatedToolCalls) {
@@ -178,23 +181,27 @@ export class AnthropicProvider implements LLMProvider {
                 const args = JSON.parse(tc.input);
                 toolCalls.push({
                   id,
-                  type: 'function',
+                  type: "function",
                   function: { name: tc.name, arguments: JSON.stringify(args) },
                 });
-              } catch { /* incomplete JSON */ }
+              } catch {
+                /* incomplete JSON */
+              }
             }
             if (toolCalls.length > 0) {
-              yield { content: fullText, toolCalls, finishReason: 'tool_calls' };
+              yield { content: fullText, toolCalls, finishReason: "tool_calls" };
             } else {
-              yield { content: fullText, finishReason: 'stop' };
+              yield { content: fullText, finishReason: "stop" };
             }
           }
-        } catch { /* skip malformed SSE lines */ }
+        } catch {
+          /* skip malformed SSE lines */
+        }
       }
     }
 
     if (fullText) {
-      yield { content: fullText, finishReason: 'stop' };
+      yield { content: fullText, finishReason: "stop" };
     }
   }
 

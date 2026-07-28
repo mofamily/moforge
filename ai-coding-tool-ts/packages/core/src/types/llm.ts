@@ -2,10 +2,10 @@
  * LLM Provider 相关类型（Message / ChatOptions / ChatChunk / LLMProvider）
  */
 
-import type { ToolDefinition } from './tool';
+import type { ToolDefinition } from "./tool";
 
 export interface Message {
-  role: 'system' | 'user' | 'assistant' | 'tool';
+  role: "system" | "user" | "assistant" | "tool";
   content: string | ContentBlock[];
   tool_call_id?: string;
   tool_calls?: ToolCall[];
@@ -19,14 +19,14 @@ export interface Message {
 }
 
 export interface ContentBlock {
-  type: 'text' | 'image_url';
+  type: "text" | "image_url";
   text?: string;
   image_url?: { url: string };
 }
 
 export interface ToolCall {
   id: string;
-  type: 'function';
+  type: "function";
   function: {
     name: string;
     arguments: string; // JSON string
@@ -47,7 +47,7 @@ export interface ChatChunk {
   content: string;
   /** 当前 chunk 中的工具调用片段（跨 chunk 聚合后的完整状态） */
   toolCalls?: ToolCall[];
-  finishReason: 'stop' | 'tool_calls' | 'length' | null;
+  finishReason: "stop" | "tool_calls" | "length" | null; // 流式结束原因：正常停止/触发工具调用/上下文截断
   /** 推理过程（部分 Provider 如 o1 / DeepSeek-R1 / Qwen-QwQ 在 content 之前先吐 reasoning，用于 G1 深度思考零成本复用） */
   reasoning_content?: string;
   /** 用量统计（成本透明 §10.7）：Provider 返回的 token 用量，缺失时由 AgentLoop 估算 */

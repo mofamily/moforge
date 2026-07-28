@@ -2,7 +2,7 @@
  * RAG 服务共享类型（从 rag-service.ts 拆出，供 agent-loop / context 层跨文件引用）
  */
 
-import type { EmbeddingProvider } from './embedding-provider';
+import type { EmbeddingProvider } from "./embedding-provider";
 
 export interface RagConfig {
   workspacePath: string;
@@ -31,7 +31,7 @@ export interface SearchResult {
 
 export interface ConversationTurn {
   turnId: number;
-  role: 'user' | 'assistant';
+  role: "user" | "assistant";
   content: string;
   timestamp: number;
 }
@@ -47,7 +47,7 @@ export interface MemorySearchResult {
 /** 跨会话用户画像条目（§4.7.2 ②，越用越理解用户） */
 export interface UserProfileEntry {
   /** 画像来源：G1 规划推理 / 中断反馈(拒绝·选择·补充) / 显式偏好 */
-  kind: 'planner_thinking' | 'interrupt_feedback' | 'preference';
+  kind: "planner_thinking" | "interrupt_feedback" | "preference";
   /** 待嵌入的画像文本（如规划推理全文、用户拒绝某危险操作的说明） */
   text: string;
   /** 来源会话 ID（可空，画像跨会话共享） */

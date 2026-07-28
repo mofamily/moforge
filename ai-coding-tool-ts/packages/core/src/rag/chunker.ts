@@ -12,14 +12,38 @@ const DEFAULT_CHUNK_OVERLAP = 100;
 
 /** 可纳入索引的文件扩展名集合 */
 const CODE_EXTENSIONS = new Set([
-  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-  ".py", ".java", ".go", ".rs", ".rb",
-  ".c", ".cpp", ".h", ".hpp",
-  ".vue", ".svelte",
-  ".md", ".mdx", ".txt",
-  ".json", ".yaml", ".yml", ".toml",
-  ".xml", ".html", ".css", ".scss",
-  ".sql", ".sh", ".bash", ".zsh",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".py",
+  ".java",
+  ".go",
+  ".rs",
+  ".rb",
+  ".c",
+  ".cpp",
+  ".h",
+  ".hpp",
+  ".vue",
+  ".svelte",
+  ".md",
+  ".mdx",
+  ".txt",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".xml",
+  ".html",
+  ".css",
+  ".scss",
+  ".sql",
+  ".sh",
+  ".bash",
+  ".zsh",
 ]);
 
 export interface Chunk {
@@ -57,10 +81,7 @@ export function isIndexableFile(filePath: string): boolean {
  * @param options.chunkOverlap 块间重叠行数，默认 100
  * @returns 分块结果列表（含起止行）
  */
-export function chunkFile(
-  content: string,
-  options: ChunkOptions = {},
-): Chunk[] {
+export function chunkFile(content: string, options: ChunkOptions = {}): Chunk[] {
   const chunkSize = options.chunkSize || DEFAULT_CHUNK_SIZE;
   const chunkOverlap = options.chunkOverlap || DEFAULT_CHUNK_OVERLAP;
   const lines = content.split("\n");
@@ -76,7 +97,14 @@ export function chunkFile(
     if (end < lines.length) {
       for (let i = end; i > start + Math.floor(chunkSize / 2); i--) {
         const line = lines[i].trim();
-        if (line === "" || line.startsWith("//") || line.startsWith("/*") || line.startsWith("*") || line.startsWith("#") || line === "}") {
+        if (
+          line === "" ||
+          line.startsWith("//") ||
+          line.startsWith("/*") ||
+          line.startsWith("*") ||
+          line.startsWith("#") ||
+          line === "}"
+        ) {
           end = i;
           break;
         }
@@ -89,7 +117,9 @@ export function chunkFile(
       endLine: end,
     });
 
-    // 下一块从 end - overlap 处开始；若未前进则强制推进，防止死循环
+    // 下一块从 end - overlap 处开始。注意 start 为 0-based 索引，而 chunk.startLine 为 1-based 行号，
+    // 此处比较仅为保守的进度判定：当 overlap 过大或回溯未找到边界导致新起点没有越过上一块起点时，
+    // 强制推进到 end，避免 start 原地不动造成的死循环。
     start = end - chunkOverlap;
     if (start <= chunks[chunks.length - 1]?.startLine) {
       start = end;

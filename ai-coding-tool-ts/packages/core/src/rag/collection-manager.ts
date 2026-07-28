@@ -156,11 +156,13 @@ export class CollectionManager {
     }
 
     for (const doc of docs) {
-      collection.insertSync([{
-        id: doc.id,
-        vectors: doc.vectors,
-        fields: doc.fields || {},
-      }]);
+      collection.insertSync([
+        {
+          id: doc.id,
+          vectors: doc.vectors,
+          fields: doc.fields || {},
+        },
+      ]);
     }
   }
 
@@ -177,7 +179,14 @@ export class CollectionManager {
     name: string,
     vector: number[],
     topk: number,
-  ): Promise<Array<{ id: string; score: number; vectors: Record<string, number[]>; fields: Record<string, any> }>> {
+  ): Promise<
+    Array<{
+      id: string;
+      score: number;
+      vectors: Record<string, number[]>;
+      fields: Record<string, any>;
+    }>
+  > {
     const collection = this.collections.get(name);
     if (!collection) {
       throw new Error(`Collection "${name}" not found`);
@@ -236,7 +245,7 @@ export class CollectionManager {
     if (!collection) return [];
     try {
       // dbscan 集合可用 listSync 列出全部；若该 API 不存在则用零向量 query 兜底
-      if (typeof collection.listSync === 'function') {
+      if (typeof collection.listSync === "function") {
         const docs = collection.listSync();
         return docs.map((d: any) => ({ id: d.id, fields: d.fields || {} }));
       }

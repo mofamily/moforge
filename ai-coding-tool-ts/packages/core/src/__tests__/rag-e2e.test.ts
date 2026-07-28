@@ -9,12 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import {
-  RagService,
-  type EmbeddingProvider,
-  createRagTool,
-  createRagIndexTool,
-} from "../rag";
+import { RagService, type EmbeddingProvider, createRagTool, createRagIndexTool } from "../rag";
 import { ToolRegistry } from "../tools/tool-registry";
 import * as fs from "fs";
 import * as path from "path";
@@ -204,11 +199,7 @@ describe("RagService end-to-end", () => {
 
       await rag.indexConversation("test-session", turns);
 
-      const results = await rag.searchConversation(
-        "test-session",
-        "login button",
-        3,
-      );
+      const results = await rag.searchConversation("test-session", "login button", 3);
       expect(results.length).toBeGreaterThan(0);
       // Verify structure
       for (const r of results) {

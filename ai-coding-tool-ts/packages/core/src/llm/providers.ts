@@ -15,9 +15,9 @@ import {
   OpenAICompatibleProvider,
   LLM_PROVIDERS,
   type LLMProviderName,
-} from './openai-compatible-provider';
-import { AnthropicProvider } from './anthropic-provider';
-import type { LLMProvider } from '../index';
+} from "./openai-compatible-provider";
+import { AnthropicProvider } from "./anthropic-provider";
+import type { LLMProvider } from "../types";
 
 /**
  * 创建 LLM Provider 实例
@@ -44,8 +44,8 @@ export function createProvider(
   customBaseURL?: string,
   proxy?: string,
 ): LLMProvider {
-  if (provider === 'anthropic') {
-    return new AnthropicProvider(apiKey, model || 'claude-sonnet-4-20250514');
+  if (provider === "anthropic") {
+    return new AnthropicProvider(apiKey, model || "claude-sonnet-4-20250514");
   }
   return new OpenAICompatibleProvider(provider as any, apiKey, model, customBaseURL, proxy);
 }
@@ -59,17 +59,18 @@ export function listProviders(): Array<{
   baseURL: string;
   defaultModel: string;
 }> {
-  const list: Array<{ id: string; name: string; baseURL: string; defaultModel: string }> = Object.entries(LLM_PROVIDERS).map(([id, info]) => ({
-    id,
-    name: info.name,
-    baseURL: info.baseURL,
-    defaultModel: info.defaultModel,
-  }));
+  const list: Array<{ id: string; name: string; baseURL: string; defaultModel: string }> =
+    Object.entries(LLM_PROVIDERS).map(([id, info]) => ({
+      id,
+      name: info.name,
+      baseURL: info.baseURL,
+      defaultModel: info.defaultModel,
+    }));
   list.push({
-    id: 'anthropic',
-    name: 'Anthropic (Claude)',
-    baseURL: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-sonnet-4-20250514',
+    id: "anthropic",
+    name: "Anthropic (Claude)",
+    baseURL: "https://api.anthropic.com/v1",
+    defaultModel: "claude-sonnet-4-20250514",
   });
   return list;
 }
@@ -87,30 +88,27 @@ export function listProviders(): Array<{
 export function createProviderFromEnv(): LLMProvider | null {
   // 优先检查 DeepSeek（性价比高，国内首选）
   if (process.env.DEEPSEEK_API_KEY) {
-    return createProvider('deepseek', process.env.DEEPSEEK_API_KEY);
+    return createProvider("deepseek", process.env.DEEPSEEK_API_KEY);
   }
   // 其次检查通义千问（阿里系，稳定可靠）
   if (process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY) {
-    return createProvider(
-      'qwen',
-      process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY!,
-    );
+    return createProvider("qwen", process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY!);
   }
   // 检查智谱 GLM
   if (process.env.ZHIPU_API_KEY) {
-    return createProvider('zhipu', process.env.ZHIPU_API_KEY);
+    return createProvider("zhipu", process.env.ZHIPU_API_KEY);
   }
   // 检查 Moonshot (Kimi)
   if (process.env.MOONSHOT_API_KEY) {
-    return createProvider('moonshot', process.env.MOONSHOT_API_KEY);
+    return createProvider("moonshot", process.env.MOONSHOT_API_KEY);
   }
   // 检查 OpenAI
   if (process.env.OPENAI_API_KEY) {
-    return createProvider('openai', process.env.OPENAI_API_KEY);
+    return createProvider("openai", process.env.OPENAI_API_KEY);
   }
   // 检查 Anthropic Claude
   if (process.env.ANTHROPIC_API_KEY) {
-    return createProvider('anthropic', process.env.ANTHROPIC_API_KEY);
+    return createProvider("anthropic", process.env.ANTHROPIC_API_KEY);
   }
   return null;
 }
