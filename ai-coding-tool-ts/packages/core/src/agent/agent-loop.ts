@@ -32,45 +32,44 @@ import type {
   LLMProvider,
   AgentState,
   AgentEvent,
-  ToolRegistry,
   ToolCall,
   ToolResult,
   ExecutionPlan,
   PlanStep,
-  ToolCallRecord,
   Supervision,
-  InterruptRequest,
   InterruptResponse,
-} from '../index';
-import { buildSystemPrompt } from '../prompts/system-prompt';
-import { buildPreferenceExtractPrompt } from '../prompts/agent-prompt';
-import { DEFAULT_CONFIG } from '../config/default-config';
-import { ProjectContextManager, type AitoolrcConfig } from '../context/project-context';
-import { logOperation, addAllowedCommand, addAllowedPath } from '../security/security-manager';
-import { McpManager } from '../mcp/mcp-manager';
-import { AutoConfirmGate } from '../planning/auto-confirm-gate';
-import { mainAgent } from './main-agent';
-import type { RagService, UserProfileEntry } from '../rag/rag-service';
-import { getSessionManager } from '../session/session-manager';
-import type { ContextComposer } from '../context/context-composer';
-import type { PostProcessor } from '../context/post-processor';
-import { unifiedDiff, diffToUnifiedText } from '../utils/diff';
+} from "../types";
+import type { ToolRegistry } from "../tools/tool-registry";
+import { buildSystemPrompt } from "../prompts/system-prompt";
+import { buildPreferenceExtractPrompt } from "../prompts/agent-prompt";
+import { DEFAULT_CONFIG } from "../config/default-config";
+import { ProjectContextManager, type AitoolrcConfig } from "../context/project-context";
+import { logOperation, addAllowedCommand, addAllowedPath } from "../security/security-manager";
+import { McpManager } from "../mcp/mcp-manager";
+import { AutoConfirmGate } from "../planning/auto-confirm-gate";
+import { mainAgent } from "./main-agent";
+import type { RagService } from "../rag/rag-service";
+import type { UserProfileEntry } from "../rag/rag-types";
+import { getSessionManager } from "../session/session-manager";
+import type { ContextComposer } from "../context/context-composer";
+import type { PostProcessor } from "../context/post-processor";
+import { unifiedDiff, diffToUnifiedText } from "../utils/diff";
 
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 
 /** §10.7 成本透明:每百万 token 价格（美元），用于成本标签估算。粗粒度映射，后续可接 Provider 真实账单。 */
 const COST_PRICE_TABLE: Record<string, { in: number; out: number }> = {
   default: { in: 3, out: 15 },
-  'qwen-plus': { in: 0.4, out: 1.2 },
-  'qwen-max': { in: 1.6, out: 6.4 },
-  'qwen-turbo': { in: 0.2, out: 0.6 },
-  'deepseek-chat': { in: 0.27, out: 1.1 },
-  'deepseek-reasoner': { in: 0.55, out: 2.19 },
-  'deepseek-r1': { in: 0.55, out: 2.19 },
-  'gpt-4o': { in: 2.5, out: 10 },
-  'gpt-4o-mini': { in: 0.15, out: 0.6 },
-  'claude-sonnet-4': { in: 3, out: 15 },
-  'claude-opus-4': { in: 15, out: 75 },
+  "qwen-plus": { in: 0.4, out: 1.2 },
+  "qwen-max": { in: 1.6, out: 6.4 },
+  "qwen-turbo": { in: 0.2, out: 0.6 },
+  "deepseek-chat": { in: 0.27, out: 1.1 },
+  "deepseek-reasoner": { in: 0.55, out: 2.19 },
+  "deepseek-r1": { in: 0.55, out: 2.19 },
+  "gpt-4o": { in: 2.5, out: 10 },
+  "gpt-4o-mini": { in: 0.15, out: 0.6 },
+  "claude-sonnet-4": { in: 3, out: 15 },
+  "claude-opus-4": { in: 15, out: 75 },
 };
 
 export interface AgentLoopConfig {
@@ -128,7 +127,7 @@ export class AgentLoop {
   /** 当前完整对话消息（含 system / user / assistant / tool） */
   private messages: Message[] = [];
   /** 运行状态（轮次计数、最大轮次、status） */
-  private state: AgentState = { turns: 0, maxTurns: 30, status: 'idle' };
+  private state: AgentState = { turns: 0, maxTurns: 30, status: "idle" };
   /** 从 .aitoolrc 解析出的行为规则文本 */
   private projectRules: string | null = null;
   /** .aitoolrc 完整配置（allowedCommands/allowedPaths/behavior 等） */
@@ -140,17 +139,20 @@ export class AgentLoop {
   /** RAG 服务（可选，用于记忆注入与索引） */
   private ragService: RagService | null = null;
   /** 会话 ID */
-  private sessionId: string = 'default';
+  private sessionId: string = "default";
   /** 最近一次用户输入文本，用于手动指令检测与记忆索引 */
-  private lastUserMessage: string = '';
+  private lastUserMessage: string = "";
   /** 上下文编排器（可选） */
   private contextComposer: ContextComposer | null = null;
   /** 后置处理器（可选） */
   private postProcessor: PostProcessor | null = null;
   /** 执行监督策略（§4.8）：控制中断粒度；默认 'step'（每步确认） */
-  private supervision: Supervision = 'step';
+  private supervision: Supervision = "step";
   /** 挂起的中断等待表：interruptId -> { resolve, stepId }（HITL 中断-恢复，决策①，§4.6） */
-  private pendingInterrupts = new Map<string, { resolve: (r: InterruptResponse) => void; stepId?: string; event?: AgentEvent }>();
+  private pendingInterrupts = new Map<
+    string,
+    { resolve: (r: InterruptResponse) => void; stepId?: string; event?: AgentEvent }
+  >();
   /** 中断等待的超时定时器表：interruptId -> timer（断线/超时置 expired，防 generator 永久挂起，§6） */
   private interruptTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 中断等待超时上限（毫秒），默认 10 分钟 */
@@ -168,14 +170,20 @@ export class AgentLoop {
   /** §18.6.1 H1: 取消控制器,信号透传给底层 LLM/工具调用,使其可被中断 */
   private abortController: AbortController | null = null;
   /** §6.3/§6.10:文件工具写/改/删后暂存改动，待 tool_end 后统一 yield file_changed（executeWithTimeout 非 generator，无法直接 yield） */
-  private pendingFileChanges: Array<{ path: string; operation: 'create' | 'modify' | 'delete'; oldContent: string; newContent: string }> = [];
+  private pendingFileChanges: Array<{
+    path: string;
+    operation: "create" | "modify" | "delete";
+    oldContent: string;
+    newContent: string;
+  }> = [];
   /** §10.7 成本透明:累计输入/输出字符（估算 token = 字符/4），支持成本标签实时显示 */
   private costInputChars = 0;
   private costOutputChars = 0;
   /** §10.7 停滞告警:工具执行看门狗定时器（超阈值未结束 → 发 stuck_warning） */
   private stuckTimer: ReturnType<typeof setTimeout> | null = null;
   /** §10.7 停滞告警:待下发的 stuck_warning（看门狗触发后置位，tool_end 后 yield） */
-  private pendingStuckWarning: { stepId?: string; stuckSeconds: number; hint: string } | null = null;
+  private pendingStuckWarning: { stepId?: string; stuckSeconds: number; hint: string } | null =
+    null;
   /** §10.7 当前步骤 id（executePlan 模式设置，用于 stuck_warning 锚定；run() 直接模式为 undefined） */
   private currentStepId?: string;
 
@@ -187,12 +195,15 @@ export class AgentLoop {
    */
   private filterCredentials(text: string): string {
     return text
-      .replace(/sk-[a-zA-Z0-9]{20,}/g, '[API_KEY_REDACTED]')
-      .replace(/sk-ant-[a-zA-Z0-9]{20,}/g, '[API_KEY_REDACTED]')
-      .replace(/Bearer\s+[a-zA-Z0-9\-_\.]{20,}/gi, 'Bearer [TOKEN_REDACTED]')
-      .replace(/ghp_[a-zA-Z0-9]{20,}/g, '[GITHUB_TOKEN_REDACTED]')
-      .replace(/glpat-[a-zA-Z0-9\-_]{20,}/g, '[GITLAB_TOKEN_REDACTED]')
-      .replace(/eyJ[a-zA-Z0-9\-_]{30,}\.eyJ[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{10,}/g, '[JWT_REDACTED]');
+      .replace(/sk-[a-zA-Z0-9]{20,}/g, "[API_KEY_REDACTED]")
+      .replace(/sk-ant-[a-zA-Z0-9]{20,}/g, "[API_KEY_REDACTED]")
+      .replace(/Bearer\s+[a-zA-Z0-9\-_\.]{20,}/gi, "Bearer [TOKEN_REDACTED]")
+      .replace(/ghp_[a-zA-Z0-9]{20,}/g, "[GITHUB_TOKEN_REDACTED]")
+      .replace(/glpat-[a-zA-Z0-9\-_]{20,}/g, "[GITLAB_TOKEN_REDACTED]")
+      .replace(
+        /eyJ[a-zA-Z0-9\-_]{30,}\.eyJ[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{10,}/g,
+        "[JWT_REDACTED]",
+      );
   }
 
   constructor(config: AgentLoopConfig) {
@@ -206,10 +217,10 @@ export class AgentLoop {
     this.state.maxTurns = this.maxTurns;
     this.projectContext = new ProjectContextManager(this.workspacePath);
     this.ragService = config.ragService || null;
-    this.sessionId = config.sessionId || 'default';
+    this.sessionId = config.sessionId || "default";
     this.contextComposer = config.contextComposer || null;
     this.postProcessor = config.postProcessor || null;
-    this.supervision = config.supervision || 'step';
+    this.supervision = config.supervision || "step";
   }
 
   /**
@@ -217,7 +228,7 @@ export class AgentLoop {
    * 消息将在首次 run() 初始化 system prompt 后注入
    */
   loadHistory(messages: Message[]): void {
-    this.historyMessages = messages.filter((m) => m.role !== 'system');
+    this.historyMessages = messages.filter((m) => m.role !== "system");
     this.turnCounter = Math.floor(this.historyMessages.length / 2);
   }
 
@@ -236,7 +247,9 @@ export class AgentLoop {
       try {
         this.aitoolrc = await this.projectContext.loadAitoolrc();
         this.projectRules = this.aitoolrc?.behavior || null;
-      } catch { /* .aitoolrc 缺失非致命 */ }
+      } catch {
+        /* .aitoolrc 缺失非致命 */
+      }
     }
     // 安全规则自定义：从 .aitoolrc 注入额外允许的命令和路径
     if (this.aitoolrc) {
@@ -260,24 +273,35 @@ export class AgentLoop {
             for (const tool of proxyTools) this.toolRegistry.register(tool);
           }
         }
-      } catch { /* MCP init failure is non-fatal */ }
+      } catch {
+        /* MCP init failure is non-fatal */
+      }
     }
 
     // RAG 工具注册
     if (this.ragService) {
-      const { createRagTool, createRagIndexTool } = await import('../tools/rag-tool');
+      const { createRagTool, createRagIndexTool } = await import("../tools/rag-tool");
       try {
         this.toolRegistry.register(createRagTool(this.ragService));
         this.toolRegistry.register(createRagIndexTool(this.ragService));
-      } catch { /* rag tool already registered */ }
+      } catch {
+        /* rag tool already registered */
+      }
     }
 
     await this.projectContext.detectProject();
     const rules = this.projectRules || undefined;
-    this.messages.push({ role: 'system', content: buildSystemPrompt(rules, this.model, this.workspacePath) });
+    this.messages.push({
+      role: "system",
+      content: buildSystemPrompt(rules, this.model, this.workspacePath),
+    });
 
     // §S2：确保全局 MainAgent 单例持有同一 RagService（使其 queryUserProfile/recordUserBehavior 可用，消除死代码）
-    try { mainAgent.setRagService(this.ragService); } catch { /* best-effort */ }
+    try {
+      mainAgent.setRagService(this.ragService);
+    } catch {
+      /* best-effort */
+    }
 
     // 注入历史对话上下文（如果通过 loadHistory 预加载了）
     if (this.historyMessages.length > 0) {
@@ -295,14 +319,12 @@ export class AgentLoop {
    * 3. 保留至少最近 3 轮对话（每轮 = user + assistant + tool results）
    */
   private async trimMessages(): Promise<void> {
-    const systemMsg = this.messages.find((m) => m.role === 'system');
-    let currentTokens = systemMsg
-      ? await this.provider.countTokens([systemMsg], this.model)
-      : 0;
+    const systemMsg = this.messages.find((m) => m.role === "system");
+    let currentTokens = systemMsg ? await this.provider.countTokens([systemMsg], this.model) : 0;
     const keep: Message[] = systemMsg ? [systemMsg] : [];
 
     // 从后往前扫描，保留最近的消息
-    const nonSystem = this.messages.filter((m) => m.role !== 'system');
+    const nonSystem = this.messages.filter((m) => m.role !== "system");
     const reversed: Message[] = [];
 
     for (let i = nonSystem.length - 1; i >= 0; i--) {
@@ -328,14 +350,20 @@ export class AgentLoop {
    */
   private async *retryChat(
     messages: Message[],
-    tools?: ReturnType<ToolRegistry['getDefinitions']>,
+    tools?: ReturnType<ToolRegistry["getDefinitions"]>,
     maxRetries = 3,
     signal?: AbortSignal,
-  ): AsyncGenerator<{ content: string; toolCalls: ToolCall[]; finishReason: string | null; reasoning?: string | null; usage?: { promptTokens?: number; completionTokens?: number } }> {
+  ): AsyncGenerator<{
+    content: string;
+    toolCalls: ToolCall[];
+    finishReason: string | null;
+    reasoning?: string | null;
+    usage?: { promptTokens?: number; completionTokens?: number };
+  }> {
     let lastError: unknown;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
-        let fullContent = '';
+        let fullContent = "";
         let finalToolCalls: ToolCall[] = [];
         let finishReason: string | null = null;
         let lastUsage: { promptTokens?: number; completionTokens?: number } | undefined;
@@ -348,31 +376,54 @@ export class AgentLoop {
           // §H2：推理流（reasoning_content）原样透传为 reasoning 字段，
           // 不再丢弃——这是「真实 LLM 思考流」可见化的数据源头。
           if (chunk.reasoning_content) {
-            yield { content: '', toolCalls: [], finishReason: null, reasoning: chunk.reasoning_content };
+            yield {
+              content: "",
+              toolCalls: [],
+              finishReason: null,
+              reasoning: chunk.reasoning_content,
+            };
           }
           if (chunk.content) {
             fullContent += chunk.content;
-            yield { content: chunk.content, toolCalls: [], finishReason: null, reasoning: null, usage: chunk.usage };
+            yield {
+              content: chunk.content,
+              toolCalls: [],
+              finishReason: null,
+              reasoning: null,
+              usage: chunk.usage,
+            };
           }
           if (chunk.usage) lastUsage = chunk.usage;
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
           }
-          if (chunk.finishReason === 'tool_calls') { finishReason = 'tool_calls'; break; }
-          if (chunk.finishReason === 'stop') { finishReason = 'stop'; break; }
+          if (chunk.finishReason === "tool_calls") {
+            finishReason = "tool_calls";
+            break;
+          }
+          if (chunk.finishReason === "stop") {
+            finishReason = "stop";
+            break;
+          }
         }
-        yield { content: '', toolCalls: finalToolCalls, finishReason, reasoning: null, usage: lastUsage };
+        yield {
+          content: "",
+          toolCalls: finalToolCalls,
+          finishReason,
+          reasoning: null,
+          usage: lastUsage,
+        };
         return;
       } catch (error: unknown) {
         lastError = error;
         const errMsg = error instanceof Error ? error.message : String(error);
         const isRetryable =
-          errMsg.includes('429') ||
-          errMsg.includes('rate') ||
-          errMsg.includes('timeout') ||
-          errMsg.includes('5') || // 5xx server errors
-          errMsg.includes('ECONNRESET') ||
-          errMsg.includes('ETIMEDOUT');
+          errMsg.includes("429") ||
+          errMsg.includes("rate") ||
+          errMsg.includes("timeout") ||
+          errMsg.includes("5") || // 5xx server errors
+          errMsg.includes("ECONNRESET") ||
+          errMsg.includes("ETIMEDOUT");
 
         if (!isRetryable || attempt >= maxRetries - 1) {
           throw error;
@@ -380,7 +431,11 @@ export class AgentLoop {
 
         // 指数退避: 1s, 2s, 4s
         const delay = Math.pow(2, attempt) * 1000;
-        yield { content: `\n[重试 ${attempt + 1}/${maxRetries - 1}，等待 ${delay / 1000}s...]`, toolCalls: [], finishReason: null };
+        yield {
+          content: `\n[重试 ${attempt + 1}/${maxRetries - 1}，等待 ${delay / 1000}s...]`,
+          toolCalls: [],
+          finishReason: null,
+        };
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
@@ -412,9 +467,10 @@ export class AgentLoop {
     const inputTokens = Math.round(this.costInputChars / 4);
     const outputTokens = Math.round(this.costOutputChars / 4);
     const price = COST_PRICE_TABLE[this.model] ?? COST_PRICE_TABLE.default;
-    const estimatedCostUsd = (inputTokens / 1_000_000) * price.in + (outputTokens / 1_000_000) * price.out;
+    const estimatedCostUsd =
+      (inputTokens / 1_000_000) * price.in + (outputTokens / 1_000_000) * price.out;
     return {
-      type: 'cost_update',
+      type: "cost_update",
       sessionId: this.sessionId,
       inputTokens,
       outputTokens,
@@ -431,7 +487,10 @@ export class AgentLoop {
     // system prompt + 项目规则 + MCP/RAG 工具 + 历史注入
     await this.ensureInitialized();
 
-    const userText = typeof userMessage === 'string' ? userMessage : userMessage.find((b) => b.type === 'text')?.text || '';
+    const userText =
+      typeof userMessage === "string"
+        ? userMessage
+        : userMessage.find((b) => b.type === "text")?.text || "";
     this.lastUserMessage = userText;
 
     // §S2：查询增强——首轮把跨会话用户画像注入 system prompt（所有路径共享、不被裁剪、不重复注入）
@@ -441,12 +500,15 @@ export class AgentLoop {
         const profile = await mainAgent.queryUserProfile(userText, 5);
         if (profile.length > 0) {
           const sys = this.messages[0];
-          if (sys && typeof sys.content === 'string') {
-            sys.content += '\n\n[User profile — learned from past sessions, apply when relevant]\n' +
-              profile.map((p) => `- (${p.kind}) ${p.summary}`).join('\n');
+          if (sys && typeof sys.content === "string") {
+            sys.content +=
+              "\n\n[User profile — learned from past sessions, apply when relevant]\n" +
+              profile.map((p) => `- (${p.kind}) ${p.summary}`).join("\n");
           }
         }
-      } catch { /* 画像检索失败非致命，降级为空上下文继续 */ }
+      } catch {
+        /* 画像检索失败非致命，降级为空上下文继续 */
+      }
     }
 
     // 会话记忆检索：在首次对话时注入相关历史轮次
@@ -456,7 +518,7 @@ export class AgentLoop {
 
     if (this.contextComposer) {
       try {
-        this.messages.push({ role: 'user', content: userMessage });
+        this.messages.push({ role: "user", content: userMessage });
         const assembly = await this.contextComposer.compose(
           this.sessionId,
           userText,
@@ -464,33 +526,35 @@ export class AgentLoop {
           // 因此这里传入的 recentMessages 必须排除「当前这条用户消息」，
           // 否则当前问题会在组装结果里出现两次（既在近期段落又在 currentSection）。
           this.messages.slice(0, -1),
-          this.turnCounter
+          this.turnCounter,
         );
         activeMessages = assembly.messages;
         yield {
-          type: 'context_info',
+          type: "context_info",
           metadata: assembly.metadata,
         } as AgentEvent;
       } catch {
-        this.messages.push({ role: 'user' as const, content: userMessage });
+        this.messages.push({ role: "user" as const, content: userMessage });
         activeMessages = [...this.messages];
       }
     } else if (this.ragService && this.messages.length === 1) {
       // 复用 injectRetrievalContext：注入历史对话 + 跨会话画像 + 过往任务（与 executePlan 一致）
       try {
         await this.injectRetrievalContext(userText);
-      } catch { /* memory retrieval failure is non-fatal */ }
+      } catch {
+        /* memory retrieval failure is non-fatal */
+      }
 
-      this.messages.push({ role: 'user', content: userMessage });
+      this.messages.push({ role: "user", content: userMessage });
       activeMessages = this.messages;
     } else {
-      this.messages.push({ role: 'user', content: userMessage });
+      this.messages.push({ role: "user", content: userMessage });
       activeMessages = this.messages;
     }
 
     // ---- 主循环 ----
     for (let turn = 0; turn < this.maxTurns; turn++) {
-      this.state = { ...this.state, turns: turn + 1, status: 'thinking' };
+      this.state = { ...this.state, turns: turn + 1, status: "thinking" };
 
       // Token 检查与裁剪：超出限制时保留最新消息
       const estimated = await this.provider.countTokens(activeMessages, this.model);
@@ -504,44 +568,59 @@ export class AgentLoop {
       this.costInputChars += JSON.stringify(activeMessages).length;
 
       const tools = this.toolRegistry.getDefinitions();
-      let fullContent = '';
+      let fullContent = "";
       let finalToolCalls: ToolCall[] = [];
 
       try {
-        for await (const chunk of this.retryChat(activeMessages, tools.length > 0 ? tools : undefined, 3, this.abortController?.signal)) {
+        for await (const chunk of this.retryChat(
+          activeMessages,
+          tools.length > 0 ? tools : undefined,
+          3,
+          this.abortController?.signal,
+        )) {
           // §H2：推理流可见化——reasoning_content 转为 thinking(chat) 事件
           if (chunk.reasoning) {
             this.costOutputChars += chunk.reasoning.length;
-            yield { type: 'thinking', phase: 'chat', content: this.filterCredentials(chunk.reasoning) };
+            yield {
+              type: "thinking",
+              phase: "chat",
+              content: this.filterCredentials(chunk.reasoning),
+            };
           }
           if (chunk.content) {
             this.costOutputChars += chunk.content.length;
             fullContent += chunk.content;
-            yield { type: 'text', content: this.filterCredentials(chunk.content) };
+            yield { type: "text", content: this.filterCredentials(chunk.content) };
           }
           // §10.7 成本透明:若 Provider 返回真实用量则采用（优先于估算）
           if (chunk.usage) {
-            this.costInputChars = Math.max(this.costInputChars, (chunk.usage.promptTokens ?? 0) * 4);
-            this.costOutputChars = Math.max(this.costOutputChars, (chunk.usage.completionTokens ?? 0) * 4);
+            this.costInputChars = Math.max(
+              this.costInputChars,
+              (chunk.usage.promptTokens ?? 0) * 4,
+            );
+            this.costOutputChars = Math.max(
+              this.costOutputChars,
+              (chunk.usage.completionTokens ?? 0) * 4,
+            );
           }
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             finalToolCalls = chunk.toolCalls;
           }
-          if (chunk.finishReason === 'tool_calls') break;
-          if (chunk.finishReason === 'stop') break;
+          if (chunk.finishReason === "tool_calls") break;
+          if (chunk.finishReason === "stop") break;
           // §18.6.1 H1: 流式期间若被取消,立即结束生成器
           if (this.aborted) break;
         }
 
         // §18.6.1 H1: 取消后提前收尾
         if (this.aborted) {
-          yield { type: 'done', cancelled: true } as AgentEvent;
+          yield { type: "done", cancelled: true } as AgentEvent;
           return;
         }
       } catch (error: unknown) {
         const errMsg = error instanceof Error ? error.message : String(error);
-        yield { type: 'error', message: `LLM 调用失败: ${errMsg}` };
-        this.state = { ...this.state, status: 'error' };
+        yield { type: "error", message: `LLM 调用失败: ${errMsg}` };
+        this.state = { ...this.state, status: "error" };
         return;
       }
 
@@ -550,55 +629,60 @@ export class AgentLoop {
         // 检测 Agent 是否在让用户手动操作文件
         const shouldRetryWithTools = detectManualInstruction(fullContent, this.lastUserMessage);
         if (shouldRetryWithTools) {
-          this.messages.push({ role: 'assistant', content: fullContent });
-          const followUp = '请直接使用 write_file/edit_file 工具来执行上述操作，不要告诉我手动去做。请立即使用工具完成。';
-          this.messages.push({ role: 'user', content: followUp });
+          this.messages.push({ role: "assistant", content: fullContent });
+          const followUp =
+            "请直接使用 write_file/edit_file 工具来执行上述操作，不要告诉我手动去做。请立即使用工具完成。";
+          this.messages.push({ role: "user", content: followUp });
           activeMessages = this.messages;
           continue;
         }
 
-        this.messages.push({ role: 'assistant', content: fullContent });
+        this.messages.push({ role: "assistant", content: fullContent });
         if (this.contextComposer) {
-          activeMessages.push({ role: 'assistant', content: fullContent });
+          activeMessages.push({ role: "assistant", content: fullContent });
         }
         await this.indexTurnMemory(fullContent);
         // 后置处理：异步对完成的轮次做摘要/压缩，回收长上下文占用（不阻塞主流程）
         if (this.postProcessor) {
-          const thread = (this.postProcessor as any).threadManager
-            ?.getThreadForTurn?.(this.sessionId, this.turnCounter);
+          const thread = (this.postProcessor as any).threadManager?.getThreadForTurn?.(
+            this.sessionId,
+            this.turnCounter,
+          );
           if (thread) {
-            this.postProcessor.process(
-              this.sessionId,
-              this.turnCounter,
-              thread.id,
-              this.lastUserMessage,
-              fullContent,
-              { provider: this.provider }
-            ).catch(() => {});
+            this.postProcessor
+              .process(
+                this.sessionId,
+                this.turnCounter,
+                thread.id,
+                this.lastUserMessage,
+                fullContent,
+                { provider: this.provider },
+              )
+              .catch(() => {});
           }
         }
         yield this.buildCostUpdate();
-        yield { type: 'done' };
+        yield { type: "done" };
         // §S2：对话完成后 best-effort 提炼并沉淀用户偏好（后台进行，不阻塞主流程）
         void this.digestProfile();
-        this.state = { ...this.state, status: 'done' };
+        this.state = { ...this.state, status: "done" };
         return;
       }
 
       // ---- 情况 2: 工具调用 ----
       if (finalToolCalls.length > 0) {
-        this.state = { ...this.state, status: 'acting' };
+        this.state = { ...this.state, status: "acting" };
 
         // 将 LLM 的 tool_calls 消息加入历史
         this.messages.push({
-          role: 'assistant',
-          content: fullContent || '',
+          role: "assistant",
+          content: fullContent || "",
           tool_calls: finalToolCalls,
         });
         if (this.contextComposer) {
           activeMessages.push({
-            role: 'assistant',
-            content: fullContent || '',
+            role: "assistant",
+            content: fullContent || "",
             tool_calls: finalToolCalls,
           });
         }
@@ -607,7 +691,7 @@ export class AgentLoop {
         for (const tc of finalToolCalls) {
           // §18.6.1 H1: 工具执行前若已取消,直接收尾
           if (this.aborted) {
-            yield { type: 'done', cancelled: true } as AgentEvent;
+            yield { type: "done", cancelled: true } as AgentEvent;
             return;
           }
           const toolName = tc.function.name;
@@ -619,16 +703,29 @@ export class AgentLoop {
           }
 
           const tool = this.toolRegistry.get(toolName);
-          const safeLevel = tool?.riskLevel || 'safe';
+          const safeLevel = tool?.riskLevel || "safe";
           const needsApprove = tool?.requiresApproval || false;
-          const normalizedLevel: 'safe' | 'risky' | 'dangerous' = safeLevel === 'moderate' ? 'risky' : (safeLevel as 'safe' | 'risky' | 'dangerous');
+          const normalizedLevel: "safe" | "risky" | "dangerous" =
+            safeLevel === "moderate" ? "risky" : (safeLevel as "safe" | "risky" | "dangerous");
 
-          yield { type: 'tool_start', toolCallId: tc.id, toolName, params, riskLevel: safeLevel, requiresApproval: needsApprove };
+          yield {
+            type: "tool_start",
+            toolCallId: tc.id,
+            toolName,
+            params,
+            riskLevel: safeLevel,
+            requiresApproval: needsApprove,
+          };
 
           // 统一 HITL 工具门（§4.6/§4.8）：与 executePlan 共用 gateToolExecution，run() 直接模式也需确认
           // extraSink：仅 contextComposer 模式下 activeMessages 与 this.messages 不同源，需同步写入（§复核修复）
           const proceed = yield* this.gateToolExecution(
-            toolName, params, normalizedLevel, needsApprove, undefined, undefined,
+            toolName,
+            params,
+            normalizedLevel,
+            needsApprove,
+            undefined,
+            undefined,
             this.contextComposer ? activeMessages : undefined,
           );
           if (!proceed) continue;
@@ -637,14 +734,14 @@ export class AgentLoop {
           try {
             const result = await this.executeWithTimeout(toolName, params);
 
-            yield { type: 'tool_end', toolCallId: tc.id, toolName, result };
+            yield { type: "tool_end", toolCallId: tc.id, toolName, result };
 
             // §6.3/§6.10:文件改动 → 下发 file_changed（带 unified diff，供 Inline Diff 逐条 accept/reject）
             if (this.pendingFileChanges.length) {
               for (const fc of this.pendingFileChanges) {
                 const diffResult = unifiedDiff(fc.oldContent, fc.newContent);
                 yield {
-                  type: 'file_changed',
+                  type: "file_changed",
                   path: fc.path,
                   operation: fc.operation,
                   oldContent: fc.oldContent,
@@ -658,7 +755,7 @@ export class AgentLoop {
             }
             // §10.7 停滞告警:看门狗触发 → 下发 stuck_warning
             if (this.pendingStuckWarning) {
-              yield { type: 'stuck_warning', ...this.pendingStuckWarning } as AgentEvent;
+              yield { type: "stuck_warning", ...this.pendingStuckWarning } as AgentEvent;
               this.pendingStuckWarning = null;
             }
             // §10.7 成本透明:每步结束更新成本标签
@@ -670,23 +767,19 @@ export class AgentLoop {
               tool: toolName,
               params: JSON.stringify(params),
               success: result.success,
-              outputPreview: result.output || result.error || '',
+              outputPreview: result.output || result.error || "",
             }).catch(() => {});
 
             this.messages.push({
-              role: 'tool',
+              role: "tool",
               tool_call_id: tc.id,
-              content: result.success
-                ? result.output
-                : `错误: ${result.error}`,
+              content: result.success ? result.output : `错误: ${result.error}`,
             });
             if (this.contextComposer) {
               activeMessages.push({
-                role: 'tool',
+                role: "tool",
                 tool_call_id: tc.id,
-                content: result.success
-                  ? result.output
-                  : `错误: ${result.error}`,
+                content: result.success ? result.output : `错误: ${result.error}`,
               });
             }
           } catch (timeoutErr: unknown) {
@@ -694,10 +787,10 @@ export class AgentLoop {
               timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
             const timeoutResult = {
               success: false,
-              output: '',
+              output: "",
               error: timeoutMsg,
             };
-            yield { type: 'tool_end', toolCallId: tc.id, toolName, result: timeoutResult };
+            yield { type: "tool_end", toolCallId: tc.id, toolName, result: timeoutResult };
 
             logOperation({
               timestamp: new Date().toISOString(),
@@ -708,13 +801,13 @@ export class AgentLoop {
             }).catch(() => {});
 
             this.messages.push({
-              role: 'tool',
+              role: "tool",
               tool_call_id: tc.id,
               content: `错误: ${timeoutMsg}`,
             });
             if (this.contextComposer) {
               activeMessages.push({
-                role: 'tool',
+                role: "tool",
                 tool_call_id: tc.id,
                 content: `错误: ${timeoutMsg}`,
               });
@@ -728,74 +821,134 @@ export class AgentLoop {
       }
 
       // ---- 情况 3: 空回复（异常情况）----
-      yield { type: 'done' };
-      this.state = { ...this.state, status: 'done' };
+      yield { type: "done" };
+      this.state = { ...this.state, status: "done" };
       return;
     }
 
     // 达到最大轮次
-    yield { type: 'text', content: this.filterCredentials('\n(已达到最大对话轮次，请重新描述您的问题)') };
-    yield { type: 'done' };
-    this.state = { ...this.state, status: 'done' };
+    yield {
+      type: "text",
+      content: this.filterCredentials("\n(已达到最大对话轮次，请重新描述您的问题)"),
+    };
+    yield { type: "done" };
+    this.state = { ...this.state, status: "done" };
   }
 
   /**
    * 单步重跑（§6.7 ↻）：同参重跑某工具调用，独立产出 tool_start / tool_end / file_changed / cost_update 事件流。
    * 不进入主对话循环、不消耗 LLM，仅复用工具执行链路（含安全路径校验与文件改动回调）。
    */
-  async *runSingleTool(toolName: string, params: Record<string, unknown>): AsyncGenerator<AgentEvent> {
+  /**
+   * 在已运行的会话上下文中「重跑」单个工具（供 Web 端手动重试/补执行场景）。
+   *
+   * 与 run() 主循环的区别：不重新走 ReAct 推理，仅对指定工具走一次
+   * 门控（gateToolExecution，危险工具仍需 HITL 授权）→ 执行 → 回流事件。
+   * 用于用户对已生成但未执行的工具调用进行补跑。
+   *
+   * @param toolName 要重跑的工具名
+   * @param params 工具入参
+   * @yields tool_start / tool_end / file_changed / stuck_warning / cost_update 等事件
+   */
+  async *runSingleTool(
+    toolName: string,
+    params: Record<string, unknown>,
+  ): AsyncGenerator<AgentEvent> {
     const tool = this.toolRegistry.get(toolName);
-    const safeLevel = tool?.riskLevel || 'safe';
+    const safeLevel = tool?.riskLevel || "safe";
     const needsApprove = tool?.requiresApproval || false;
-    const normalizedLevel: 'safe' | 'risky' | 'dangerous' = safeLevel === 'moderate' ? 'risky' : (safeLevel as 'safe' | 'risky' | 'dangerous');
+    const normalizedLevel: "safe" | "risky" | "dangerous" =
+      safeLevel === "moderate" ? "risky" : (safeLevel as "safe" | "risky" | "dangerous");
     const tcId = `rerun-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-    yield { type: 'tool_start', toolCallId: tcId, toolName, params, riskLevel: safeLevel, requiresApproval: needsApprove };
+    yield {
+      type: "tool_start",
+      toolCallId: tcId,
+      toolName,
+      params,
+      riskLevel: safeLevel,
+      requiresApproval: needsApprove,
+    };
 
     // 危险工具重跑仍需 HITL 授权
-    const proceed = yield* this.gateToolExecution(toolName, params, normalizedLevel, needsApprove, undefined, undefined);
+    const proceed = yield* this.gateToolExecution(
+      toolName,
+      params,
+      normalizedLevel,
+      needsApprove,
+      undefined,
+      undefined,
+    );
     if (!proceed) return;
 
     try {
       const result = await this.executeWithTimeout(toolName, params);
-      yield { type: 'tool_end', toolCallId: tcId, toolName, result };
+      yield { type: "tool_end", toolCallId: tcId, toolName, result };
 
       // 文件改动 / 停滞 / 成本 与主线一致
       if (this.pendingFileChanges.length) {
         for (const fc of this.pendingFileChanges) {
           const diffResult = unifiedDiff(fc.oldContent, fc.newContent);
-          yield { type: 'file_changed', path: fc.path, operation: fc.operation, oldContent: fc.oldContent, newContent: fc.newContent, diff: diffToUnifiedText(diffResult), additions: diffResult.additions, deletions: diffResult.deletions } as AgentEvent;
+          yield {
+            type: "file_changed",
+            path: fc.path,
+            operation: fc.operation,
+            oldContent: fc.oldContent,
+            newContent: fc.newContent,
+            diff: diffToUnifiedText(diffResult),
+            additions: diffResult.additions,
+            deletions: diffResult.deletions,
+          } as AgentEvent;
         }
         this.pendingFileChanges = [];
       }
-      if (this.pendingStuckWarning) { yield { type: 'stuck_warning', ...this.pendingStuckWarning } as AgentEvent; this.pendingStuckWarning = null; }
+      if (this.pendingStuckWarning) {
+        yield { type: "stuck_warning", ...this.pendingStuckWarning } as AgentEvent;
+        this.pendingStuckWarning = null;
+      }
       yield this.buildCostUpdate();
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      yield { type: 'tool_end', toolCallId: tcId, toolName, result: { success: false, output: '', error: msg } };
+      yield {
+        type: "tool_end",
+        toolCallId: tcId,
+        toolName,
+        result: { success: false, output: "", error: msg },
+      };
     }
   }
 
+  /**
+   * 把本轮「用户提问 + 助手回答」双写进会话记忆向量集合（best-effort）。
+   *
+   * 用于跨会话召回：后续会话可通过 injectRetrievalContext → searchConversation 找回历史上下文。
+   * 仅在配置了 ragService 且存在用户输入时才索引；失败非致命（不影响主流程）。
+   * 助手内容截断到 2000 字符以控成本。
+   *
+   * @param assistantContent 本轮助手文本
+   */
   private async indexTurnMemory(assistantContent: string): Promise<void> {
     if (!this.ragService || !this.lastUserMessage) return;
     try {
       const now = Date.now();
-      const turns: import('../rag/rag-service').ConversationTurn[] = [
+      const turns: import("../rag/rag-types").ConversationTurn[] = [
         {
           turnId: this.state.turns,
-          role: 'user',
+          role: "user",
           content: this.lastUserMessage,
           timestamp: now - 1,
         },
         {
           turnId: this.state.turns,
-          role: 'assistant',
+          role: "assistant",
           content: assistantContent.slice(0, 2000),
           timestamp: now,
         },
       ];
       await this.ragService.indexConversation(this.sessionId, turns);
-    } catch { /* memory indexing failure is non-fatal */ }
+    } catch {
+      /* memory indexing failure is non-fatal */
+    }
   }
 
   /** 返回当前运行状态快照（轮次计数、最大轮次、status），供 UI 展示进度 */
@@ -820,7 +973,10 @@ export class AgentLoop {
    * @param params 工具参数
    * @returns 工具执行结果（成功/失败均含在 ToolResult 中）
    */
-  private executeWithTimeout(toolName: string, params: Record<string, unknown>): Promise<ToolResult> {
+  private executeWithTimeout(
+    toolName: string,
+    params: Record<string, unknown>,
+  ): Promise<ToolResult> {
     // §10.7 停滞告警:工具执行看门狗——超阈值(120s)无结果 → 发 stuck_warning（仅一次）
     if (this.stuckTimer) clearTimeout(this.stuckTimer);
     const STUCK_MS = 120_000;
@@ -848,7 +1004,10 @@ export class AgentLoop {
         ),
       ),
     ]).finally(() => {
-      if (this.stuckTimer) { clearTimeout(this.stuckTimer); this.stuckTimer = null; }
+      if (this.stuckTimer) {
+        clearTimeout(this.stuckTimer);
+        this.stuckTimer = null;
+      }
     });
   }
 
@@ -862,11 +1021,15 @@ export class AgentLoop {
    * @param stepId 锚定步骤（可选）
    * @returns 用户响应（confirm/choice/input）
    */
-  private awaitInterrupt(interruptId: string, stepId?: string, event?: AgentEvent): Promise<InterruptResponse> {
+  private awaitInterrupt(
+    interruptId: string,
+    stepId?: string,
+    event?: AgentEvent,
+  ): Promise<InterruptResponse> {
     return new Promise<InterruptResponse>((resolve, reject) => {
       // §18.6.1 H1: 若已进入取消态,立即以「拒绝」解除挂起,避免 generator 永久挂起
       if (this.aborted) {
-        resolve({ kind: 'confirm', approved: false, reason: '已取消' });
+        resolve({ kind: "confirm", approved: false, reason: "已取消" });
         return;
       }
       this.pendingInterrupts.set(interruptId, { resolve, stepId, event });
@@ -910,7 +1073,7 @@ export class AgentLoop {
    */
   getPendingInterrupt(): AgentEvent | null {
     for (const entry of this.pendingInterrupts.values()) {
-      if (entry.event && entry.event.type === 'interrupt') return entry.event;
+      if (entry.event && entry.event.type === "interrupt") return entry.event;
     }
     return null;
   }
@@ -924,7 +1087,7 @@ export class AgentLoop {
    */
   isRunning(): boolean {
     const s = this.state.status;
-    return s === 'thinking' || s === 'acting';
+    return s === "thinking" || s === "acting";
   }
 
   /**
@@ -937,17 +1100,17 @@ export class AgentLoop {
    */
   private renderResponse(resp: InterruptResponse, step?: PlanStep): string {
     switch (resp.kind) {
-      case 'confirm':
+      case "confirm":
         return resp.approved
-          ? `用户已授权执行${step ? `步骤「${step.description}」` : '该操作'}${resp.remember ? '（已记住本次会话授权）' : ''}。`
-          : `用户拒绝执行${step ? `步骤「${step.description}」` : '该操作'}${resp.reason ? `，原因：${resp.reason}` : ''}。`;
-      case 'choice':
+          ? `用户已授权执行${step ? `步骤「${step.description}」` : "该操作"}${resp.remember ? "（已记住本次会话授权）" : ""}。`
+          : `用户拒绝执行${step ? `步骤「${step.description}」` : "该操作"}${resp.reason ? `，原因：${resp.reason}` : ""}。`;
+      case "choice":
         return `用户选择了选项：${resp.optionId}。`;
-      case 'input':
+      case "input":
         // 凭证/密钥（mask）不回显明文，仅以占位提示回流
-        return resp.text && resp.text.length > 0 ? resp.text : '[已填写凭证]';
+        return resp.text && resp.text.length > 0 ? resp.text : "[已填写凭证]";
       default:
-        return '[用户已响应]';
+        return "[用户已响应]";
     }
   }
 
@@ -959,30 +1122,37 @@ export class AgentLoop {
   private describeImpact(
     toolName: string,
     params: Record<string, unknown>,
-    level: 'safe' | 'risky' | 'dangerous',
+    level: "safe" | "risky" | "dangerous",
   ): string | undefined {
-    if (level === 'safe') return undefined;
-    const prefix = level === 'dangerous' ? '⚠️ 高风险：' : '注意：';
-    const cmd = typeof params.command === 'string' ? params.command : '';
-    const path = typeof params.path === 'string'
-      ? params.path
-      : (typeof params.filePath === 'string' ? params.filePath : '');
-    if (toolName === 'bash' && cmd) {
+    if (level === "safe") return undefined;
+    const prefix = level === "dangerous" ? "⚠️ 高风险：" : "注意：";
+    const cmd = typeof params.command === "string" ? params.command : "";
+    const path =
+      typeof params.path === "string"
+        ? params.path
+        : typeof params.filePath === "string"
+          ? params.filePath
+          : "";
+    if (toolName === "bash" && cmd) {
       if (/\brm\s+-rf|\brm\s+-r\b|mkfs|dd\s+if=|\btruncate\b/.test(cmd))
         return prefix + `该命令可能不可逆地删除或破坏数据（${cmd.slice(0, 60)}）`;
       if (/\bgit\s+push\b.*--force/.test(cmd))
-        return prefix + 'git push --force 会覆盖远端历史，可能导致他人提交丢失';
+        return prefix + "git push --force 会覆盖远端历史，可能导致他人提交丢失";
       if (/\bchmod\b|\bchown\b/.test(cmd))
-        return prefix + '该命令将修改文件权限/归属，可能影响系统或应用运行';
-      return prefix + `即将在终端执行命令：${cmd.slice(0, 60)}${cmd.length > 60 ? '…' : ''}`;
+        return prefix + "该命令将修改文件权限/归属，可能影响系统或应用运行";
+      return prefix + `即将在终端执行命令：${cmd.slice(0, 60)}${cmd.length > 60 ? "…" : ""}`;
     }
-    if (toolName === 'delete_file')
-      return prefix + `将永久删除文件${path ? `（${path}）` : ''}，不可恢复`;
-    if ((toolName === 'write_file' || toolName === 'edit_file') && path && /\.env|secret|credential|token|password/i.test(path))
+    if (toolName === "delete_file")
+      return prefix + `将永久删除文件${path ? `（${path}）` : ""}，不可恢复`;
+    if (
+      (toolName === "write_file" || toolName === "edit_file") &&
+      path &&
+      /\.env|secret|credential|token|password/i.test(path)
+    )
       return prefix + `将写入含密钥/凭证的文件（${path}），请确认不含明文敏感信息`;
-    if (toolName === 'write_file' || toolName === 'edit_file')
-      return prefix + `将修改你的工作区文件${path ? `（${path}）` : ''}`;
-    return prefix + '此操作会修改你的工作区或执行外部命令';
+    if (toolName === "write_file" || toolName === "edit_file")
+      return prefix + `将修改你的工作区文件${path ? `（${path}）` : ""}`;
+    return prefix + "此操作会修改你的工作区或执行外部命令";
   }
 
   /**
@@ -1007,7 +1177,7 @@ export class AgentLoop {
   private async *gateToolExecution(
     toolName: string,
     params: Record<string, unknown>,
-    normalizedLevel: 'safe' | 'risky' | 'dangerous',
+    normalizedLevel: "safe" | "risky" | "dangerous",
     needsApprove: boolean,
     stepId?: string,
     planId?: string,
@@ -1015,12 +1185,12 @@ export class AgentLoop {
      *  拒绝/响应需同步写入避免出现"LLM 看不到拒绝"的偏差；非 contextComposer 模式传 undefined 即可（二者同源） */
     extraSink?: Message[],
   ): AsyncGenerator<AgentEvent, boolean, unknown> {
-    const trustable = normalizedLevel !== 'dangerous';
+    const trustable = normalizedLevel !== "dangerous";
     const needsToolConfirm =
-      this.supervision === 'full'
-      || normalizedLevel === 'dangerous'
-      || needsApprove
-      || (this.supervision === 'risky-only' && normalizedLevel === 'risky');
+      this.supervision === "full" ||
+      normalizedLevel === "dangerous" ||
+      needsApprove ||
+      (this.supervision === "risky-only" && normalizedLevel === "risky");
     // 已有未过期授权缓存 → 跳过中断、直接放行
     if (needsToolConfirm && trustable) {
       const mgr = getSessionManager();
@@ -1030,13 +1200,13 @@ export class AgentLoop {
 
     const interruptId = `it_tool_${toolName}_${this.genId()}`;
     const interruptEvent: AgentEvent = {
-      type: 'interrupt',
+      type: "interrupt",
       interruptId,
       stepId,
       planId,
-      kind: 'confirm',
+      kind: "confirm",
       title: `确认执行工具: ${toolName}`,
-      message: `即将执行 ${toolName}${normalizedLevel !== 'safe' ? `（风险等级：${normalizedLevel}）` : ''}，是否继续？`,
+      message: `即将执行 ${toolName}${normalizedLevel !== "safe" ? `（风险等级：${normalizedLevel}）` : ""}，是否继续？`,
       riskLevel: normalizedLevel,
       impact: this.describeImpact(toolName, params, normalizedLevel),
     };
@@ -1046,34 +1216,34 @@ export class AgentLoop {
       resp = await this.awaitInterrupt(interruptId, stepId, interruptEvent);
     } catch {
       // 超时/断线（§6 中断生命周期）：按拒绝处理，避免 generator 永久挂起
-      resp = { kind: 'confirm', approved: false, reason: '等待响应超时' };
+      resp = { kind: "confirm", approved: false, reason: "等待响应超时" };
     }
     // 记忆回流（G9）：把响应转写为对话消息，下一轮 LLM 以更新上下文重推理
     const reflowText = this.renderResponse(resp);
-    this.messages.push({ role: 'user', content: reflowText });
-    if (extraSink) extraSink.push({ role: 'user', content: reflowText });
+    this.messages.push({ role: "user", content: reflowText });
+    if (extraSink) extraSink.push({ role: "user", content: reflowText });
     // 越用越理解用户（§4.7.2 ②，L3 补全）：工具级中断（run 直接模式 + 步骤内工具确认）的响应
     // 也沉淀为画像。executePlan 步骤级确认在 L1170 单独写入，此处不重复。
-    this.recordUserProfile('interrupt_feedback', reflowText);
-    if (resp.kind === 'confirm' && !resp.approved) {
+    this.recordUserProfile("interrupt_feedback", reflowText);
+    if (resp.kind === "confirm" && !resp.approved) {
       // 用户拒绝：回填工具失败结果并跳过该 tool call，交由 LLM 重新决策
       const rejectMsg = {
-        role: 'tool' as const,
-        tool_call_id: '',
-        content: `错误: 用户拒绝执行工具 ${toolName}${resp.reason ? `：${resp.reason}` : ''}`,
+        role: "tool" as const,
+        tool_call_id: "",
+        content: `错误: 用户拒绝执行工具 ${toolName}${resp.reason ? `：${resp.reason}` : ""}`,
       };
       this.messages.push(rejectMsg);
       if (extraSink) extraSink.push(rejectMsg);
       yield {
-        type: 'tool_end',
-        toolCallId: '',
+        type: "tool_end",
+        toolCallId: "",
         toolName,
-        result: { success: false, output: '', error: '用户拒绝执行' },
+        result: { success: false, output: "", error: "用户拒绝执行" },
       } as AgentEvent;
       return false;
     }
     // 用户授权非硬底线操作且勾选「记住」→ 写入信任档案（§4.8.2 信任渐进；仅显式放权才保存）
-    if (trustable && resp.kind === 'confirm' && resp.approved && resp.remember) {
+    if (trustable && resp.kind === "confirm" && resp.approved && resp.remember) {
       getSessionManager()?.saveTrustGrant({
         sessionId: this.sessionId,
         toolName,
@@ -1102,8 +1272,8 @@ export class AgentLoop {
       const memResults = await this.ragService.searchConversation(this.sessionId, userText, 3);
       if (memResults.length > 0) {
         parts.push(
-          '[Previous conversation context]\n' +
-          memResults.map((m) => `[Memory turn=${m.turnId}] ${m.summary}`).join('\n'),
+          "[Previous conversation context]\n" +
+            memResults.map((m) => `[Memory turn=${m.turnId}] ${m.summary}`).join("\n"),
         );
       }
 
@@ -1113,8 +1283,8 @@ export class AgentLoop {
         const profileResults = await this.ragService.searchUserProfile(userText, 3);
         if (profileResults.length > 0) {
           parts.push(
-            '[User profile (learned from past sessions)]\n' +
-            profileResults.map((p) => `- (${p.kind}) ${p.summary}`).join('\n'),
+            "[User profile (learned from past sessions)]\n" +
+              profileResults.map((p) => `- (${p.kind}) ${p.summary}`).join("\n"),
           );
         }
       }
@@ -1122,14 +1292,11 @@ export class AgentLoop {
       // ③ 过往任务步骤召回（双写集合，§4.7.2 ①）
       const taskResults = await this.ragService.searchTaskSteps(userText, 3);
       if (taskResults.length > 0) {
-        parts.push(
-          '[Related past tasks]\n' +
-          taskResults.map((t) => `- ${t.summary}`).join('\n'),
-        );
+        parts.push("[Related past tasks]\n" + taskResults.map((t) => `- ${t.summary}`).join("\n"));
       }
 
       if (parts.length > 0) {
-        this.messages.push({ role: 'user', content: parts.join('\n\n') });
+        this.messages.push({ role: "user", content: parts.join("\n\n") });
       }
     } catch {
       /* 检索失败非致命，降级为空上下文继续 */
@@ -1143,14 +1310,22 @@ export class AgentLoop {
    * @param kind 画像来源类别
    * @param text 待沉淀的画像文本
    */
-  private recordUserProfile(
-    kind: UserProfileEntry['kind'],
-    text: string,
-  ): void {
+  /**
+   * 把一条行为/偏好写入跨会话用户画像（fire-and-forget，best-effort）。
+   *
+   * 由中断反馈（gateToolExecution）、偏好提炼（digestProfile）等节点调用，
+   * 异步索引到 user_profile 向量集合；写入失败不影响主流程。
+   *
+   * @param kind 画像条目类型（preference / interrupt_feedback 等）
+   * @param text 要记录的文本
+   */
+  private recordUserProfile(kind: UserProfileEntry["kind"], text: string): void {
     if (!this.ragService || !text) return;
     this.ragService
       .indexUserProfile([{ kind, text, sessionId: this.sessionId, timestamp: Date.now() }])
-      .catch(() => { /* 画像写入失败不影响主流程 */ });
+      .catch(() => {
+        /* 画像写入失败不影响主流程 */
+      });
   }
 
   /**
@@ -1168,30 +1343,33 @@ export class AgentLoop {
       // §L2：剔除 injectRetrievalContext 注入的合成检索消息（[Previous conversation context] /
       // [User profile...] / [Related past tasks]），避免把召回噪声误提取为「偏好」。
       const SYNTH_PREFIXES = [
-        '[Previous conversation context]',
-        '[User profile',
-        '[Related past tasks]',
+        "[Previous conversation context]",
+        "[User profile",
+        "[Related past tasks]",
       ];
       const recent = this.messages
         .slice(-6)
-        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .filter((m) => m.role === "user" || m.role === "assistant")
         .filter((m) => {
-          if (m.role !== 'user' || typeof m.content !== 'string') return true;
+          if (m.role !== "user" || typeof m.content !== "string") return true;
           const head = m.content.trimStart();
           return !SYNTH_PREFIXES.some((p) => head.startsWith(p));
         });
       if (recent.length === 0) return;
       const transcript = recent
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`)
-        .join('\n');
+        .map(
+          (m) =>
+            `${m.role === "user" ? "User" : "Assistant"}: ${typeof m.content === "string" ? m.content : JSON.stringify(m.content)}`,
+        )
+        .join("\n");
 
       const prompt = buildPreferenceExtractPrompt(transcript);
 
-      const result = await this.provider.chat(
-        [{ role: 'user', content: prompt }],
-        { model: this.model, maxTokens: 300 },
-      );
-      let raw = '';
+      const result = await this.provider.chat([{ role: "user", content: prompt }], {
+        model: this.model,
+        maxTokens: 300,
+      });
+      let raw = "";
       for await (const chunk of result) {
         if (chunk.content) raw += chunk.content;
       }
@@ -1199,14 +1377,16 @@ export class AgentLoop {
       if (!match) return;
       const items = JSON.parse(match[0]) as Array<{ text?: string }>;
       for (const it of items) {
-        const text = (it.text || '').trim();
+        const text = (it.text || "").trim();
         if (!text) continue;
         // 去重：与已有画像高度相似则跳过，避免画像膨胀
         try {
           const sim = await mainAgent.queryUserProfile(text, 1);
           if (sim.length > 0 && (sim[0].score || 0) > 0.9) continue;
-        } catch { /* 检索失败不阻断写入 */ }
-        await mainAgent.recordUserBehavior('preference', text, this.sessionId);
+        } catch {
+          /* 检索失败不阻断写入 */
+        }
+        await mainAgent.recordUserBehavior("preference", text, this.sessionId);
       }
     } catch {
       /* 偏好提炼失败非致命，不影响主流程 */
@@ -1217,33 +1397,29 @@ export class AgentLoop {
    * 双写一条任务步骤到 `task_steps` 向量集合（best-effort）。
    * 与结构化落库（task_steps 表）形成双写，供后续会话召回（§4.7.2 ①）。
    */
-  private recordTaskStep(
-    planId: string,
-    step: PlanStep,
-    sessionId: string,
-    status: string,
-  ): void {
+  private recordTaskStep(planId: string, step: PlanStep, sessionId: string, status: string): void {
     if (!this.ragService) return;
     this.ragService
-      .indexTaskStep([{
-        planId,
-        stepId: step.id,
-        sessionId,
-        title: step.description,
-        description: step.expectedOutcome || step.description,
-        status,
-      }])
-      .catch(() => { /* 任务索引失败不影响主流程 */ });
+      .indexTaskStep([
+        {
+          planId,
+          stepId: step.id,
+          sessionId,
+          title: step.description,
+          description: step.expectedOutcome || step.description,
+          status,
+        },
+      ])
+      .catch(() => {
+        /* 任务索引失败不影响主流程 */
+      });
   }
 
   /**
    * 按计划逐步执行任务。
    * 每个步骤内运行独立的 ReAct 子循环，失败时重试+换方式。
    */
-  async *executePlan(
-    userMessage: string,
-    plan: ExecutionPlan,
-  ): AsyncGenerator<AgentEvent> {
+  async *executePlan(userMessage: string, plan: ExecutionPlan): AsyncGenerator<AgentEvent> {
     // §18.6.1 H1: 每次运行重置取消状态
     this.aborted = false;
     this.abortController = new AbortController();
@@ -1261,21 +1437,24 @@ export class AgentLoop {
     await this.injectRetrievalContext(userMessage);
 
     this.lastUserMessage = userMessage;
-    this.state = { ...this.state, turns: 1, status: 'thinking' };
+    this.state = { ...this.state, turns: 1, status: "thinking" };
 
     // Emit task_plan event with only UI-relevant fields
     yield {
-      type: 'task_plan',
+      type: "task_plan",
       planId: plan.id,
-      steps: plan.steps.map(s => ({
-        id: s.id, index: s.index,
-        title: s.description, description: s.expectedOutcome,
-        safety: s.safety, complexity: s.complexity,
+      steps: plan.steps.map((s) => ({
+        id: s.id,
+        index: s.index,
+        title: s.description,
+        description: s.expectedOutcome,
+        safety: s.safety,
+        complexity: s.complexity,
         dependencies: s.dependencies,
         // P1-2 嵌套元数据：供前端按 depth/path 递归渲染折叠面板
         parentStepId: s.parentStepId ?? null,
         depth: s.depth ?? 0,
-        path: s.path ?? '',
+        path: s.path ?? "",
       })),
     };
 
@@ -1283,7 +1462,7 @@ export class AgentLoop {
     // HITL 中断裁决器（决策①下沉 core）：复用 AutoConfirmGate，按 supervision 判定步骤是否需确认。
     const confirmGate = new AutoConfirmGate(
       {
-        mode: 'plan',
+        mode: "plan",
         autoConfirm: { safeOperations: true, destructiveOperations: false, complexityThreshold: 5 },
         interrupt: { enabled: true, atAnyStep: true },
         evaluate: { autoSuggest: false, maxIterations: 3 },
@@ -1295,8 +1474,8 @@ export class AgentLoop {
       const step = plan.steps[i];
 
       if (step.dependencies?.length) {
-        const completed = step.dependencies.filter(depId =>
-          plan.steps.find(s => s.id === depId)?.status === 'completed'
+        const completed = step.dependencies.filter(
+          (depId) => plan.steps.find((s) => s.id === depId)?.status === "completed",
         );
         // 依赖未全部完成：把该步骤移到队尾，先让前置步骤在本轮内完成，避免死等
         if (completed.length < step.dependencies.length) {
@@ -1316,15 +1495,16 @@ export class AgentLoop {
       const needsStepConfirm = confirmGate.shouldInterruptPlanStep(step, this.supervision);
       if (needsStepConfirm) {
         const interruptId = `it_${plan.id}_${step.id}_${this.genId()}`;
-        const stepImpact = step.safety === 'safe'
-          ? undefined
-          : `${(step.safety === 'dangerous' ? '⚠️ 高风险：' : '注意：')}执行步骤「${step.description}」将运行工具并可能修改你的工作区/数据，请确认后果。`;
+        const stepImpact =
+          step.safety === "safe"
+            ? undefined
+            : `${step.safety === "dangerous" ? "⚠️ 高风险：" : "注意："}执行步骤「${step.description}」将运行工具并可能修改你的工作区/数据，请确认后果。`;
         const interruptEvent: AgentEvent = {
-          type: 'interrupt',
+          type: "interrupt",
           interruptId,
           stepId: step.id,
           planId: plan.id,
-          kind: 'confirm',
+          kind: "confirm",
           title: `执行步骤 ${i + 1}: ${step.description}`,
           message: step.expectedOutcome || step.description,
           riskLevel: step.safety,
@@ -1336,44 +1516,58 @@ export class AgentLoop {
           resp = await this.awaitInterrupt(interruptId, step.id, interruptEvent);
         } catch {
           // 超时/断线（§6 中断生命周期）：按拒绝处理，避免 generator 永久挂起
-          resp = { kind: 'confirm', approved: false, reason: '等待响应超时' };
+          resp = { kind: "confirm", approved: false, reason: "等待响应超时" };
         }
         // 记忆回流（G9）：把响应转写为对话消息，下一轮 LLM 以更新上下文重新推理（而非简单放行工具）
         const responseText = this.renderResponse(resp, step);
-        this.messages.push({ role: 'user', content: responseText });
+        this.messages.push({ role: "user", content: responseText });
         // 越用越理解用户（§4.7.2 ②）：用户的中断响应（拒绝/选择/补充）沉淀为跨会话画像
-        this.recordUserProfile('interrupt_feedback', responseText);
+        this.recordUserProfile("interrupt_feedback", responseText);
         // 用户拒绝执行：标记该步及后续为跳过并暂停，交回用户；拒绝已回流 LLM，用户后续可重新描述
-        if (resp.kind === 'confirm' && !resp.approved) {
-          step.status = 'skipped';
+        if (resp.kind === "confirm" && !resp.approved) {
+          step.status = "skipped";
           yield {
-            type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-            status: 'skipped', detail: `用户拒绝执行: ${resp.reason || '未提供原因'}`,
+            type: "task_step",
+            planId: plan.id,
+            stepId: step.id,
+            stepIndex: i,
+            status: "skipped",
+            detail: `用户拒绝执行: ${resp.reason || "未提供原因"}`,
           };
           for (let j = i + 1; j < plan.steps.length; j++) {
             const remaining = plan.steps[j];
-            remaining.status = 'skipped';
+            remaining.status = "skipped";
             yield {
-              type: 'task_step', planId: plan.id, stepId: remaining.id, stepIndex: j,
-              status: 'skipped', detail: '用户拒绝前序步骤，计划已暂停',
+              type: "task_step",
+              planId: plan.id,
+              stepId: remaining.id,
+              stepIndex: j,
+              status: "skipped",
+              detail: "用户拒绝前序步骤，计划已暂停",
             };
           }
           yield {
-            type: 'task_pause', planId: plan.id, stepId: step.id,
-            reason: 'user_declined', message: resp.reason || '用户拒绝执行该步骤',
+            type: "task_pause",
+            planId: plan.id,
+            stepId: step.id,
+            reason: "user_declined",
+            message: resp.reason || "用户拒绝执行该步骤",
           };
-          this.state = { ...this.state, status: 'paused' };
+          this.state = { ...this.state, status: "paused" };
           return;
         }
       }
 
       yield {
-        type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-        status: 'running',
+        type: "task_step",
+        planId: plan.id,
+        stepId: step.id,
+        stepIndex: i,
+        status: "running",
       };
 
       let success = false;
-      let lastError = '';
+      let lastError = "";
 
       // Phase 1: 同方式重试
       for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
@@ -1381,7 +1575,15 @@ export class AgentLoop {
         if (this.aborted) return;
         const msgCountBefore = this.messages.length;
         try {
-          const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, false, plan.id);
+          const iter = this.runStepReAct(
+            userMessage,
+            step,
+            i,
+            plan.steps.length,
+            maxStepTurns,
+            false,
+            plan.id,
+          );
           let iterResult = await iter.next();
           while (!iterResult.done) {
             yield iterResult.value;
@@ -1390,12 +1592,15 @@ export class AgentLoop {
           // 子步已因取消而 yield 过 done(cancelled) 并 return；此处直接终止计划，避免把取消误判为成功
           if (this.aborted) return;
           success = true;
-          step.status = 'completed';
+          step.status = "completed";
           const runResult = iterResult.value as { summary: string; output: string };
           completedStepSummaries.push({ title: step.description, summary: runResult.summary });
           yield {
-            type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-            status: 'completed',
+            type: "task_step",
+            planId: plan.id,
+            stepId: step.id,
+            stepIndex: i,
+            status: "completed",
             detail: attempt > 0 ? `第 ${attempt + 1} 次重试后成功` : undefined,
             result: runResult.summary,
             retryCount: attempt,
@@ -1405,8 +1610,11 @@ export class AgentLoop {
           lastError = err instanceof Error ? err.message : String(err);
           if (attempt < maxRetries - 1) {
             yield {
-              type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-              status: 'running',
+              type: "task_step",
+              planId: plan.id,
+              stepId: step.id,
+              stepIndex: i,
+              status: "running",
               detail: `第 ${attempt + 1} 次重试: ${lastError}`,
               retryCount: attempt + 1,
             };
@@ -1419,20 +1627,31 @@ export class AgentLoop {
         for (let altAttempt = 0; altAttempt < maxAlternativeRetries; altAttempt++) {
           const msgCountBefore = this.messages.length;
           try {
-            const iter = this.runStepReAct(userMessage, step, i, plan.steps.length, maxStepTurns, true, plan.id);
+            const iter = this.runStepReAct(
+              userMessage,
+              step,
+              i,
+              plan.steps.length,
+              maxStepTurns,
+              true,
+              plan.id,
+            );
             let iterResult = await iter.next();
             while (!iterResult.done) {
               yield iterResult.value;
               iterResult = await iter.next();
             }
             success = true;
-            step.status = 'completed';
+            step.status = "completed";
             const runResult = iterResult.value as { summary: string; output: string };
             completedStepSummaries.push({ title: step.description, summary: runResult.summary });
             yield {
-              type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-              status: 'completed',
-              detail: '(换方式后成功)',
+              type: "task_step",
+              planId: plan.id,
+              stepId: step.id,
+              stepIndex: i,
+              status: "completed",
+              detail: "(换方式后成功)",
               result: runResult.summary,
               retryCount: maxRetries + altAttempt,
             };
@@ -1446,15 +1665,18 @@ export class AgentLoop {
 
       // 双写（§4.7.2 ①）：步骤成功完成后派生嵌入写入 zvec task_steps 集合，供后续会话召回「用户做过什么」
       if (success) {
-        this.recordTaskStep(plan.id, step, this.sessionId, 'completed');
+        this.recordTaskStep(plan.id, step, this.sessionId, "completed");
       }
 
       // Phase 3: 彻底失败 — 标记剩余步骤为 skipped
       if (!success) {
-        step.status = 'failed';
+        step.status = "failed";
         yield {
-          type: 'task_step', planId: plan.id, stepId: step.id, stepIndex: i,
-          status: 'failed',
+          type: "task_step",
+          planId: plan.id,
+          stepId: step.id,
+          stepIndex: i,
+          status: "failed",
           detail: `步骤失败: ${lastError}\n\n已尝试 ${maxRetries} 次同方式重试 + ${maxAlternativeRetries} 次替代方式。`,
           retryCount: maxRetries,
         };
@@ -1463,9 +1685,9 @@ export class AgentLoop {
         const remainingSteps = plan.steps.slice(i + 1);
         if (remainingSteps.length > 0) {
           yield {
-            type: 'plan_resplit',
+            type: "plan_resplit",
             planId: plan.id,
-            reason: '步骤失败后已重新评估剩余步骤',
+            reason: "步骤失败后已重新评估剩余步骤",
             steps: remainingSteps.map((s) => ({
               id: s.id,
               index: s.index,
@@ -1476,37 +1698,43 @@ export class AgentLoop {
               dependencies: s.dependencies,
               parentStepId: s.parentStepId ?? null,
               depth: s.depth ?? 0,
-              path: s.path ?? '',
+              path: s.path ?? "",
             })),
           };
         }
         yield {
-          type: 'task_pause', planId: plan.id, stepId: step.id,
-          reason: 'step_failed_exhausted', message: lastError,
+          type: "task_pause",
+          planId: plan.id,
+          stepId: step.id,
+          reason: "step_failed_exhausted",
+          message: lastError,
         };
         for (let j = i + 1; j < plan.steps.length; j++) {
           const remaining = plan.steps[j];
-          remaining.status = 'skipped';
+          remaining.status = "skipped";
           yield {
-            type: 'task_step', planId: plan.id, stepId: remaining.id, stepIndex: j,
-            status: 'skipped',
-            detail: '前置步骤失败，跳过此步骤',
+            type: "task_step",
+            planId: plan.id,
+            stepId: remaining.id,
+            stepIndex: j,
+            status: "skipped",
+            detail: "前置步骤失败，跳过此步骤",
           };
         }
-        this.state = { ...this.state, status: 'error' };
-        yield { type: 'task_done', planId: plan.id, status: 'failed' };
+        this.state = { ...this.state, status: "error" };
+        yield { type: "task_done", planId: plan.id, status: "failed" };
         return;
       }
     }
 
     // 3. 全部完成
     yield {
-      type: 'task_done',
+      type: "task_done",
       planId: plan.id,
-      status: 'completed',
+      status: "completed",
       summary: this.buildTaskCompletionSummary(userMessage, completedStepSummaries),
     };
-    this.state = { ...this.state, status: 'done' };
+    this.state = { ...this.state, status: "done" };
   }
 
   /**
@@ -1518,21 +1746,25 @@ export class AgentLoop {
     userMessage: string,
     completedStepSummaries: Array<{ title: string; summary: string }>,
   ): string {
-    const trimmedUserMessage = userMessage.trim().replace(/\s+/g, ' ');
-    const goalLine = trimmedUserMessage ? `目标: ${trimmedUserMessage.slice(0, 80)}` : '目标: 已按计划完成本次任务';
+    const trimmedUserMessage = userMessage.trim().replace(/\s+/g, " ");
+    const goalLine = trimmedUserMessage
+      ? `目标: ${trimmedUserMessage.slice(0, 80)}`
+      : "目标: 已按计划完成本次任务";
     const keyResults = completedStepSummaries
       .map((step, index) => `- 结果 ${index + 1}: ${step.summary.trim() || step.title}`)
       .slice(0, 3)
-      .join('\n');
+      .join("\n");
     const extraCount = Math.max(completedStepSummaries.length - 3, 0);
-    const extraLine = extraCount > 0 ? `\n- 其余 ${extraCount} 个步骤已完成并记录在步骤面板中` : '';
+    const extraLine = extraCount > 0 ? `\n- 其余 ${extraCount} 个步骤已完成并记录在步骤面板中` : "";
 
     return [
-      '任务已按拆分计划执行完成。',
+      "任务已按拆分计划执行完成。",
       goalLine,
-      completedStepSummaries.length > 0 ? `\n关键结果:\n${keyResults}${extraLine}` : '',
-      '\n你可以直接验证当前结果，若需要我可以继续处理后续调整。',
-    ].filter(Boolean).join('\n');
+      completedStepSummaries.length > 0 ? `\n关键结果:\n${keyResults}${extraLine}` : "",
+      "\n你可以直接验证当前结果，若需要我可以继续处理后续调整。",
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
 
   /**
@@ -1565,13 +1797,13 @@ export class AgentLoop {
     // 导致「取消无效、计划继续跑完」。步骤内流式循环已读取 this.aborted 并透传 signal 响应取消。
 
     const altHint = useAlternative
-      ? '之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。'
-      : '';
+      ? "之前的方式未能完成此步骤。请使用完全不同的方法或工具来达成目标。"
+      : "";
     const stepCtx = {
-      role: 'system' as const,
+      role: "system" as const,
       content: [
         `你正在执行任务步骤 ${stepIndex + 1}/${totalSteps}: "${step.description}"`,
-        `预期成果: ${step.expectedOutcome || '完成此步骤'}`,
+        `预期成果: ${step.expectedOutcome || "完成此步骤"}`,
         `请专注完成此步骤，不要做与该步骤无关的操作。`,
         ``,
         `执行规范:`,
@@ -1579,18 +1811,20 @@ export class AgentLoop {
         `- 每个子任务完成后，输出该子任务的简要结果`,
         `- 该步骤全部完成后，输出步骤完成摘要，格式为: "步骤 ${stepIndex + 1} 完成。摘要: ..."`,
         altHint,
-      ].filter(Boolean).join('\n'),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     };
 
     // 将步骤聚焦指令并入 user 消息（§复核修复：避免反复 push system 角色消息造成多 system 堆积，
     // 且部分 provider 只认首条 system 会使"聚焦本步"指令失效；并入 user 可被所有 provider 正常接收）
     const stepFocus = stepCtx.content;
     if (stepIndex === 0) {
-      this.messages.push({ role: 'user', content: `${stepFocus}\n\n${userMessage}` });
+      this.messages.push({ role: "user", content: `${stepFocus}\n\n${userMessage}` });
     } else {
       this.messages.push({
-        role: 'user',
-        content: `继续执行步骤 ${stepIndex + 1}: "${step.description}"。\n${step.expectedOutcome ? `目标: ${step.expectedOutcome}` : ''}\n\n${stepFocus}`,
+        role: "user",
+        content: `继续执行步骤 ${stepIndex + 1}: "${step.description}"。\n${step.expectedOutcome ? `目标: ${step.expectedOutcome}` : ""}\n\n${stepFocus}`,
       });
     }
 
@@ -1598,28 +1832,33 @@ export class AgentLoop {
     // 前端据此将推理归到对应步骤节点（taskStore.setThinking(phase, content, stepId)），
     // 解决「步骤思考无 stepId 归不到对应节点」的问题。plan 阶段 thinking 由 Web 在 planner 后合成。
     yield {
-      type: 'thinking',
-      phase: 'step',
+      type: "thinking",
+      phase: "step",
       stepId: step.id,
       planId,
-      content: `步骤 ${stepIndex + 1} 目标：${step.description}${step.expectedOutcome ? `\n预期成果：${step.expectedOutcome}` : ''}`,
+      content: `步骤 ${stepIndex + 1} 目标：${step.description}${step.expectedOutcome ? `\n预期成果：${step.expectedOutcome}` : ""}`,
     } as AgentEvent;
 
-    let finalOutput = '';
+    let finalOutput = "";
     this.currentStepId = step.id;
 
     for (let turn = 0; turn < maxTurns; turn++) {
       const tools = this.toolRegistry.getDefinitions();
-      let fullContent = '';
+      let fullContent = "";
       let finalToolCalls: ToolCall[] = [];
 
       // §10.7 成本透明:累计输入字符
       this.costInputChars += JSON.stringify(this.messages).length;
 
-      for await (const chunk of this.retryChat(this.messages, tools.length > 0 ? tools : undefined, 3, this.abortController?.signal)) {
+      for await (const chunk of this.retryChat(
+        this.messages,
+        tools.length > 0 ? tools : undefined,
+        3,
+        this.abortController?.signal,
+      )) {
         if (chunk.content) {
           fullContent += chunk.content;
-          yield { type: 'text', content: this.filterCredentials(chunk.content) };
+          yield { type: "text", content: this.filterCredentials(chunk.content) };
         }
         if (chunk.toolCalls && chunk.toolCalls.length > 0) {
           finalToolCalls = chunk.toolCalls;
@@ -1628,27 +1867,28 @@ export class AgentLoop {
         if (this.aborted) break;
       }
       if (this.aborted) {
-        yield { type: 'done', cancelled: true } as AgentEvent;
-        return { summary: '', output: '' };
+        yield { type: "done", cancelled: true } as AgentEvent;
+        return { summary: "", output: "" };
       }
 
       if (finalToolCalls.length === 0) {
         if (!fullContent) {
-          this.messages.push({ role: 'assistant', content: '无法继续，请检查步骤描述。' });
+          this.messages.push({ role: "assistant", content: "无法继续，请检查步骤描述。" });
           continue;
         }
 
         const shouldRetryWithTools = detectManualInstruction(fullContent, this.lastUserMessage);
         if (shouldRetryWithTools) {
-          this.messages.push({ role: 'assistant', content: fullContent });
+          this.messages.push({ role: "assistant", content: fullContent });
           this.messages.push({
-            role: 'user',
-            content: '请直接使用 write_file/edit_file 工具完成当前步骤，不要停留在口头说明。请立即执行工具调用并产出结果。',
+            role: "user",
+            content:
+              "请直接使用 write_file/edit_file 工具完成当前步骤，不要停留在口头说明。请立即执行工具调用并产出结果。",
           });
           continue;
         }
 
-        this.messages.push({ role: 'assistant', content: fullContent });
+        this.messages.push({ role: "assistant", content: fullContent });
         finalOutput = fullContent;
         return {
           summary: this.filterCredentials(fullContent.slice(0, 200)),
@@ -1657,22 +1897,26 @@ export class AgentLoop {
       }
 
       this.messages.push({
-        role: 'assistant',
-        content: fullContent || '',
+        role: "assistant",
+        content: fullContent || "",
         tool_calls: finalToolCalls,
       });
 
       for (const tc of finalToolCalls) {
         const toolName = tc.function.name;
         let params: Record<string, unknown>;
-        try { params = JSON.parse(tc.function.arguments); } catch { params = {}; }
+        try {
+          params = JSON.parse(tc.function.arguments);
+        } catch {
+          params = {};
+        }
 
         const tool = this.toolRegistry.get(toolName);
-        const safeLevel = tool?.riskLevel || 'safe';
+        const safeLevel = tool?.riskLevel || "safe";
         const needsApprove = tool?.requiresApproval || false;
 
         yield {
-          type: 'tool_start',
+          type: "tool_start",
           toolCallId: tc.id,
           toolName,
           params,
@@ -1684,10 +1928,18 @@ export class AgentLoop {
         // supervision='full'：每个工具调用前都确认；危险工具（硬底线 CONFIRM）/requiresApproval 默认中断；
         // 'risky-only'：risky 级工具也中断。拒绝则作为工具失败结果回填并跳过该 tool call（记忆回流，G9）。
         // 注意：工具 riskLevel 用 RiskLevel('moderate')，计划步骤用 'risky'——此处归一化 moderate→risky（§4.8.3 类型统一方向）。
-        const normalizedLevel: 'safe' | 'risky' | 'dangerous' = safeLevel === 'moderate' ? 'risky' : (safeLevel as 'safe' | 'risky' | 'dangerous');
+        const normalizedLevel: "safe" | "risky" | "dangerous" =
+          safeLevel === "moderate" ? "risky" : (safeLevel as "safe" | "risky" | "dangerous");
         // 统一 HITL 工具门（§4.6/§4.8）：supervision 粒度 + 信任渐进 + 记忆回流；
         // 拒绝则内部已回填 tool 失败消息并 yield tool_end，返回 false → 跳过该 tool call。
-        const proceed = yield* this.gateToolExecution(toolName, params, normalizedLevel, needsApprove, step.id, planId);
+        const proceed = yield* this.gateToolExecution(
+          toolName,
+          params,
+          normalizedLevel,
+          needsApprove,
+          step.id,
+          planId,
+        );
         if (!proceed) continue;
 
         let toolResult: ToolResult;
@@ -1695,19 +1947,19 @@ export class AgentLoop {
           toolResult = await this.executeWithTimeout(toolName, params);
         } catch (timeoutErr: unknown) {
           const msg = timeoutErr instanceof Error ? timeoutErr.message : String(timeoutErr);
-          toolResult = { success: false, output: '', error: msg };
+          toolResult = { success: false, output: "", error: msg };
         }
 
         finalOutput = toolResult.output;
 
         this.messages.push({
-          role: 'tool' as const,
+          role: "tool" as const,
           tool_call_id: tc.id,
           content: toolResult.success ? toolResult.output : `错误: ${toolResult.error}`,
         });
 
         yield {
-          type: 'tool_end',
+          type: "tool_end",
           toolCallId: tc.id,
           toolName,
           result: toolResult,
@@ -1718,7 +1970,7 @@ export class AgentLoop {
           for (const fc of this.pendingFileChanges) {
             const diffResult = unifiedDiff(fc.oldContent, fc.newContent);
             yield {
-              type: 'file_changed',
+              type: "file_changed",
               path: fc.path,
               operation: fc.operation,
               oldContent: fc.oldContent,
@@ -1732,7 +1984,7 @@ export class AgentLoop {
         }
         // §10.7 停滞告警
         if (this.pendingStuckWarning) {
-          yield { type: 'stuck_warning', ...this.pendingStuckWarning } as AgentEvent;
+          yield { type: "stuck_warning", ...this.pendingStuckWarning } as AgentEvent;
           this.pendingStuckWarning = null;
         }
         // §10.7 成本透明
@@ -1747,7 +1999,7 @@ export class AgentLoop {
   }
 
   clearHistory(): void {
-    const systemMsg = this.messages.find((m) => m.role === 'system');
+    const systemMsg = this.messages.find((m) => m.role === "system");
     this.messages = systemMsg ? [systemMsg] : [];
   }
 

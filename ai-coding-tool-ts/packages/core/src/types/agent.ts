@@ -2,55 +2,127 @@
  * Agent 循环相关类型（AgentState / AgentEvent / 中断协议 / 计划步骤与执行记录）
  */
 
-import type { ContentBlock } from './llm';
-import type { RiskLevel, ToolResult } from './tool';
+import type { ContentBlock } from "./llm";
+import type { RiskLevel, ToolResult } from "./tool";
 
 export interface AgentState {
   turns: number;
   maxTurns: number;
-  status: 'idle' | 'thinking' | 'acting' | 'done' | 'error' | 'paused';
+  status: "idle" | "thinking" | "acting" | "done" | "error" | "paused"; // Agent 循环状态机：空闲/思考/行动/完成/出错/暂停
 }
 
 export type AgentEvent =
-  | { type: 'text'; content: string }
-  | { type: 'tool_start'; toolCallId: string; toolName: string; params: Record<string, unknown>; riskLevel: RiskLevel; requiresApproval: boolean }
-  | { type: 'tool_end'; toolCallId: string; toolName: string; result: ToolResult }
-  | { type: 'tool_approval_request'; message: string }
-  | { type: 'error'; message: string }
-  | { type: 'done'; cancelled?: boolean }
-  | { type: 'context_info'; metadata: { topicsReferenced: string[]; turnsRetrieved: number[]; tokenBreakdown: Record<string, number> } }
+  | { type: "text"; content: string }
+  | {
+      type: "tool_start";
+      toolCallId: string;
+      toolName: string;
+      params: Record<string, unknown>;
+      riskLevel: RiskLevel;
+      requiresApproval: boolean;
+    }
+  | { type: "tool_end"; toolCallId: string; toolName: string; result: ToolResult }
+  | { type: "tool_approval_request"; message: string }
+  | { type: "error"; message: string }
+  | { type: "done"; cancelled?: boolean }
+  | {
+      type: "context_info";
+      metadata: {
+        topicsReferenced: string[];
+        turnsRetrieved: number[];
+        tokenBreakdown: Record<string, number>;
+      };
+    }
   // Task plan events
-  | { type: 'task_plan'; planId: string; steps: TaskPlanStep[] }
-  | { type: 'task_plan_confirm'; planId: string; stepsCount: number }
-  | { type: 'task_step'; planId: string; stepId: string; stepIndex: number; status: 'running' | 'completed' | 'failed' | 'skipped'; detail?: string; result?: string; /** 重试次数（0 表示首次尝试，>0 表示第 N 次重试；前端 TaskStepNode 据此展示「重试 N」，L1/§18.6.9） */ retryCount?: number }
-  | { type: 'task_pause'; planId: string; stepId: string; reason: string; message: string }
-  | { type: 'task_done'; planId: string; status?: string; summary?: string | TaskSummary }
+  | { type: "task_plan"; planId: string; steps: TaskPlanStep[] }
+  | { type: "task_plan_confirm"; planId: string; stepsCount: number }
+  | {
+      type: "task_step";
+      planId: string;
+      stepId: string;
+      stepIndex: number;
+      status: "running" | "completed" | "failed" | "skipped";
+      detail?: string;
+      result?: string;
+      /** 重试次数（0 表示首次尝试，>0 表示第 N 次重试；前端 TaskStepNode 据此展示「重试 N」，L1/§18.6.9） */ retryCount?: number;
+    }
+  | { type: "task_pause"; planId: string; stepId: string; reason: string; message: string }
+  | { type: "task_done"; planId: string; status?: string; summary?: string | TaskSummary }
   /** 计划动态调整/再拆分：执行中发现需重排步骤时下发（前端合并刷新任务面板） */
-  | { type: 'plan_resplit'; planId: string; steps: TaskPlanStep[]; reason?: string }
+  | { type: "plan_resplit"; planId: string; steps: TaskPlanStep[]; reason?: string }
   /** 规划/步骤推理（G1）：phase='plan' 由 Web 在 planner 后产出；phase='step' 由 core 每步 running 时产出（§4.3.5） */
-  | { type: 'thinking'; phase: 'plan' | 'step' | 'chat'; stepId?: string; content: string }
+  | { type: "thinking"; phase: "plan" | "step" | "chat"; stepId?: string; content: string }
   /** 统一中断-恢复（HITL，决策①）：confirm/choice/input 共用一条通道（§4.6） */
-  | { type: 'interrupt'; interruptId: string; stepId?: string; planId?: string; kind: 'confirm' | 'choice' | 'input'; title: string; message?: string; options?: { id: string; label: string }[]; allowCustom?: boolean; mask?: boolean; placeholder?: string; riskLevel?: 'safe' | 'risky' | 'dangerous'; /** 高危影响说明（§4.8）：执行该操作可能的不可逆后果，前端红色/琥珀警示 */ impact?: string }
+  | {
+      type: "interrupt";
+      interruptId: string;
+      stepId?: string;
+      planId?: string;
+      kind: "confirm" | "choice" | "input";
+      title: string;
+      message?: string;
+      options?: { id: string; label: string }[];
+      allowCustom?: boolean;
+      mask?: boolean;
+      placeholder?: string;
+      riskLevel?: "safe" | "risky" | "dangerous";
+      /** 高危影响说明（§4.8）：执行该操作可能的不可逆后果，前端红色/琥珀警示 */ impact?: string;
+    }
   // ---- 协议预留（§5.1.1）：并行 agent 泳道 / 子任务 / 增量参数 / 进度 / 成本停滞 ----
   // 以下事件当前为「协议预留」——core AgentLoop 为单 agent 串行，尚未 emit；
   // 提前把事件类型钉进协议，供后续多 agent / 可观测性扩展时直接使用，避免协议二次分裂。
   /** 嵌套子任务开始（像 Task agent 派生）；depth 为嵌套层级（0=根），parentStepId 锚定父步骤 */
-  | { type: 'subtask_start'; subtaskId: string; parentStepId?: string; name: string; summary: string; depth: number }
+  | {
+      type: "subtask_start";
+      subtaskId: string;
+      parentStepId?: string;
+      name: string;
+      summary: string;
+      depth: number;
+    }
   /** 嵌套子任务结束；status 终态 + 可选结果/错误 */
-  | { type: 'subtask_end'; subtaskId: string; status: 'success' | 'error' | 'cancelled'; result?: string; error?: string }
+  | {
+      type: "subtask_end";
+      subtaskId: string;
+      status: "success" | "error" | "cancelled";
+      result?: string;
+      error?: string;
+    }
   /** 工具参数增量（边解析边推，用于长 diff / 大 JSON 的流式预览） */
-  | { type: 'tool_params_delta'; toolCallId: string; delta: string }
+  | { type: "tool_params_delta"; toolCallId: string; delta: string }
   /** 工具执行中（子命令行脉冲 + 实时输出切片） */
-  | { type: 'tool_progress'; toolCallId: string; stdout?: string; stderr?: string; exitCode?: number; linesEmitted?: number }
+  | {
+      type: "tool_progress";
+      toolCallId: string;
+      stdout?: string;
+      stderr?: string;
+      exitCode?: number;
+      linesEmitted?: number;
+    }
   /** 成本透明（§10.7）：每会话累计 token 与估算成本（美元） */
-  | { type: 'cost_update'; sessionId: string; inputTokens: number; outputTokens: number; estimatedCostUsd: number }
+  | {
+      type: "cost_update";
+      sessionId: string;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    }
   /** 停滞告警（§10.7）：某步骤超阈值无进展时提示「疑似卡死」 */
-  | { type: 'stuck_warning'; stepId?: string; stuckSeconds: number; hint: string }
+  | { type: "stuck_warning"; stepId?: string; stuckSeconds: number; hint: string }
   /** 文件改动（§6.3/§6.10）：文件工具写/改/删后下发，携带 unified diff 供 Inline Diff 逐条 accept/reject */
-  | { type: 'file_changed'; path: string; operation: 'create' | 'modify' | 'delete'; oldContent: string; newContent: string; diff: string; additions: number; deletions: number };
+  | {
+      type: "file_changed";
+      path: string;
+      operation: "create" | "modify" | "delete";
+      oldContent: string;
+      newContent: string;
+      diff: string;
+      additions: number;
+      deletions: number;
+    };
 
 /** 中断种类（confirm 授权 / choice 选项 / input 自由录入，§4.6） */
-export type InterruptKind = 'confirm' | 'choice' | 'input';
+export type InterruptKind = "confirm" | "choice" | "input";
 
 /** 统一中断请求（core executePlan 发出，等待用户响应，§4.6.2） */
 export interface InterruptRequest {
@@ -72,17 +144,22 @@ export interface InterruptRequest {
   /** 输入框占位提示 */
   placeholder?: string;
   /** confirm 风险等级 */
-  riskLevel?: 'safe' | 'risky' | 'dangerous';
+  riskLevel?: "safe" | "risky" | "dangerous";
 }
 
 /** 用户对一次中断的响应（回传 core，触发记忆回流重推理，§4.6.2） */
 export type InterruptResponse =
-  | { kind: 'confirm'; approved: boolean; reason?: string; /** 用户勾选「记住此授权」（§4.8.2 信任渐进，仅非危险级生效） */ remember?: boolean }
-  | { kind: 'choice'; optionId: string }
-  | { kind: 'input'; text: string };
+  | {
+      kind: "confirm";
+      approved: boolean;
+      reason?: string;
+      /** 用户勾选「记住此授权」（§4.8.2 信任渐进，仅非危险级生效） */ remember?: boolean;
+    }
+  | { kind: "choice"; optionId: string }
+  | { kind: "input"; text: string };
 
 /** 执行监督策略（§4.8）：控制「每步/仅危险/逐操作」的中断粒度 */
-export type Supervision = 'step' | 'risky-only' | 'full';
+export type Supervision = "step" | "risky-only" | "full";
 
 /** 单一权威「计划步骤」类型（根治 steps 路径 as any，§4.1.1） */
 export interface TaskPlanStep {
@@ -91,10 +168,10 @@ export interface TaskPlanStep {
   title: string;
   description: string;
   expectedOutcome?: string;
-  safety: 'safe' | 'risky' | 'dangerous';
-  complexity: 'simple' | 'moderate' | 'complex';
+  safety: "safe" | "risky" | "dangerous";
+  complexity: "simple" | "moderate" | "complex";
   dependencies: string[];
-  status?: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  status?: "pending" | "running" | "completed" | "failed" | "skipped";
   /** 嵌套元数据（P1-2）：供前端按 depth/path 递归渲染折叠面板 */
   parentStepId?: string | null;
   depth: number;
@@ -107,7 +184,7 @@ export interface TaskPlanStep {
 export interface TaskSummary {
   overview: string;
   stats: { total: number; done: number; failed: number; skipped: number };
-  sections: { severity: 'critical' | 'major' | 'minor' | 'ok'; title: string; detail: string }[];
+  sections: { severity: "critical" | "major" | "minor" | "ok"; title: string; detail: string }[];
 }
 
 /** @deprecated 历史别名，请改用 TaskPlanStep（字段为其超集） */
@@ -131,10 +208,10 @@ export interface PlanStep {
   index: number;
   description: string;
   expectedOutcome: string;
-  safety: 'safe' | 'risky' | 'dangerous';
-  complexity: 'simple' | 'moderate' | 'complex';
+  safety: "safe" | "risky" | "dangerous";
+  complexity: "simple" | "moderate" | "complex";
   dependencies: string[];
-  status?: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  status?: "pending" | "running" | "completed" | "failed" | "skipped";
   /** 上级步骤 ID（NULL=一级 Step）；支持任意深度嵌套 */
   parentStepId?: string;
   /** 层级深度：0=一级, 1=二级（子步骤）… */
@@ -149,9 +226,9 @@ export interface TaskStepRecord {
   id: string;
   title: string;
   description: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
-  safety: 'safe' | 'risky' | 'dangerous';
-  complexity: 'simple' | 'moderate' | 'complex';
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  safety: "safe" | "risky" | "dangerous";
+  complexity: "simple" | "moderate" | "complex";
   dependencies: string[];
   toolCalls: ToolCallRecord[];
   resultSummary: string;
@@ -165,7 +242,7 @@ export interface ToolCallRecord {
   toolName: string;
   request: Record<string, unknown>;
   response: ToolResult;
-  status: 'success' | 'error' | 'timeout';
+  status: "success" | "error" | "timeout";
   durationMs: number;
   timestamp: string;
 }

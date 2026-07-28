@@ -1,4 +1,5 @@
-import type { RagService, UserProfileEntry, UserProfileResult } from '../rag/rag-service';
+import type { RagService } from "../rag/rag-service";
+import type { UserProfileEntry, UserProfileResult } from "../rag/rag-types";
 
 /**
  * MainAgent — 用户级主脑（问题9/§4.9 多Agent 架构）。
@@ -13,7 +14,7 @@ import type { RagService, UserProfileEntry, UserProfileResult } from '../rag/rag
  */
 export class MainAgent {
   private ragService: RagService | null = null;
-  private userId: string = 'default';
+  private userId: string = "default";
 
   /** 注入 RagService（RAG 初始化后调用） */
   setRagService(ragService: RagService | null): void {
@@ -42,18 +43,20 @@ export class MainAgent {
    * @param sessionId 来源会话 ID（可空）
    */
   async recordUserBehavior(
-    kind: UserProfileEntry['kind'],
+    kind: UserProfileEntry["kind"],
     text: string,
     sessionId?: string,
   ): Promise<void> {
     if (!this.ragService || !text) return;
     try {
-      await this.ragService.indexUserProfile([{
-        kind,
-        text,
-        sessionId,
-        timestamp: Date.now(),
-      }]);
+      await this.ragService.indexUserProfile([
+        {
+          kind,
+          text,
+          sessionId,
+          timestamp: Date.now(),
+        },
+      ]);
     } catch {
       // best-effort，不阻塞
     }
@@ -75,7 +78,7 @@ export class MainAgent {
    * 导出用户画像 JSON（跨设备迁移）。
    */
   async exportUserProfile(): Promise<string> {
-    if (!this.ragService) return '[]';
+    if (!this.ragService) return "[]";
     return await this.ragService.exportUserProfile();
   }
 

@@ -7,7 +7,7 @@
  * 配置文件位置：~/.ai-coding-tool/config.json 或项目根目录 .aitoolrc
  */
 
-import type { AppConfig } from '../index';
+import type { AppConfig } from "../types";
 
 /**
  * 默认应用配置
@@ -16,21 +16,15 @@ import type { AppConfig } from '../index';
  */
 export const DEFAULT_CONFIG: AppConfig = {
   llm: {
-    provider: 'deepseek',
-    apiKey: '',
-    baseURL: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
+    provider: "deepseek",
+    apiKey: "",
+    baseURL: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
     maxTokens: 8192,
   },
   workspace: {
-    allowedPaths: ['.'],
-    excludePatterns: [
-      'node_modules/**',
-      '.git/**',
-      'dist/**',
-      'build/**',
-      '*.lock',
-    ],
+    allowedPaths: ["."],
+    excludePatterns: ["node_modules/**", ".git/**", "dist/**", "build/**", "*.lock"],
   },
   agent: {
     maxTurns: 30,
@@ -38,13 +32,13 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
   security: {
     blockedCommands: [
-      'rm -rf',
-      'shutdown',
-      'reboot',
-      'mkfs',
-      'dd if=',
-      ':(){ :|:& };:', // fork bomb
+      "rm -rf",
+      "shutdown",
+      "reboot",
+      "mkfs",
+      "dd if=",
+      ":(){ :|:& };:", // fork bomb
     ],
-    requireApproval: ['dangerous'],
+    requireApproval: ["dangerous"],
   },
 };
