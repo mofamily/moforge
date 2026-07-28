@@ -1,16 +1,14 @@
-import { promises as fs } from 'fs';
-import path from 'path';
-import os from 'os';
-import type { AppConfig } from '../index';
-import { DEFAULT_CONFIG } from '../config/default-config';
-import { encryptApiKey, decryptApiKey } from '../security/security-manager';
+import { promises as fs } from "fs";
+import path from "path";
+import os from "os";
+import { encryptApiKey, decryptApiKey } from "../security/security-manager";
 
-/** ÅäÖÃÄ¿Â¼£ºÓÃ»§Ö÷Ä¿Â¼ÏÂµÄ .ai-coding-tool */
-const CONFIG_DIR = path.join(os.homedir(), '.ai-coding-tool');
-/** ÅäÖÃÎÄ¼şÂ·¾¶£º~/.ai-coding-tool/config.json */
-const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+/** é…ç½®ç›®å½•ï¼šç”¨æˆ·ä¸»ç›®å½•ä¸‹çš„ .ai-coding-tool */
+const CONFIG_DIR = path.join(os.homedir(), ".ai-coding-tool");
+/** é…ç½®æ–‡ä»¶è·¯å¾„ï¼š~/.ai-coding-tool/config.json */
+const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
 
-/** ³Ö¾Ã»¯ĞÎÌ¬ÏÂµÄµ¥¸öÄ£ĞÍ¹©Ó¦ÉÌÅäÖÃ£¨apiKey ÒÔ¼ÓÃÜĞÎÊ½´æ´¢£© */
+/** æŒä¹…åŒ–å½¢æ€ä¸‹çš„å•ä¸ªæ¨¡å‹ä¾›åº”å•†é…ç½®ï¼ˆapiKey ä»¥åŠ å¯†å½¢å¼å­˜å‚¨ï¼‰ */
 interface StoredProvider {
   baseURL: string;
   apiKey: string;
@@ -18,32 +16,45 @@ interface StoredProvider {
   description?: string;
 }
 
-/** ³Ö¾Ã»¯ĞÎÌ¬ÏÂµÄÕûÌåÅäÖÃ£º»îÔ¾¹©Ó¦ÉÌ ID + ¹©Ó¦ÉÌ±í + Agent ²ÎÊı */
+/** æŒä¹…åŒ–å½¢æ€ä¸‹çš„æ•´ä½“é…ç½®ï¼šæ´»è·ƒä¾›åº”å•† ID + ä¾›åº”å•†è¡¨ + Agent å‚æ•° */
 interface StoredConfig {
   activeProvider: string;
   providers: Record<string, StoredProvider>;
   agent?: { maxTurns: number; toolTimeout: number };
+  /**
+   * é»˜è®¤å·¥ä½œç©ºé—´æ ¹ç›®å½•ï¼ˆWORKSPACE_ROOTï¼ŒÂ§2.2ï¼‰ã€‚
+   *
+   * æœªé…ç½®æ—¶ç”± web ç«¯è§£æä¸º `<é¡¹ç›®ä»“åº“æ ¹>/workspace/`ï¼ˆå¼€å‘æœŸï¼‰ï¼Œ
+   * æ‰“åŒ…å‘å¸ƒåç”¨æˆ·å¯é€šè¿‡æœ¬å­—æ®µæ‰‹åŠ¨æŒ‡å®šï¼ˆå¦‚ `D:/my-agent-workspace`ï¼‰ã€‚
+   */
+  workspaceRoot?: string;
 }
 
 export class ConfigPersistence {
   private config: StoredConfig | null = null;
 
   /**
-   * ´Ó ~/.ai-coding-tool/config.json ¼ÓÔØÅäÖÃ¡£
-   * Èç¹ûÎÄ¼ş²»´æÔÚ£¬·µ»ØÄ¬ÈÏÅäÖÃ¡£
+   * ä» ~/.ai-coding-tool/config.json åŠ è½½é…ç½®ã€‚
+   * å¦‚æœæ–‡ä»¶ä¸å­˜åœ¨ï¼Œè¿”å›é»˜è®¤é…ç½®ã€‚
    */
   async load(): Promise<StoredConfig> {
     if (this.config) return this.config;
 
     try {
       await fs.mkdir(CONFIG_DIR, { recursive: true });
-      const raw = await fs.readFile(CONFIG_FILE, 'utf-8');
+      const raw = await fs.readFile(CONFIG_FILE, "utf-8");
       this.config = JSON.parse(raw) as StoredConfig;
-      // ½âÃÜËùÓĞ provider µÄ apiKey
+      // è§£å¯†æ‰€æœ‰ provider çš„ apiKeyï¼ˆå†…å­˜ä¸­å§‹ç»ˆä¿ç•™æ˜æ–‡ï¼Œä¾¿äºä¸Šå±‚ç›´æ¥ä½¿ç”¨ï¼‰
       for (const key of Object.keys(this.config.providers)) {
         const p = this.config.providers[key];
-        if (p.apiKey && p.apiKey !== 'ollama' && p.apiKey.includes(':')) {
-          try { p.apiKey = decryptApiKey(p.apiKey); } catch { /* ¾É°æÃ÷ÎÄ¸ñÊ½ */ }
+        // åŠ å¯†å½¢æ€æ’ä¸º "iv:authTag:ciphertext"ï¼ˆç”¨ ':' åˆ†éš”ä¸‰æ®µï¼‰ï¼Œæ•…å« ':' å³è§†ä¸ºå¯†æ–‡éœ€è¿˜åŸï¼›
+        // 'ollama' ä¸ºæœ¬åœ°å ä½å¯†é’¥ï¼Œæ°¸ä¸åŠ å¯†
+        if (p.apiKey && p.apiKey !== "ollama" && p.apiKey.includes(":")) {
+          try {
+            p.apiKey = decryptApiKey(p.apiKey);
+          } catch {
+            /* æ—§ç‰ˆæ˜æ–‡æ ¼å¼ï¼ŒåŸæ ·ä¿ç•™ */
+          }
         }
       }
     } catch {
@@ -53,34 +64,39 @@ export class ConfigPersistence {
   }
 
   /**
-   * ±£´æÅäÖÃµ½ ~/.ai-coding-tool/config.json
+   * ä¿å­˜é…ç½®åˆ° ~/.ai-coding-tool/config.json
    */
   async save(config: StoredConfig): Promise<void> {
     await fs.mkdir(CONFIG_DIR, { recursive: true });
-    // ¼ÓÃÜËùÓĞ·Ç ollama µÄ apiKey
+    // åŠ å¯†æ‰€æœ‰é ollama çš„ apiKey
     const toSave = { ...config, providers: {} as Record<string, StoredProvider> };
     for (const key of Object.keys(config.providers)) {
       const p = { ...config.providers[key] };
-      if (p.apiKey && p.apiKey !== 'ollama' && !p.apiKey.includes(':')) {
-        try { p.apiKey = encryptApiKey(p.apiKey); } catch { /* ¼ÓÃÜÊ§°Ü´æÃ÷ÎÄ */ }
+      // æ˜æ–‡ï¼ˆä¸å« ':' ä¸”é ollama å ä½ï¼‰è½ç›˜å‰å¿…é¡»åŠ å¯†ï¼Œé¿å… apiKey æ˜æ–‡å†™å…¥ç£ç›˜æ–‡ä»¶
+      if (p.apiKey && p.apiKey !== "ollama" && !p.apiKey.includes(":")) {
+        try {
+          p.apiKey = encryptApiKey(p.apiKey);
+        } catch {
+          /* åŠ å¯†å¤±è´¥åˆ™é€€åŒ–å­˜æ˜æ–‡ï¼Œä¸é˜»æ–­ä¿å­˜ */
+        }
       }
       toSave.providers[key] = p;
     }
-    await fs.writeFile(CONFIG_FILE, JSON.stringify(toSave, null, 2), 'utf-8');
-    this.config = config; // ÄÚ´æÖĞ±£³ÖÃ÷ÎÄ
+    await fs.writeFile(CONFIG_FILE, JSON.stringify(toSave, null, 2), "utf-8");
+    this.config = config; // å†…å­˜ä¸­ä¿æŒæ˜æ–‡
   }
 
   /**
-   * »ñÈ¡µ±Ç°»îÔ¾µÄ Provider ÅäÖÃ
+   * è·å–å½“å‰æ´»è·ƒçš„ Provider é…ç½®
    */
   async getActiveProvider(): Promise<StoredProvider> {
     const cfg = await this.load();
-    const id = cfg.activeProvider || 'deepseek';
+    const id = cfg.activeProvider || "deepseek";
     return cfg.providers[id] || this.defaultProvider();
   }
 
   /**
-   * ÁĞ³öËùÓĞÒÑÅäÖÃµÄ Provider
+   * åˆ—å‡ºæ‰€æœ‰å·²é…ç½®çš„ Provider
    */
   async listProviders(): Promise<Record<string, StoredProvider>> {
     const cfg = await this.load();
@@ -88,43 +104,43 @@ export class ConfigPersistence {
   }
 
   /**
-   * »ñÈ¡ÅäÖÃÎÄ¼şÂ·¾¶
+   * è·å–é…ç½®æ–‡ä»¶è·¯å¾„
    */
   getConfigPath(): string {
     return CONFIG_FILE;
   }
 
-  /** ÄÚÖÃÄ¬ÈÏÅäÖÃ£ºdeepseek ÎªÖ÷¡¢ollama Îª±¾µØ±¸Ñ¡ */
+  /** å†…ç½®é»˜è®¤é…ç½®ï¼šdeepseek ä¸ºä¸»ã€ollama ä¸ºæœ¬åœ°å¤‡é€‰ */
   private defaultConfig(): StoredConfig {
     return {
-      activeProvider: 'deepseek',
+      activeProvider: "deepseek",
       providers: {
         deepseek: {
-          baseURL: 'https://api.deepseek.com/v1',
-          apiKey: '',
-          model: 'deepseek-chat',
-          description: 'DeepSeek ÔÆ¶ËÄ£ĞÍ',
+          baseURL: "https://api.deepseek.com/v1",
+          apiKey: "",
+          model: "deepseek-chat",
+          description: "DeepSeek äº‘ç«¯æ¨¡å‹",
         },
         ollama: {
-          baseURL: 'http://localhost:11434/v1',
-          apiKey: 'ollama',
-          model: 'qwen2.5:7b',
-          description: '±¾µØ Ollama Ä£ĞÍ',
+          baseURL: "http://localhost:11434/v1",
+          apiKey: "ollama",
+          model: "qwen2.5:7b",
+          description: "æœ¬åœ° Ollama æ¨¡å‹",
         },
       },
     };
   }
 
-  /** ÄÚÖÃÄ¬ÈÏ¹©Ó¦ÉÌ£¨µ±»îÔ¾¹©Ó¦ÉÌÈ±Ê§Ê±»ØÍËÊ¹ÓÃ£© */
+  /** å†…ç½®é»˜è®¤ä¾›åº”å•†ï¼ˆå½“æ´»è·ƒä¾›åº”å•†ç¼ºå¤±æ—¶å›é€€ä½¿ç”¨ï¼‰ */
   private defaultProvider(): StoredProvider {
     return {
-      baseURL: 'https://api.deepseek.com/v1',
-      apiKey: '',
-      model: 'deepseek-chat',
-      description: 'DeepSeek ÔÆ¶ËÄ£ĞÍ',
+      baseURL: "https://api.deepseek.com/v1",
+      apiKey: "",
+      model: "deepseek-chat",
+      description: "DeepSeek äº‘ç«¯æ¨¡å‹",
     };
   }
 }
 
-/** È«¾Ö¹²ÏíµÄÅäÖÃ³Ö¾Ã»¯µ¥Àı */
+/** å…¨å±€å…±äº«çš„é…ç½®æŒä¹…åŒ–å•ä¾‹ */
 export const configStore = new ConfigPersistence();

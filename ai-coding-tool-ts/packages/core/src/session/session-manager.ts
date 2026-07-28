@@ -13,14 +13,14 @@
  * 参考：Design Doc 数据模型 (design.md:429-465)
  */
 
-import Database from 'better-sqlite3';
-import { writeFileSync, readFileSync } from 'fs';
-import path from 'path';
-import os from 'os';
-import { randomUUID } from 'crypto';
-import type { Message } from '../index';
+import Database from "better-sqlite3";
+import { writeFileSync, readFileSync } from "fs";
+import path from "path";
+import os from "os";
+import { randomUUID } from "crypto";
+import type { Message } from "../types";
 
-const DB_PATH = path.join(os.homedir(), '.ai-coding-tool', 'sessions.db');
+const DB_PATH = path.join(os.homedir(), ".ai-coding-tool", "sessions.db");
 
 /**
  * 规范化工作区路径，用于"同一目录"归一比较。
@@ -37,9 +37,9 @@ const DB_PATH = path.join(os.homedir(), '.ai-coding-tool', 'sessions.db');
  * @returns 归一化后的路径（空输入返回空串）
  */
 export function normalizeProjectPath(p: string): string {
-  if (!p) return '';
-  let s = p.trim().replace(/\\/g, '/');
-  s = s.replace(/\/+$/, '');
+  if (!p) return "";
+  let s = p.trim().replace(/\\/g, "/");
+  s = s.replace(/\/+$/, "");
   s = s.replace(/^([a-zA-Z]):\//, (_m, d) => `${d.toLowerCase()}:/`);
   return s;
 }
@@ -52,8 +52,26 @@ export interface SessionMeta {
   id: string;
   /** 会话显示名称 */
   name: string;
-  /** 关联的项目（工作区）路径 */
+  /** 关联的项目（工作区）路径 —— 层1：agent 绑定层（一个目录一个 agent） */
   projectPath: string;
+  /**
+   * 任务隔离子目录 —— 层2：运行时隔离层（§2.3，两层目录模型 v2.1）。
+   *
+   * 形如 `<projectPath>/task-YYYYMMDD-HHMMSS-<slug>/`，每个任务（会话）独享；
+   * 空串表示旧会话（向前兼容），运行时回退使用 projectPath，行为与历史版本一致。
+   * 首次执行时由 guardedRun 懒生成并通过 updateWorkspaceDir 落库。
+   */
+  workspaceDir: string;
+  /**
+   * 绑定的目录级 agent ID（§3.1 AgentRegistry 预留字段）。
+   * 当前由 AgentRegistry 按 projectPath 归一键管理，可为空。
+   */
+  agentId?: string;
+  /**
+   * agent 类型（B 预留）：default=目录级工作 agent；
+   * worker/planner 为后续多 agent 协作预留，当前不参与运行逻辑。
+   */
+  agentType?: "default" | "worker" | "planner";
   /** 该会话使用的模型标识 */
   model: string;
   /** 创建时间（ISO 字符串） */
@@ -62,6 +80,23 @@ export interface SessionMeta {
   updatedAt: string;
   /** 消息条数（仅统计 user 轮） */
   messageCount: number;
+}
+
+/**
+ * conversations 表查询行（含 JOIN 出的 message_count）。
+ * workspace_dir/agent_id/agent_type 在旧库行上可能为 NULL。
+ */
+interface ConversationRow {
+  id: string;
+  name: string;
+  project_path: string;
+  workspace_dir: string | null;
+  agent_id: string | null;
+  agent_type: string | null;
+  model: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
 }
 
 /**
@@ -77,20 +112,36 @@ export class SessionManager {
 
   constructor(dbPath?: string) {
     this.db = new Database(dbPath ?? DB_PATH);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
+    this.db.pragma("journal_mode = WAL");
+    this.db.pragma("foreign_keys = ON");
     this.initSchema();
   }
 
   /**
-   * 创建数据库表结构
+   * 创建数据库表结构（幂等：全部 IF NOT EXISTS + 旧库 ALTER 迁移）
+   *
+   * 各表职责与「为什么需要」：
+   * - conversations：会话元数据（名称/项目路径/模型/更新时间）。每会话一行，是 messages、
+   *   task_plans 的父表；以 id 主键 + ON DELETE CASCADE 级联清理子表。
+   * - messages：对话消息扁平表，含 role/content/tool_calls/tool_results，plan_id 关联产出它的计划。
+   * - task_plans / task_steps / task_tool_calls：任务规划三级结构，分别存计划、步骤、逐步工具调用。
+   * - task_interrupts：HITL 中断交互日志（审计/回放），与 task_steps 快查列互补。
+   * - trust_grants：授权缓存（按「工具名+风险类」精确键查，不入向量库）。
+   * - agent_events：原始事件流（思考流重放 §10.4 层2）。
+   * - good_thoughts：用户标记的好思考（长期记忆 §6.8）。
+   * 旧库迁移用 try-catch 包裹 ALTER（SQLite 不支持 ADD COLUMN IF NOT EXISTS），列已存在则静默忽略。
    */
   private initSchema(): void {
+    // 核心会话表：conversations（会话元数据）+ messages（对话消息）。
+    // conversations 为父表，messages 通过 ON DELETE CASCADE 随会话删除而清理。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         project_path TEXT NOT NULL DEFAULT '',
+        workspace_dir TEXT NOT NULL DEFAULT '',
+        agent_id TEXT,
+        agent_type TEXT,
         model TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -115,18 +166,43 @@ export class SessionManager {
     // 迁移旧表：增加 tool_results 列（SQLite 不支持 IF NOT EXISTS，用 try-catch）
     try {
       this.db.exec(`ALTER TABLE messages ADD COLUMN tool_results TEXT`);
-    } catch { /* 列已存在 */ }
+    } catch {
+      /* 列已存在 */
+    }
+
+    // 迁移：两层目录模型 + agent 绑定（§2.3，2026-07-25）
+    // workspace_dir = 任务隔离子目录（层2）；agent_id/agent_type = 目录级 agent 绑定（B 预留）
+    try {
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''`);
+    } catch {
+      /* 列已存在 */
+    }
+    try {
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN agent_id TEXT`);
+    } catch {
+      /* 列已存在 */
+    }
+    try {
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN agent_type TEXT`);
+    } catch {
+      /* 列已存在 */
+    }
 
     // 迁移旧表：增加 plan_id 列（软关联到 task_plans.id，可空；用于回放时联动"某条回复由哪个 Plan 产出"）
     try {
       this.db.exec(`ALTER TABLE messages ADD COLUMN plan_id TEXT`);
-    } catch { /* 列已存在 */ }
+    } catch {
+      /* 列已存在 */
+    }
     // 旧库可能缺该索引，补建（幂等）
     try {
       this.db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_plan ON messages(plan_id)`);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
 
-    // Task execution tables
+    // 任务执行三级表：task_plans=一次任务的整体计划；task_steps=计划拆出的步骤（可嵌套）；
+    // task_tool_calls=每步实际执行的工具调用。三者均 ON DELETE CASCADE 挂在父表上，删计划即清步骤与调用。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS task_plans (
         id TEXT PRIMARY KEY,
@@ -239,46 +315,109 @@ export class SessionManager {
         expires_at TEXT,
         UNIQUE(tool_name, risk_class)
       );
+
+      -- 原始 Agent 事件流（§10.4 层2 重放）：存逐事件原始流，供「思考流重放」还原
+      CREATE TABLE IF NOT EXISTS agent_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_events_session
+        ON agent_events(session_id, id);
+
+      -- 思考标注（§6.8/§10.1 📌）：用户标记的好思考，沉淀到 SQLite 长期记忆
+      CREATE TABLE IF NOT EXISTS good_thoughts (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        step_id TEXT,
+        content TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'general',
+        hidden INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_good_thoughts_session
+        ON good_thoughts(session_id, created_at);
     `);
 
     // 迁移: 为已有表添加嵌套步骤字段（如果不存在）
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`); } catch {}
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`); } catch {}
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN path TEXT NOT NULL DEFAULT ''`); } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN path TEXT NOT NULL DEFAULT ''`);
+    } catch {}
     // 深度思考 + 总结持久化（G1 / G4 补充字段，2026-07-21）
-    try { this.db.exec(`ALTER TABLE task_plans ADD COLUMN planner_thinking TEXT NOT NULL DEFAULT ''`); } catch {}
-    try { this.db.exec(`ALTER TABLE task_plans ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''`); } catch {}
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`); } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_plans ADD COLUMN planner_thinking TEXT NOT NULL DEFAULT ''`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_plans ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`);
+    } catch {}
     // 二次确认持久化（G6 补充字段，2026-07-21）
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN requires_confirm INTEGER NOT NULL DEFAULT 0`); } catch {}
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_status TEXT NOT NULL DEFAULT ''`); } catch {}
-    try { this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_message TEXT NOT NULL DEFAULT ''`); } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN requires_confirm INTEGER NOT NULL DEFAULT 0`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_status TEXT NOT NULL DEFAULT ''`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_message TEXT NOT NULL DEFAULT ''`);
+    } catch {}
   }
+
+  /**
+   * conversations 行 → SessionMeta 的统一映射。
+   *
+   * 兼容旧库：workspace_dir 可能为 NULL/''（旧会话），映射为空串，
+   * 由上层回退到 projectPath（两层目录模型的向前兼容约定）。
+   */
+  private toMeta(r: ConversationRow): SessionMeta {
+    return {
+      id: r.id,
+      name: r.name,
+      projectPath: r.project_path,
+      workspaceDir: r.workspace_dir ?? "",
+      agentId: r.agent_id ?? undefined,
+      agentType: (r.agent_type as SessionMeta["agentType"]) ?? undefined,
+      model: r.model,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      messageCount: r.message_count,
+    };
+  }
+
+  // ============================================================
+  // 会话生命周期：create(saveSession) / list(listSessions) / get(loadSession) /
+  //               append(updateMessage) / delete(deleteSession)
+  // 说明：会话「创建/更新」统一走 saveSession 的 UPSERT（见其注释），而非 INSERT OR REPLACE；
+  //       消息则是「全量替换」语义（saveSession 内 DELETE+INSERT），与会话元数据 UPSERT 不同。
+  // ============================================================
 
   /**
    * 列出所有会话（按更新时间倒序）
    */
   listSessions(): SessionMeta[] {
-    const rows = this.db.prepare(`
+    const rows = this.db
+      .prepare(
+        `
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
       LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
       GROUP BY c.id
       ORDER BY c.updated_at DESC
-    `).all() as Array<{
-      id: string; name: string; project_path: string; model: string;
-      created_at: string; updated_at: string; message_count: number;
-    }>;
+    `,
+      )
+      .all() as ConversationRow[];
 
-    return rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      projectPath: r.project_path,
-      model: r.model,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      messageCount: r.message_count,
-    }));
+    return rows.map((r) => this.toMeta(r));
   }
 
   /**
@@ -286,7 +425,9 @@ export class SessionManager {
    * 同一目录保留最近更新的 session，作为该工作空间入口。
    */
   listWorkspaces(): SessionMeta[] {
-    const rows = this.db.prepare(`
+    const rows = this.db
+      .prepare(
+        `
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
       LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
@@ -298,28 +439,25 @@ export class SessionManager {
       )
       GROUP BY c.id
       ORDER BY c.updated_at DESC
-    `).all() as Array<{
-      id: string; name: string; project_path: string; model: string;
-      created_at: string; updated_at: string; message_count: number;
-    }>;
+    `,
+      )
+      .all() as ConversationRow[];
 
-    return rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      projectPath: r.project_path,
-      model: r.model,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      messageCount: r.message_count,
-    }));
+    return rows.map((r) => this.toMeta(r));
   }
 
   /**
    * 保存会话（创建或更新）
    *
-   * 使用 INSERT OR REPLACE 策略：
-   * - 已存在的会话：更新元数据和消息（先删旧消息再插入）
-   * - 新会话：同时插入元数据和消息
+   * 使用 UPSERT（INSERT ... ON CONFLICT(id) DO UPDATE）策略：
+   * - 新会话：插入元数据和消息
+   * - 已存在的会话：仅更新元数据和消息，**不删除旧行**
+   *
+   * 注意：曾用 `INSERT OR REPLACE`，但其语义是"先 DELETE 旧行再 INSERT 新行"，
+   * 而 conversations 是 messages / task_plans / task_steps / task_tool_calls 的父表
+   * （均 ON DELETE CASCADE），REPLACE 的删除会级联清空这些子表；saveSession 只重插
+   * messages、不重插任务计划，导致每保存一次会话（每次 addMessage）就丢失该会话的任务
+   * 规划数据。改用 UPSERT 后不再触发级联，任务持久化（G7）得以保留。
    */
   saveSession(
     id: string,
@@ -327,23 +465,54 @@ export class SessionManager {
     messages: Message[],
     projectPath?: string,
     model?: string,
+    workspaceDir?: string,
+    agentId?: string,
+    agentType?: string,
   ): void {
     const now = new Date().toISOString();
 
     const upsertConv = this.db.transaction(() => {
-      const existing = this.db.prepare(
-        'SELECT created_at FROM conversations WHERE id = ?',
-      ).get(id) as { created_at: string } | undefined;
+      const existing = this.db
+        .prepare(
+          "SELECT created_at, workspace_dir, agent_id, agent_type FROM conversations WHERE id = ?",
+        )
+        .get(id) as
+        | {
+            created_at: string;
+            workspace_dir: string | null;
+            agent_id: string | null;
+            agent_type: string | null;
+          }
+        | undefined;
 
       const createdAt = existing?.created_at ?? now;
+      // 未显式传入时保留既有值（避免 INSERT OR REPLACE 把旧值冲掉）
+      const wsDir = workspaceDir ?? existing?.workspace_dir ?? "";
+      const aId = agentId ?? existing?.agent_id ?? null;
+      const aType = agentType ?? existing?.agent_type ?? null;
 
-      this.db.prepare(`
-        INSERT OR REPLACE INTO conversations (id, name, project_path, model, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(id, name, projectPath ?? '', model ?? '', createdAt, now);
+      // 关键：不能用 INSERT OR REPLACE（会先删父行 → 级联清空 task_plans 等子表）。
+      // 改用 UPSERT（ON CONFLICT DO UPDATE）：不删除旧行，不触发级联，保留 created_at。
+      this.db
+        .prepare(
+          `
+        INSERT INTO conversations
+          (id, name, project_path, workspace_dir, agent_id, agent_type, model, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          project_path = excluded.project_path,
+          workspace_dir = excluded.workspace_dir,
+          agent_id = excluded.agent_id,
+          agent_type = excluded.agent_type,
+          model = excluded.model,
+          updated_at = excluded.updated_at
+      `,
+        )
+        .run(id, name, projectPath ?? "", wsDir, aId, aType, model ?? "", createdAt, now);
 
       // 删除旧消息并重新插入
-      this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
+      this.db.prepare("DELETE FROM messages WHERE conversation_id = ?").run(id);
 
       const insertMsg = this.db.prepare(`
         INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, plan_id, tokens, created_at)
@@ -351,7 +520,7 @@ export class SessionManager {
       `);
 
       for (const m of messages) {
-        const msgId = (m as unknown as Record<string, unknown>).id as string ?? randomUUID();
+        const msgId = ((m as unknown as Record<string, unknown>).id as string) ?? randomUUID();
         const msgTimestamp = (m as unknown as Record<string, unknown>).timestamp
           ? new Date((m as unknown as Record<string, unknown>).timestamp as number).toISOString()
           : now;
@@ -359,11 +528,15 @@ export class SessionManager {
           msgId,
           id,
           m.role,
-          typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          typeof m.content === "string" ? m.content : JSON.stringify(m.content),
           m.tool_calls ? JSON.stringify(m.tool_calls) : null,
           (m as any).toolResults ? JSON.stringify((m as any).toolResults) : null,
           (m as any).planId ?? null,
-          Math.ceil((typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length) / 3.5),
+          Math.ceil(
+            (typeof m.content === "string"
+              ? m.content.length
+              : JSON.stringify(m.content || "").length) / 3.5,
+          ),
           msgTimestamp,
         );
       }
@@ -376,18 +549,28 @@ export class SessionManager {
    * 加载会话的所有消息
    */
   loadSession(id: string): Message[] {
-    const rows = this.db.prepare(`
+    const rows = this.db
+      .prepare(
+        `
       SELECT id, role, content, tool_calls, tool_results, plan_id, tokens, created_at
       FROM messages
       WHERE conversation_id = ?
       ORDER BY created_at ASC
-    `).all(id) as Array<{
-      id: string; role: string; content: string; tool_calls: string | null;
-      tool_results: string | null; plan_id: string | null; tokens: number; created_at: string;
+    `,
+      )
+      .all(id) as Array<{
+      id: string;
+      role: string;
+      content: string;
+      tool_calls: string | null;
+      tool_results: string | null;
+      plan_id: string | null;
+      tokens: number;
+      created_at: string;
     }>;
 
     return rows.map((r) => ({
-      role: r.role as Message['role'],
+      role: r.role as Message["role"],
       content: r.content,
       tool_calls: r.tool_calls ? JSON.parse(r.tool_calls) : undefined,
       id: r.id,
@@ -400,30 +583,62 @@ export class SessionManager {
   /**
    * 更新单条消息的 content 和 tool_results
    */
-  updateMessage(
-    sessionId: string,
-    messageId: string,
-    content: string,
-    toolResults?: any[],
-  ): void {
-    this.db.prepare(`
+  updateMessage(sessionId: string, messageId: string, content: string, toolResults?: any[]): void {
+    this.db
+      .prepare(
+        `
       UPDATE messages
       SET content = ?, tool_results = ?, tokens = ?
       WHERE id = ? AND conversation_id = ?
-    `).run(
-      content,
-      toolResults ? JSON.stringify(toolResults) : null,
-      Math.ceil(content.length / 3.5),
-      messageId,
-      sessionId,
-    );
+    `,
+      )
+      .run(
+        content,
+        toolResults ? JSON.stringify(toolResults) : null,
+        Math.ceil(content.length / 3.5),
+        messageId,
+        sessionId,
+      );
+  }
+
+  /**
+   * 更新会话的任务隔离子目录（层2，§2.3）。
+   *
+   * 说明（F3 注释修正）：建会话时由 `saveSession(...workspaceDir)` 已落库，guardedRun 并不懒生成子目录
+   * （旧会话 workspaceDir 为空者按 §2.6 直接回退 projectPath）。本方法作为「显式覆盖 workspaceDir」的
+   * 公共工具保留——例如会话工作区被手动迁移后，可单独调用以持久化新路径，而无需重存整段消息。
+   *
+   * @param id 会话 ID
+   * @param workspaceDir 任务隔离子目录绝对路径
+   * @returns 是否有行被更新
+   */
+  updateWorkspaceDir(id: string, workspaceDir: string): boolean {
+    const result = this.db
+      .prepare("UPDATE conversations SET workspace_dir = ?, updated_at = ? WHERE id = ?")
+      .run(workspaceDir, new Date().toISOString(), id);
+    return result.changes > 0;
+  }
+
+  /**
+   * 更新会话绑定的 agent 信息（§3.1 AgentRegistry 使用）。
+   *
+   * @param id 会话 ID
+   * @param agentId 目录级 agent ID
+   * @param agentType agent 类型（default/worker/planner），缺省 default
+   * @returns 是否有行被更新
+   */
+  updateAgentBinding(id: string, agentId: string, agentType = "default"): boolean {
+    const result = this.db
+      .prepare("UPDATE conversations SET agent_id = ?, agent_type = ? WHERE id = ?")
+      .run(agentId, agentType, id);
+    return result.changes > 0;
   }
 
   /**
    * 删除会话及其所有消息
    */
   deleteSession(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+    const result = this.db.prepare("DELETE FROM conversations WHERE id = ?").run(id);
     return result.changes > 0;
   }
 
@@ -435,9 +650,8 @@ export class SessionManager {
    */
   exportSession(id: string, exportPath: string): boolean {
     try {
-      const conv = this.db.prepare(
-        'SELECT * FROM conversations WHERE id = ?',
-      ).get(id) as Record<string, unknown> | undefined;
+      const conv = this.db.prepare("SELECT * FROM conversations WHERE id = ?").get(id) as
+        Record<string, unknown> | undefined;
 
       if (!conv) return false;
 
@@ -451,7 +665,7 @@ export class SessionManager {
         messageCount: messages.length,
       };
 
-      writeFileSync(exportPath, JSON.stringify(data, null, 2), 'utf-8');
+      writeFileSync(exportPath, JSON.stringify(data, null, 2), "utf-8");
       return true;
     } catch {
       return false;
@@ -465,17 +679,20 @@ export class SessionManager {
    */
   importSession(filePath: string): string | null {
     try {
-      const raw = readFileSync(filePath, 'utf-8');
+      const raw = readFileSync(filePath, "utf-8");
       const data = JSON.parse(raw) as {
-        id?: string; name?: string; messages?: Message[];
-        projectPath?: string; model?: string;
+        id?: string;
+        name?: string;
+        messages?: Message[];
+        projectPath?: string;
+        model?: string;
       };
 
       const id = data.id ?? `import-${Date.now()}`;
-      const name = data.name ?? 'Imported Session';
+      const name = data.name ?? "Imported Session";
       const messages = data.messages ?? [];
-      const projectPath = data.projectPath ?? '';
-      const model = data.model ?? '';
+      const projectPath = data.projectPath ?? "";
+      const model = data.model ?? "";
 
       this.saveSession(id, name, messages, projectPath, model);
       return id;
@@ -491,8 +708,8 @@ export class SessionManager {
    */
   generateId(): string {
     const now = new Date();
-    const date = now.toISOString().slice(0, 10).replace(/-/g, '');
-    const time = now.toTimeString().slice(0, 8).replace(/:/g, '');
+    const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+    const time = now.toTimeString().slice(0, 8).replace(/:/g, "");
     return `${date}-${time}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
@@ -500,28 +717,21 @@ export class SessionManager {
    * 获取会话元数据
    */
   getSessionMeta(id: string): SessionMeta | null {
-    const row = this.db.prepare(`
+    const row = this.db
+      .prepare(
+        `
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
       LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
       WHERE c.id = ?
       GROUP BY c.id
-    `).get(id) as {
-      id: string; name: string; project_path: string; model: string;
-      created_at: string; updated_at: string; message_count: number;
-    } | undefined;
+    `,
+      )
+      .get(id) as ConversationRow | undefined;
 
     if (!row) return null;
 
-    return {
-      id: row.id,
-      name: row.name,
-      projectPath: row.project_path,
-      model: row.model,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      messageCount: row.message_count,
-    };
+    return this.toMeta(row);
   }
 
   /**
@@ -537,27 +747,20 @@ export class SessionManager {
   findLatestSessionByPath(projectPath: string): SessionMeta | null {
     const target = normalizeProjectPath(projectPath);
     if (!target) return null;
-    const rows = this.db.prepare(`
+    const rows = this.db
+      .prepare(
+        `
       SELECT c.*, COUNT(m.id) as message_count
       FROM conversations c
       LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
       GROUP BY c.id
       ORDER BY c.updated_at DESC, c.id DESC
-    `).all() as Array<{
-      id: string; name: string; project_path: string; model: string;
-      created_at: string; updated_at: string; message_count: number;
-    }>;
+    `,
+      )
+      .all() as ConversationRow[];
     const match = rows.find((r) => normalizeProjectPath(r.project_path) === target);
     if (!match) return null;
-    return {
-      id: match.id,
-      name: match.name,
-      projectPath: match.project_path,
-      model: match.model,
-      createdAt: match.created_at,
-      updatedAt: match.updated_at,
-      messageCount: match.message_count,
-    };
+    return this.toMeta(match);
   }
 
   // ============================================================
@@ -570,21 +773,53 @@ export class SessionManager {
    * 通过 INSERT OR REPLACE 实现幂等写入；若状态为 running 则同时记录 started_at。
    */
   saveTaskPlan(plan: {
-    id: string; sessionId: string; userMessage: string; goal: string; scope: string;
-    constraints: string[]; stepsCount: number; status: string;
-    totalComplexity?: number; estimatedDuration?: string;
+    id: string;
+    sessionId: string;
+    userMessage: string;
+    goal: string;
+    scope: string;
+    constraints: string[];
+    stepsCount: number;
+    status: string;
+    totalComplexity?: number;
+    estimatedDuration?: string;
   }): void {
-    this.db.prepare(`
-      INSERT OR REPLACE INTO task_plans (id, session_id, user_message, goal, scope, constraints_json,
+    // 用 UPSERT 替代 INSERT OR REPLACE:task_plans 是 task_steps/task_tool_calls 的父表
+    // (ON DELETE CASCADE),REPLACE 会先删父行→级联清子表;本方法只重插计划行、不重插步骤,
+    // 复用同 id 重新保存计划时会丢失已记录的执行步骤/工具调用。UPSERT 不删旧行,保留子表。
+    this.db
+      .prepare(
+        `
+      INSERT INTO task_plans (id, session_id, user_message, goal, scope, constraints_json,
         steps_count, status, total_complexity, estimated_duration, started_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      plan.id, plan.sessionId, plan.userMessage, plan.goal, plan.scope,
-      JSON.stringify(plan.constraints), plan.stepsCount, plan.status,
-      plan.totalComplexity ?? null, plan.estimatedDuration ?? null,
-      plan.status === 'running' ? new Date().toISOString() : null,
-      new Date().toISOString(),
-    );
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        user_message = excluded.user_message,
+        goal = excluded.goal,
+        scope = excluded.scope,
+        constraints_json = excluded.constraints_json,
+        steps_count = excluded.steps_count,
+        status = excluded.status,
+        total_complexity = excluded.total_complexity,
+        estimated_duration = excluded.estimated_duration,
+        started_at = excluded.started_at
+    `,
+      )
+      .run(
+        plan.id,
+        plan.sessionId,
+        plan.userMessage,
+        plan.goal,
+        plan.scope,
+        JSON.stringify(plan.constraints),
+        plan.stepsCount,
+        plan.status,
+        plan.totalComplexity ?? null,
+        plan.estimatedDuration ?? null,
+        plan.status === "running" ? new Date().toISOString() : null,
+        new Date().toISOString(),
+      );
   }
 
   /**
@@ -592,28 +827,59 @@ export class SessionManager {
    *
    * 在事务中写入，支持嵌套步骤字段（parentStepId/depth/path）。
    */
-  saveTaskSteps(planId: string, steps: Array<{
-    id: string; index: number; title: string; description: string;
-    safety: string; complexity: string; dependencies: string[];
-    /** 嵌套字段（P1-2）：来自 TaskPlanner 生成的 parentStepId/depth/path */
-    parentStepId?: string; depth?: number; path?: string;
-  }>): void {
+  saveTaskSteps(
+    planId: string,
+    steps: Array<{
+      id: string;
+      index: number;
+      title: string;
+      description: string;
+      safety: string;
+      complexity: string;
+      dependencies: string[];
+      /** 嵌套字段（P1-2）：来自 TaskPlanner 生成的 parentStepId/depth/path */
+      parentStepId?: string;
+      depth?: number;
+      path?: string;
+    }>,
+  ): void {
+    // UPSERT 替代 REPLACE:task_steps 是 task_tool_calls 的父表(ON DELETE CASCADE),
+    // REPLACE 会先删步骤行→级联清该步已记录的工具调用;本方法只重插步骤、不重插工具调用,
+    // 复用 step id 重新保存时会丢失执行记录。UPSERT 不删旧行,保留 task_tool_calls。
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO task_steps (id, plan_id, parent_step_id, depth, path,
+      INSERT INTO task_steps (id, plan_id, parent_step_id, depth, path,
         step_index, title, description,
         safety, complexity, dependencies_json, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      ON CONFLICT(id) DO UPDATE SET
+        plan_id = excluded.plan_id,
+        parent_step_id = excluded.parent_step_id,
+        depth = excluded.depth,
+        path = excluded.path,
+        step_index = excluded.step_index,
+        title = excluded.title,
+        description = excluded.description,
+        safety = excluded.safety,
+        complexity = excluded.complexity,
+        dependencies_json = excluded.dependencies_json,
+        status = excluded.status
     `);
     const now = new Date().toISOString();
     const insertAll = this.db.transaction(() => {
       for (const step of steps) {
         stmt.run(
-          step.id, planId,
+          step.id,
+          planId,
           (step as any).parentStepId || null,
           (step as any).depth || 0,
-          (step as any).path || '',
-          step.index, step.title, step.description,
-          step.safety, step.complexity, JSON.stringify(step.dependencies), now,
+          (step as any).path || "",
+          step.index,
+          step.title,
+          step.description,
+          step.safety,
+          step.complexity,
+          JSON.stringify(step.dependencies),
+          now,
         );
       }
     });
@@ -625,21 +891,46 @@ export class SessionManager {
    *
    * 仅拼接调用方提供的字段，避免覆盖未传字段。
    */
-  updateTaskPlan(id: string, updates: {
-    status?: string; currentStepIndex?: number; completedAt?: string; startedAt?: string;
-    plannerThinking?: string; summaryText?: string;
-  }): void {
+  updateTaskPlan(
+    id: string,
+    updates: {
+      status?: string;
+      currentStepIndex?: number;
+      completedAt?: string;
+      startedAt?: string;
+      plannerThinking?: string;
+      summaryText?: string;
+    },
+  ): void {
     const sets: string[] = [];
     const vals: unknown[] = [];
-    if (updates.status !== undefined) { sets.push('status = ?'); vals.push(updates.status); }
-    if (updates.currentStepIndex !== undefined) { sets.push('current_step_index = ?'); vals.push(updates.currentStepIndex); }
-    if (updates.completedAt !== undefined) { sets.push('completed_at = ?'); vals.push(updates.completedAt); }
-    if (updates.startedAt !== undefined) { sets.push('started_at = ?'); vals.push(updates.startedAt); }
-    if (updates.plannerThinking !== undefined) { sets.push('planner_thinking = ?'); vals.push(updates.plannerThinking); }
-    if (updates.summaryText !== undefined) { sets.push('summary_text = ?'); vals.push(updates.summaryText); }
+    if (updates.status !== undefined) {
+      sets.push("status = ?");
+      vals.push(updates.status);
+    }
+    if (updates.currentStepIndex !== undefined) {
+      sets.push("current_step_index = ?");
+      vals.push(updates.currentStepIndex);
+    }
+    if (updates.completedAt !== undefined) {
+      sets.push("completed_at = ?");
+      vals.push(updates.completedAt);
+    }
+    if (updates.startedAt !== undefined) {
+      sets.push("started_at = ?");
+      vals.push(updates.startedAt);
+    }
+    if (updates.plannerThinking !== undefined) {
+      sets.push("planner_thinking = ?");
+      vals.push(updates.plannerThinking);
+    }
+    if (updates.summaryText !== undefined) {
+      sets.push("summary_text = ?");
+      vals.push(updates.summaryText);
+    }
     if (sets.length === 0) return;
     vals.push(id);
-    this.db.prepare(`UPDATE task_plans SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    this.db.prepare(`UPDATE task_plans SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
   }
 
   /**
@@ -647,26 +938,66 @@ export class SessionManager {
    *
    * 与 updateTaskPlan 同为动态 SET 拼接，只更新传入字段。
    */
-  updateTaskStep(id: string, updates: {
-    status?: string; resultSummary?: string; errorMessage?: string;
-    toolCallsJson?: string; startedAt?: string; completedAt?: string; thinking?: string;
-    requiresConfirm?: boolean; confirmStatus?: string; confirmMessage?: string;
-  }): void {
+  updateTaskStep(
+    id: string,
+    updates: {
+      status?: string;
+      resultSummary?: string;
+      errorMessage?: string;
+      toolCallsJson?: string;
+      startedAt?: string;
+      completedAt?: string;
+      thinking?: string;
+      requiresConfirm?: boolean;
+      confirmStatus?: string;
+      confirmMessage?: string;
+    },
+  ): void {
     const sets: string[] = [];
     const vals: unknown[] = [];
-    if (updates.status !== undefined) { sets.push('status = ?'); vals.push(updates.status); }
-    if (updates.resultSummary !== undefined) { sets.push('result_summary = ?'); vals.push(updates.resultSummary); }
-    if (updates.errorMessage !== undefined) { sets.push('error_message = ?'); vals.push(updates.errorMessage); }
-    if (updates.toolCallsJson !== undefined) { sets.push('tool_calls_json = ?'); vals.push(updates.toolCallsJson); }
-    if (updates.thinking !== undefined) { sets.push('thinking = ?'); vals.push(updates.thinking); }
-    if (updates.requiresConfirm !== undefined) { sets.push('requires_confirm = ?'); vals.push(updates.requiresConfirm ? 1 : 0); }
-    if (updates.confirmStatus !== undefined) { sets.push('confirm_status = ?'); vals.push(updates.confirmStatus); }
-    if (updates.confirmMessage !== undefined) { sets.push('confirm_message = ?'); vals.push(updates.confirmMessage); }
-    if (updates.startedAt !== undefined) { sets.push('started_at = ?'); vals.push(updates.startedAt); }
-    if (updates.completedAt !== undefined) { sets.push('completed_at = ?'); vals.push(updates.completedAt); }
+    if (updates.status !== undefined) {
+      sets.push("status = ?");
+      vals.push(updates.status);
+    }
+    if (updates.resultSummary !== undefined) {
+      sets.push("result_summary = ?");
+      vals.push(updates.resultSummary);
+    }
+    if (updates.errorMessage !== undefined) {
+      sets.push("error_message = ?");
+      vals.push(updates.errorMessage);
+    }
+    if (updates.toolCallsJson !== undefined) {
+      sets.push("tool_calls_json = ?");
+      vals.push(updates.toolCallsJson);
+    }
+    if (updates.thinking !== undefined) {
+      sets.push("thinking = ?");
+      vals.push(updates.thinking);
+    }
+    if (updates.requiresConfirm !== undefined) {
+      sets.push("requires_confirm = ?");
+      vals.push(updates.requiresConfirm ? 1 : 0);
+    }
+    if (updates.confirmStatus !== undefined) {
+      sets.push("confirm_status = ?");
+      vals.push(updates.confirmStatus);
+    }
+    if (updates.confirmMessage !== undefined) {
+      sets.push("confirm_message = ?");
+      vals.push(updates.confirmMessage);
+    }
+    if (updates.startedAt !== undefined) {
+      sets.push("started_at = ?");
+      vals.push(updates.startedAt);
+    }
+    if (updates.completedAt !== undefined) {
+      sets.push("completed_at = ?");
+      vals.push(updates.completedAt);
+    }
     if (sets.length === 0) return;
     vals.push(id);
-    this.db.prepare(`UPDATE task_steps SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    this.db.prepare(`UPDATE task_steps SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
   }
 
   /**
@@ -674,10 +1005,18 @@ export class SessionManager {
    *
    * 单事务写入，用于审计与回放每一步执行了哪些工具。
    */
-  batchInsertToolCalls(calls: Array<{
-    id: string; stepId: string; planId: string; toolName: string;
-    requestJson: string; responseJson: string; status: string; durationMs: number;
-  }>): void {
+  batchInsertToolCalls(
+    calls: Array<{
+      id: string;
+      stepId: string;
+      planId: string;
+      toolName: string;
+      requestJson: string;
+      responseJson: string;
+      status: string;
+      durationMs: number;
+    }>,
+  ): void {
     const stmt = this.db.prepare(`
       INSERT INTO task_tool_calls (id, step_id, plan_id, tool_name, request_json,
         response_json, status, duration_ms, created_at)
@@ -686,8 +1025,17 @@ export class SessionManager {
     const now = new Date().toISOString();
     const insertAll = this.db.transaction(() => {
       for (const c of calls) {
-        stmt.run(c.id, c.stepId, c.planId, c.toolName, c.requestJson,
-          c.responseJson, c.status, c.durationMs, now);
+        stmt.run(
+          c.id,
+          c.stepId,
+          c.planId,
+          c.toolName,
+          c.requestJson,
+          c.responseJson,
+          c.status,
+          c.durationMs,
+          now,
+        );
       }
     });
     insertAll();
@@ -700,19 +1048,36 @@ export class SessionManager {
    * 供回放/审计。mask 类凭证不在此落明文（脱敏在 resolve 时处理）。
    */
   saveTaskInterrupt(rec: {
-    id: string; planId?: string; stepId?: string; type: string; prompt: string;
-    options?: Array<{ id: string; label: string }>; allowCustom?: boolean; mask?: boolean; riskLevel?: string;
+    id: string;
+    planId?: string;
+    stepId?: string;
+    type: string;
+    prompt: string;
+    options?: Array<{ id: string; label: string }>;
+    allowCustom?: boolean;
+    mask?: boolean;
+    riskLevel?: string;
   }): void {
-    this.db.prepare(`
+    this.db
+      .prepare(
+        `
       INSERT OR REPLACE INTO task_interrupts
         (id, plan_id, step_id, type, prompt, options_json, allow_custom, mask, risk_level, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(
-      rec.id, rec.planId ?? null, rec.stepId ?? null, rec.type, rec.prompt,
-      rec.options ? JSON.stringify(rec.options) : null,
-      rec.allowCustom ? 1 : 0, rec.mask ? 1 : 0, rec.riskLevel ?? null,
-      new Date().toISOString(),
-    );
+    `,
+      )
+      .run(
+        rec.id,
+        rec.planId ?? null,
+        rec.stepId ?? null,
+        rec.type,
+        rec.prompt,
+        rec.options ? JSON.stringify(rec.options) : null,
+        rec.allowCustom ? 1 : 0,
+        rec.mask ? 1 : 0,
+        rec.riskLevel ?? null,
+        new Date().toISOString(),
+      );
   }
 
   /**
@@ -722,24 +1087,40 @@ export class SessionManager {
    * @param response 用户响应（已脱敏：mask 类应传入占位符而非明文）
    */
   resolveTaskInterrupt(id: string, response: string): void {
-    this.db.prepare(`
+    this.db
+      .prepare(
+        `
       UPDATE task_interrupts SET status = 'resolved', response = ?, resolved_at = ? WHERE id = ?
-    `).run(response, new Date().toISOString(), id);
+    `,
+      )
+      .run(response, new Date().toISOString(), id);
   }
 
   /**
    * 记录一条授权缓存 / 信任档案（§4.8.2）：按「工具名 + 风险类」精确键查维度落库，
    * 供同会话后续同类操作直接放行（信任渐进），不入向量库。
    */
-  saveTrustGrant(rec: { sessionId: string; toolName: string; riskClass: string; expiresAt?: string }): void {
-    this.db.prepare(`
+  saveTrustGrant(rec: {
+    sessionId: string;
+    toolName: string;
+    riskClass: string;
+    expiresAt?: string;
+  }): void {
+    this.db
+      .prepare(
+        `
       INSERT OR REPLACE INTO trust_grants (id, session_id, tool_name, risk_class, granted_at, expires_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
-      rec.sessionId, rec.toolName, rec.riskClass,
-      new Date().toISOString(), rec.expiresAt ?? null,
-    );
+    `,
+      )
+      .run(
+        `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        rec.sessionId,
+        rec.toolName,
+        rec.riskClass,
+        new Date().toISOString(),
+        rec.expiresAt ?? null,
+      );
   }
 
   /**
@@ -747,18 +1128,35 @@ export class SessionManager {
    *
    * @returns 命中则返回记录，否则 null（需重新确认）
    */
-  getTrustGrant(toolName: string, riskClass: string, sessionId: string): {
-    id: string; sessionId: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null;
+  getTrustGrant(
+    toolName: string,
+    riskClass: string,
+    sessionId: string,
+  ): {
+    id: string;
+    sessionId: string;
+    toolName: string;
+    riskClass: string;
+    grantedAt: string;
+    expiresAt: string | null;
   } | null {
-    const row = this.db.prepare(`
+    const row = this.db
+      .prepare(
+        `
       SELECT * FROM trust_grants
       WHERE session_id = ? AND tool_name = ? AND risk_class = ? AND (expires_at IS NULL OR expires_at > ?)
       ORDER BY granted_at DESC LIMIT 1
-    `).get(sessionId, toolName, riskClass, new Date().toISOString()) as any;
+    `,
+      )
+      .get(sessionId, toolName, riskClass, new Date().toISOString()) as any;
     if (!row) return null;
     return {
-      id: row.id, sessionId: row.session_id, toolName: row.tool_name, riskClass: row.risk_class,
-      grantedAt: row.granted_at, expiresAt: row.expires_at ?? null,
+      id: row.id,
+      sessionId: row.session_id,
+      toolName: row.tool_name,
+      riskClass: row.risk_class,
+      grantedAt: row.granted_at,
+      expiresAt: row.expires_at ?? null,
     };
   }
 
@@ -766,21 +1164,38 @@ export class SessionManager {
    * 删除一条授权缓存 / 信任档案（§4.8.2「收回」）：用户在前端主动撤销对某「工具名+风险类」的记住授权。
    */
   deleteTrustGrant(sessionId: string, toolName: string, riskClass: string): void {
-    this.db.prepare(`
+    this.db
+      .prepare(
+        `
       DELETE FROM trust_grants WHERE session_id = ? AND tool_name = ? AND risk_class = ?
-    `).run(sessionId, toolName, riskClass);
+    `,
+      )
+      .run(sessionId, toolName, riskClass);
   }
 
   /**
    * 列出本会话全部授权缓存（§4.8.2「信任管理」面板用）。
    */
-  listTrustGrants(sessionId: string): Array<{ id: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null }> {
-    const rows = this.db.prepare(`
+  listTrustGrants(sessionId: string): Array<{
+    id: string;
+    toolName: string;
+    riskClass: string;
+    grantedAt: string;
+    expiresAt: string | null;
+  }> {
+    const rows = this.db
+      .prepare(
+        `
       SELECT * FROM trust_grants WHERE session_id = ? ORDER BY granted_at DESC
-    `).all(sessionId) as any[];
+    `,
+      )
+      .all(sessionId) as any[];
     return rows.map((row) => ({
-      id: row.id, toolName: row.tool_name, riskClass: row.risk_class,
-      grantedAt: row.granted_at, expiresAt: row.expires_at ?? null,
+      id: row.id,
+      toolName: row.tool_name,
+      riskClass: row.risk_class,
+      grantedAt: row.granted_at,
+      expiresAt: row.expires_at ?? null,
     }));
   }
 
@@ -788,13 +1203,25 @@ export class SessionManager {
    * 按 ID 获取任务计划详情，反序列化 constraints_json 等 JSON 字段。
    */
   getTaskPlan(planId: string): {
-    id: string; sessionId: string; userMessage: string; goal: string; scope: string;
-    constraints: string[]; stepsCount: number; status: string; currentStepIndex: number;
-    totalComplexity?: number; estimatedDuration?: string;
-    startedAt?: string; completedAt?: string; createdAt: string;
-    plannerThinking?: string; summaryText?: string;
+    id: string;
+    sessionId: string;
+    userMessage: string;
+    goal: string;
+    scope: string;
+    constraints: string[];
+    stepsCount: number;
+    status: string;
+    currentStepIndex: number;
+    totalComplexity?: number;
+    estimatedDuration?: string;
+    startedAt?: string;
+    completedAt?: string;
+    createdAt: string;
+    plannerThinking?: string;
+    summaryText?: string;
   } | null {
-    const row = this.db.prepare(`SELECT * FROM task_plans WHERE id = ?`).get(planId) as Record<string, unknown> | undefined;
+    const row = this.db.prepare(`SELECT * FROM task_plans WHERE id = ?`).get(planId) as
+      Record<string, unknown> | undefined;
     if (!row) return null;
     return {
       id: row.id as string,
@@ -820,9 +1247,9 @@ export class SessionManager {
    * 获取某计划的所有步骤（按 step_index 排序，扁平）。
    */
   getTaskSteps(planId: string): unknown[] {
-    return this.db.prepare(
-      `SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`
-    ).all(planId) as unknown[];
+    return this.db
+      .prepare(`SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`)
+      .all(planId) as unknown[];
   }
 
   /**
@@ -832,9 +1259,9 @@ export class SessionManager {
    * 供前端按 depth/path 递归渲染折叠面板（P2-2）。
    */
   getTaskStepsTree(planId: string): unknown[] {
-    const flat = this.db.prepare(
-      `SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`
-    ).all(planId) as Array<Record<string, unknown>>;
+    const flat = this.db
+      .prepare(`SELECT * FROM task_steps WHERE plan_id = ? ORDER BY step_index`)
+      .all(planId) as Array<Record<string, unknown>>;
     return this.buildTaskStepTree(flat);
   }
 
@@ -845,11 +1272,13 @@ export class SessionManager {
    * @returns 根步骤数组，每个节点带 children（递归）
    */
   private buildTaskStepTree(flat: Array<Record<string, unknown>>): unknown[] {
+    // 第一遍：把所有扁平步骤放入 Map，并初始化 children 数组（避免第二遍挂子节点时节点尚不存在）
     const byId = new Map<string, any>();
     const roots: any[] = [];
     for (const row of flat) {
       byId.set(row.id as string, { ...row, children: [] });
     }
+    // 第二遍：按 parent_step_id 把节点挂到父节点的 children；无父（或父缺失）则作为根步骤
     for (const row of flat) {
       const node = byId.get(row.id as string);
       const parentId = (row.parent_step_id as string) || null;
@@ -866,13 +1295,20 @@ export class SessionManager {
    * 获取某会话最新（最近创建）的任务计划摘要。
    */
   getLatestTaskPlan(sessionId: string): {
-    id: string; sessionId: string; status: string; currentStepIndex: number;
-    stepsCount: number; startedAt?: string; completedAt?: string;
+    id: string;
+    sessionId: string;
+    status: string;
+    currentStepIndex: number;
+    stepsCount: number;
+    startedAt?: string;
+    completedAt?: string;
   } | null {
-    const row = this.db.prepare(
-      `SELECT id, session_id, status, current_step_index, steps_count, started_at, completed_at
-       FROM task_plans WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`
-    ).get(sessionId) as Record<string, unknown> | undefined;
+    const row = this.db
+      .prepare(
+        `SELECT id, session_id, status, current_step_index, steps_count, started_at, completed_at
+       FROM task_plans WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(sessionId) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {
       id: row.id as string,
@@ -889,9 +1325,9 @@ export class SessionManager {
    * 获取某计划的全部工具调用记录（按时间正序）。
    */
   getTaskToolCalls(planId: string): unknown[] {
-    return this.db.prepare(
-      `SELECT * FROM task_tool_calls WHERE plan_id = ? ORDER BY created_at ASC`
-    ).all(planId) as unknown[];
+    return this.db
+      .prepare(`SELECT * FROM task_tool_calls WHERE plan_id = ? ORDER BY created_at ASC`)
+      .all(planId) as unknown[];
   }
 
   /**
@@ -899,8 +1335,13 @@ export class SessionManager {
    */
   getLatestTaskSnapshot(sessionId: string): {
     plan: {
-      id: string; sessionId: string; status: string; currentStepIndex: number;
-      stepsCount: number; startedAt?: string; completedAt?: string;
+      id: string;
+      sessionId: string;
+      status: string;
+      currentStepIndex: number;
+      stepsCount: number;
+      startedAt?: string;
+      completedAt?: string;
     } | null;
     steps: unknown[];
     /** 嵌套树（按 parent_step_id 组装），供前端递归渲染折叠面板（P2-2） */
@@ -912,9 +1353,11 @@ export class SessionManager {
     const plan = this.getLatestTaskPlan(sessionId);
     if (!plan) {
       // 简单任务/纯问答场景：无 plan 记录。若该会话已有 assistant 回复，则视为「简单任务已完成」
-      const cnt = (this.db.prepare(
-        `SELECT COUNT(*) AS c FROM messages WHERE session_id = ? AND role = 'assistant'`
-      ).get(sessionId) as { c: number });
+      const cnt = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM messages WHERE conversation_id = ? AND role = 'assistant'`,
+        )
+        .get(sessionId) as { c: number };
       return { plan: null, steps: [], stepsTree: [], toolCalls: [], simpleTaskDone: cnt.c > 0 };
     }
     const steps = this.getTaskSteps(plan.id);
@@ -929,10 +1372,108 @@ export class SessionManager {
   close(): void {
     this.db.close();
   }
+
+  // ============================================================
+  // 原始 Agent 事件流 + 思考标注（§10.4 层2 重放 / §6.8 📌）
+  // ============================================================
+
+  /** 追加一条原始 Agent 事件（供重放层2 还原思考流） */
+  appendAgentEvent(sessionId: string, eventType: string, payload: unknown): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO agent_events (session_id, event_type, payload, created_at) VALUES (?, ?, ?, ?)`,
+        )
+        .run(sessionId, eventType, JSON.stringify(payload ?? {}), new Date().toISOString());
+    } catch {
+      /* 非关键，忽略 */
+    }
+  }
+
+  /** 读取会话的原始事件流（按时间顺序） */
+  getAgentEvents(
+    sessionId: string,
+  ): Array<{ eventType: string; payload: unknown; createdAt: string }> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT event_type, payload, created_at FROM agent_events WHERE session_id = ? ORDER BY id ASC`,
+        )
+        .all(sessionId) as Array<{ event_type: string; payload: string; created_at: string }>;
+      return rows.map((r) => ({
+        eventType: r.event_type,
+        payload: JSON.parse(r.payload),
+        createdAt: r.created_at,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** 保存一条思考标注（📌，§6.8） */
+  saveThought(
+    id: string,
+    sessionId: string,
+    content: string,
+    category: string,
+    stepId?: string,
+  ): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO good_thoughts (id, session_id, step_id, content, category, hidden, created_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        )
+        .run(id, sessionId, stepId ?? null, content, category, new Date().toISOString());
+    } catch {
+      /* 非关键 */
+    }
+  }
+
+  /** 读取会话的思考标注 */
+  getThoughts(
+    sessionId: string,
+  ): Array<{ id: string; content: string; category: string; hidden: number; createdAt: string }> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id, content, category, hidden, created_at FROM good_thoughts WHERE session_id = ? ORDER BY created_at ASC`,
+        )
+        .all(sessionId) as Array<{
+        id: string;
+        content: string;
+        category: string;
+        hidden: number;
+        created_at: string;
+      }>;
+      return rows.map((r) => ({
+        id: r.id,
+        content: r.content,
+        category: r.category,
+        hidden: r.hidden,
+        createdAt: r.created_at,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** 隐藏/显示某类思考（§10.1 用户可隐藏某类思考） */
+  setThoughtHidden(id: string, hidden: boolean): void {
+    try {
+      this.db.prepare(`UPDATE good_thoughts SET hidden = ? WHERE id = ?`).run(hidden ? 1 : 0, id);
+    } catch {
+      /* 非关键 */
+    }
+  }
 }
 
 /**
- * 全局单例（懒加载）
+ * 进程级单例（懒加载 + 模块级缓存）
+ *
+ * `_sessionManager` 是模块顶层变量，整个 Node 进程只实例化一次 SessionManager
+ * （含一个 better-sqlite3 连接）。后续调用直接返回同一实例——避免重复打开
+ * sessions.db 连接、保证 WAL 模式下读写视图一致。首次创建时确保 ~/.ai-coding-tool 目录存在。
  */
 let _sessionManager: SessionManager | null = null;
 
@@ -940,9 +1481,11 @@ export function getSessionManager(): SessionManager {
   if (!_sessionManager) {
     const dir = path.dirname(DB_PATH);
     try {
-      const { mkdirSync, existsSync } = require('fs');
+      const { mkdirSync, existsSync } = require("fs");
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
     _sessionManager = new SessionManager();
   }
   return _sessionManager;
