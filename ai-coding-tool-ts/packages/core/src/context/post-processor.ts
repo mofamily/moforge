@@ -1,7 +1,8 @@
-import type { ConversationTurn, RagService } from '../rag/rag-service';
-import { ThreadManager } from './thread-manager';
-import type { LLMProvider } from '../index';
-import { buildTopicSummaryPrompt } from '../prompts/topic-prompt';
+import type { RagService } from "../rag/rag-service";
+import type { ConversationTurn } from "../rag/rag-types";
+import { ThreadManager } from "./thread-manager";
+import type { LLMProvider } from "../types";
+import { buildTopicSummaryPrompt } from "../prompts/topic-prompt";
 
 /**
  * 对话后处理器 — 在每轮对话结束后做索引与摘要。
@@ -38,7 +39,7 @@ export class PostProcessor {
     threadId: string,
     userMessage: string,
     assistantMessage: string,
-    options?: { skipIndexing?: boolean; provider?: LLMProvider }
+    options?: { skipIndexing?: boolean; provider?: LLMProvider },
   ): Promise<{
     indexingQueued: boolean;
     shouldSummarize: boolean;
@@ -50,13 +51,13 @@ export class PostProcessor {
       const turns: ConversationTurn[] = [
         {
           turnId,
-          role: 'user',
+          role: "user",
           content: userMessage,
           timestamp: Date.now() - 1,
         },
         {
           turnId,
-          role: 'assistant',
+          role: "assistant",
           content: assistantMessage.slice(0, 2000), // 入库截断，控制向量存储体积
           timestamp: Date.now(),
         },
@@ -74,19 +75,26 @@ export class PostProcessor {
         const factContent = this.threadManager
           .getKeyFactsForThread(sessionId, threadId)
           .map((f) => f.content)
-          .join('; ');
+          .join("; ");
 
-        const prompt = buildTopicSummaryPrompt({ threadName: thread.name, userMessage, assistantMessage, factContent });
+        const prompt = buildTopicSummaryPrompt({
+          threadName: thread.name,
+          userMessage,
+          assistantMessage,
+          factContent,
+        });
 
         try {
-          const messages = [{ role: 'user' as const, content: prompt }];
-          let result = '';
-          for await (const chunk of options.provider.chat(messages, { model: '' })) {
+          const messages = [{ role: "user" as const, content: prompt }];
+          let result = "";
+          for await (const chunk of options.provider.chat(messages, { model: "" })) {
             if (chunk.content) result += chunk.content;
           }
           summary = result.trim().slice(0, 500);
           this.threadManager.updateThreadSummary(sessionId, threadId, summary);
-        } catch { /* summary generation failed */ }
+        } catch {
+          /* summary generation failed */
+        }
       }
     }
 

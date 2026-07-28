@@ -1,6 +1,6 @@
-import type { Message, LLMProvider, ConversationThread } from '../index';
-import { MemoryRetriever } from './memory-retriever';
-import { ThreadManager } from './thread-manager';
+import type { Message, LLMProvider, ConversationThread } from "../types";
+import { MemoryRetriever } from "./memory-retriever";
+import { ThreadManager } from "./thread-manager";
 
 export interface ContextComposerConfig {
   shortTermTurns: number;
@@ -35,7 +35,7 @@ export class ContextComposer {
     memoryRetriever: MemoryRetriever,
     threadManager: ThreadManager,
     provider: LLMProvider,
-    config?: Partial<ContextComposerConfig>
+    config?: Partial<ContextComposerConfig>,
   ) {
     this.memoryRetriever = memoryRetriever;
     this.threadManager = threadManager;
@@ -63,7 +63,7 @@ export class ContextComposer {
     sessionId: string,
     currentMessage: string,
     recentMessages: Message[],
-    turnId: number
+    turnId: number,
   ): Promise<{
     messages: Message[];
     metadata: {
@@ -72,18 +72,22 @@ export class ContextComposer {
       tokenBreakdown: Record<string, number>;
     };
   }> {
-    const systemMsg = recentMessages.find((m) => m.role === 'system');
+    const systemMsg = recentMessages.find((m) => m.role === "system");
     const currentThread = this.threadManager.getThreadForTurn(sessionId, turnId);
-    const recentTurnIds = recentMessages
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .length > 0 ? [] : undefined;
+    const recentTurnIds =
+      recentMessages.filter((m) => m.role === "user" || m.role === "assistant").length > 0
+        ? []
+        : undefined;
 
     const topicSection = await this.buildTopicSection(sessionId, currentThread);
     const memory = await this.buildMemorySection(
-      sessionId, currentMessage, currentThread, undefined
+      sessionId,
+      currentMessage,
+      currentThread,
+      undefined,
     );
     const recentSection = this.buildRecentSection(recentMessages);
-    const currentSection: Message = { role: 'user', content: currentMessage };
+    const currentSection: Message = { role: "user", content: currentMessage };
 
     const assembled: Message[] = [
       ...(systemMsg ? [systemMsg] : []),
@@ -94,26 +98,33 @@ export class ContextComposer {
     ];
 
     let totalTokens = 0;
-    const breakdown: Record<string, number> = { systemPrompt: 0, topicSummaries: 0, memoryTurns: 0, recentMessages: 0, currentMessage: 0, total: 0 };
+    const breakdown: Record<string, number> = {
+      systemPrompt: 0,
+      topicSummaries: 0,
+      memoryTurns: 0,
+      recentMessages: 0,
+      currentMessage: 0,
+      total: 0,
+    };
     try {
-      totalTokens = await this.provider.countTokens(assembled, '');
-      breakdown.currentMessage = await this.provider.countTokens([currentSection], '');
-      breakdown.recentMessages = await this.provider.countTokens(recentSection, '');
-      breakdown.memoryTurns = await this.provider.countTokens(memory.messages, '');
-      breakdown.topicSummaries = topicSection ? await this.provider.countTokens([topicSection], '') : 0;
+      totalTokens = await this.provider.countTokens(assembled, "");
+      breakdown.currentMessage = await this.provider.countTokens([currentSection], "");
+      breakdown.recentMessages = await this.provider.countTokens(recentSection, "");
+      breakdown.memoryTurns = await this.provider.countTokens(memory.messages, "");
+      breakdown.topicSummaries = topicSection
+        ? await this.provider.countTokens([topicSection], "")
+        : 0;
       breakdown.total = totalTokens;
-    } catch { /* countTokens fallback */ }
+    } catch {
+      /* countTokens fallback */
+    }
 
     // 超过 90% 预算时，将历史记忆压缩为单条摘要，节省 token 给当前上下文
     if (totalTokens > this.config.maxContextTokens * 0.9 && memory.messages.length > 0) {
-      assembled.splice(
-        assembled.indexOf(memory.messages[0]),
-        memory.messages.length,
-        {
-          role: 'user',
-          content: `[历史参考，共 ${memory.messages.length} 轮相关对话，因空间限制已摘要]`,
-        }
-      );
+      assembled.splice(assembled.indexOf(memory.messages[0]), memory.messages.length, {
+        role: "user",
+        content: `[历史参考，共 ${memory.messages.length} 轮相关对话，因空间限制已摘要]`,
+      });
     }
 
     const turnsRetrieved = memory.turnIds;
@@ -138,7 +149,7 @@ export class ContextComposer {
    */
   private async buildTopicSection(
     sessionId: string,
-    currentThread?: ConversationThread
+    currentThread?: ConversationThread,
   ): Promise<Message | null> {
     if (!currentThread || !currentThread.summary) return null;
 
@@ -148,11 +159,13 @@ export class ContextComposer {
       .slice(0, 2); // 至多展示 2 个相关话题，控制上下文体积
 
     const parts: string[] = [];
-    parts.push(`[当前话题] ${currentThread.name}: ${currentThread.summary.slice(0, this.config.summaryMaxChars)}`);
+    parts.push(
+      `[当前话题] ${currentThread.name}: ${currentThread.summary.slice(0, this.config.summaryMaxChars)}`,
+    );
 
     const facts = this.threadManager.getKeyFactsForThread(sessionId, currentThread.id);
     if (facts.length > 0) {
-      parts.push(`已确定: ${facts.map((f) => f.content).join('; ')}`);
+      parts.push(`已确定: ${facts.map((f) => f.content).join("; ")}`);
     }
 
     for (const t of activeThreads) {
@@ -161,7 +174,7 @@ export class ContextComposer {
       }
     }
 
-    return { role: 'user', content: parts.join('\n') };
+    return { role: "user", content: parts.join("\n") };
   }
 
   /**
@@ -177,15 +190,18 @@ export class ContextComposer {
     sessionId: string,
     query: string,
     currentThread?: ConversationThread,
-    recentTurnIds?: number[]
+    recentTurnIds?: number[],
   ): Promise<{ messages: Message[]; turnIds: number[] }> {
     const { turns } = await this.memoryRetriever.retrieve(
-      sessionId, query, currentThread, recentTurnIds
+      sessionId,
+      query,
+      currentThread,
+      recentTurnIds,
     );
 
     return {
       messages: turns.map((t) => ({
-        role: 'user' as const,
+        role: "user" as const,
         content: `[历史参考，轮次 ${t.turnId}] ${t.summary.slice(0, 800)}`,
       })),
       // 把召回的轮次 id 透出，供 context_info 的 turnsRetrieved 统计（P1-4 展示「已引用 X 轮历史」）
@@ -201,7 +217,7 @@ export class ContextComposer {
    */
   private buildRecentSection(recentMessages: Message[]): Message[] {
     if (recentMessages.length === 0) return [];
-    const nonSystem = recentMessages.filter((m) => m.role !== 'system');
+    const nonSystem = recentMessages.filter((m) => m.role !== "system");
     // 乘以 2：每轮包含 user + assistant 两条消息
     return nonSystem.slice(-this.config.shortTermTurns * 2);
   }

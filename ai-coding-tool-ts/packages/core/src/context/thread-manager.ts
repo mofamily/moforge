@@ -1,4 +1,4 @@
-import type { ConversationThread, KeyFact } from '../index';
+import type { ConversationThread, KeyFact } from "../types";
 
 /**
  * 话题线程管理器 — 维护会话中的「话题」与轮次归属关系。
@@ -36,10 +36,10 @@ export class ThreadManager {
     const thread: ConversationThread = {
       id: crypto.randomUUID(),
       name: name || `新话题 ${threads.length + 1}`,
-      summary: '',
+      summary: "",
       turnIds: [],
       keyFacts: [],
-      status: 'active',
+      status: "active",
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -55,7 +55,7 @@ export class ThreadManager {
 
   /** 仅返回状态为 active 的话题 */
   getActiveThreads(sessionId: string): ConversationThread[] {
-    return this.getThreads(sessionId).filter((t) => t.status === 'active');
+    return this.getThreads(sessionId).filter((t) => t.status === "active");
   }
 
   /** 按 ID 精确查找某会话下的话题 */
@@ -130,9 +130,7 @@ export class ThreadManager {
     this.ensureSession(sessionId);
     const thread = this.getThread(sessionId, threadId);
     if (!thread) return [];
-    return this.keyFacts.get(sessionId)!.filter((f) =>
-      thread.turnIds.includes(f.turnId)
-    );
+    return this.keyFacts.get(sessionId)!.filter((f) => thread.turnIds.includes(f.turnId));
   }
 
   /**
@@ -144,7 +142,7 @@ export class ThreadManager {
   archiveThread(sessionId: string, threadId: string): void {
     const thread = this.getThread(sessionId, threadId);
     if (thread) {
-      thread.status = 'archived';
+      thread.status = "archived";
       thread.updatedAt = Date.now();
     }
   }

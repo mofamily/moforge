@@ -2,11 +2,11 @@
  * 上下文管理相关类型（分层记忆 KeyFact/ConversationThread + 项目上下文 ContextManager）
  */
 
-import type { Message } from './llm';
+import type { Message } from "./llm";
 
 export interface KeyFact {
   id: string;
-  category: 'decision' | 'requirement' | 'constraint' | 'finding';
+  category: "decision" | "requirement" | "constraint" | "finding"; // 关键事实类别：决策/需求/约束/发现
   content: string;
   turnId: number;
   timestamp: number;
@@ -19,13 +19,13 @@ export interface ConversationThread {
   parentThreadId?: string;
   turnIds: number[];
   keyFacts: KeyFact[];
-  status: 'active' | 'archived';
+  status: "active" | "archived";
   createdAt: number;
   updatedAt: number;
 }
 
 export interface ProjectInfo {
-  type: 'node' | 'java' | 'python' | 'go' | 'rust' | 'unknown';
+  type: "node" | "java" | "python" | "go" | "rust" | "unknown";
   name: string;
   rootPath: string;
   configFiles: string[];

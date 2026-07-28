@@ -1,6 +1,6 @@
-import type { EmbeddingProvider } from '../rag/embedding-provider';
-import type { ConversationThread, LLMProvider } from '../index';
-import { buildTopicNamePrompt } from '../prompts/topic-prompt';
+import type { EmbeddingProvider } from "../rag/embedding-provider";
+import type { ConversationThread, LLMProvider } from "../types";
+import { buildTopicNamePrompt } from "../prompts/topic-prompt";
 
 /**
  * 话题检测器 — 判断新消息应归入既有话题还是开新话题。
@@ -25,10 +25,7 @@ export class TopicDetector {
    * @param thresholds.match 归入阈值，默认 0.7
    * @param thresholds.new 新话题阈值，默认 0.4
    */
-  constructor(
-    provider: EmbeddingProvider,
-    thresholds?: { match?: number; new?: number }
-  ) {
+  constructor(provider: EmbeddingProvider, thresholds?: { match?: number; new?: number }) {
     this.embeddingProvider = provider;
     this.similarityThreshold = thresholds?.match ?? 0.7;
     this.newTopicThreshold = thresholds?.new ?? 0.4;
@@ -46,7 +43,7 @@ export class TopicDetector {
    */
   async detect(
     message: string,
-    threads: ConversationThread[]
+    threads: ConversationThread[],
   ): Promise<{
     threadId?: string;
     isNewThread: boolean;
@@ -62,7 +59,7 @@ export class TopicDetector {
     let bestSimilarity = 0;
 
     for (const thread of threads) {
-      if (thread.status !== 'active') continue;
+      if (thread.status !== "active") continue;
 
       let summaryVec = this.summaryEmbeddings.get(thread.id);
       if (!summaryVec && thread.summary) {
@@ -90,7 +87,7 @@ export class TopicDetector {
     }
 
     const mostRecent = threads
-      .filter((t) => t.status === 'active')
+      .filter((t) => t.status === "active")
       .sort((a, b) => b.updatedAt - a.updatedAt)[0];
 
     return {
@@ -109,20 +106,17 @@ export class TopicDetector {
    * @param provider LLM Provider
    * @returns 话题名称
    */
-  async generateName(
-    firstMessage: string,
-    provider: LLMProvider
-  ): Promise<string> {
+  async generateName(firstMessage: string, provider: LLMProvider): Promise<string> {
     try {
       const prompt = buildTopicNamePrompt(firstMessage);
-      const messages = [{ role: 'user' as const, content: prompt }];
-      let name = '';
-      for await (const chunk of provider.chat(messages, { model: 'deepseek-chat' })) {
+      const messages = [{ role: "user" as const, content: prompt }];
+      let name = "";
+      for await (const chunk of provider.chat(messages, { model: "deepseek-chat" })) {
         if (chunk.content) name += chunk.content;
       }
-      return name.trim().slice(0, 10) || '新话题';
+      return name.trim().slice(0, 10) || "新话题";
     } catch {
-      return '新话题';
+      return "新话题";
     }
   }
 
