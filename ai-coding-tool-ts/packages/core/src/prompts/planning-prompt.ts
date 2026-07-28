@@ -9,7 +9,7 @@
  * - buildEvaluatePrompt：判定执行结果是否达成目标并给出续做建议。
  */
 
-import type { TaskIntent, TaskPlan, ExecutionResult } from '../index';
+import type { TaskIntent, TaskPlan, ExecutionResult } from "../types";
 
 /**
  * 构建「任务计划生成」提示词。
@@ -21,6 +21,7 @@ import type { TaskIntent, TaskPlan, ExecutionResult } from '../index';
  * @returns 完整提示词
  */
 export function buildPlanPrompt(intent: TaskIntent): string {
+  // 嵌套 subSteps 由 TaskPlanner.flattenSteps 拍平为带 depth/path 的一维步骤
   return `将以下任务分解为有序执行步骤（支持多级嵌套拆分）。每个步骤包含:
 - description: 步骤描述（中文）
 - 安全等级: "safe"(只读操作/搜索), "caution"(写文件/执行脚本), "danger"(删除文件/系统操作)
@@ -29,7 +30,7 @@ export function buildPlanPrompt(intent: TaskIntent): string {
 - subSteps（可选）: 若该步骤可继续细分为子步骤，给出嵌套数组（结构与顶层步骤一致，可再嵌套 subSteps）
 
 任务目标: ${intent.goal}
-约束条件: ${intent.constraints.join(', ') || '无'}
+约束条件: ${intent.constraints.join(", ") || "无"}
 
 以JSON输出（仅输出JSON数组）:
 [{
@@ -54,7 +55,7 @@ export function buildPlanPrompt(intent: TaskIntent): string {
 export function buildModifyPlanPrompt(plan: TaskPlan, userChanges: string): string {
   const currentSteps = plan.steps
     .map((s) => `${s.index}. [${s.safety.level}] ${s.description}`)
-    .join('\n');
+    .join("\n");
 
   return `修改以下任务计划（允许嵌套 subSteps）。修改要求: ${userChanges}
 
@@ -84,7 +85,7 @@ ${currentSteps}
 export function buildEvaluatePrompt(intent: TaskIntent, result: ExecutionResult): string {
   const stepsSummary = result.steps
     .map((s) => `  ${s.index}. [${s.status}] ${s.description}`)
-    .join('\n');
+    .join("\n");
 
   return `判断以下任务执行结果是否达到目标。
 

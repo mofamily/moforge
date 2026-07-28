@@ -22,6 +22,7 @@
  * @returns 完整提示词
  */
 export function buildIntentExtractPrompt(message: string, contextText: string): string {
+  // 输出由 IntentAnalyzer 经正则抽取 JSON 解析为 TaskIntent
   return `分析以下用户请求，按JSON格式输出（仅输出JSON，不要其他内容）:
 {
   "goal": "一句话描述目标",

@@ -9,77 +9,103 @@
  */
 
 // ---- 共享类型（原本内联于此文件，已拆分至 src/types/ 按主题维护）----
-export * from './types';
+export * from "./types";
 
 // ---- 子模块导出 ----
 
-export { OpenAICompatibleProvider, LLM_PROVIDERS } from './llm/openai-compatible-provider';
-export type { LLMProviderName } from './llm/openai-compatible-provider';
-export { AnthropicProvider } from './llm/anthropic-provider';
-export { createProvider, createProviderFromEnv, listProviders } from './llm/providers';
-export { DEFAULT_CONFIG } from './config/default-config';
-export { buildSystemPrompt, isChineseNativeModel } from './prompts/system-prompt';
-export { buildPlanPrompt, buildModifyPlanPrompt, buildEvaluatePrompt } from './prompts/planning-prompt';
-export { buildPreferenceExtractPrompt } from './prompts/agent-prompt';
-export { buildImageDescribePrompt, IMAGE_DESCRIPTION_FALLBACK } from './prompts/image-prompt';
-export { ConfigPersistence, configStore } from './config/config-persistence';
-export { ProjectContextManager, type AitoolrcConfig } from './context/project-context';
-export { ToolRegistry } from './tools/tool-registry';
-export { createFileTools } from './tools/file-tools';
-export { bashTool } from './tools/bash-tool';
-export { createSearchTools } from './tools/search-tools';
-export { createGitTools } from './tools/git-tools';
-export { createWebTools } from './tools/web-tools';
-export { createProcessTools, createProjectTools } from './tools/project-tools';
-export { createGitExtendedTools } from './tools/git-extended-tools';
-export { createTaskTools } from './tools/task-tools';
-export { createEnvCheckTool, previewTool } from './tools/utility-tools';
-export { createCodeGenTools } from './tools/code-gen-tools';
-export { createBrowserTools } from './tools/browser-tools';
-export { createImageTools } from './tools/image-tools';
-export { AgentLoop } from './agent/agent-loop';
-export type { AgentLoopConfig } from './agent/agent-loop';
-export { MainAgent, mainAgent } from './agent/main-agent';
+export { OpenAICompatibleProvider, LLM_PROVIDERS } from "./llm/openai-compatible-provider";
+export type { LLMProviderName } from "./llm/openai-compatible-provider";
+export { AnthropicProvider } from "./llm/anthropic-provider";
+export { createProvider, createProviderFromEnv, listProviders } from "./llm/providers";
+export { DEFAULT_CONFIG } from "./config/default-config";
+export { buildSystemPrompt, isChineseNativeModel } from "./prompts/system-prompt";
+export {
+  buildPlanPrompt,
+  buildModifyPlanPrompt,
+  buildEvaluatePrompt,
+} from "./prompts/planning-prompt";
+export { buildPreferenceExtractPrompt } from "./prompts/agent-prompt";
+export { buildImageDescribePrompt, IMAGE_DESCRIPTION_FALLBACK } from "./prompts/image-prompt";
+export { ConfigPersistence, configStore } from "./config/config-persistence";
+export { ProjectContextManager, type AitoolrcConfig } from "./context/project-context";
+export { ToolRegistry } from "./tools/tool-registry";
+export { createFileTools } from "./tools/file-tools";
+export { bashTool } from "./tools/bash-tool";
+export { createSearchTools } from "./tools/search-tools";
+export { createGitTools } from "./tools/git-tools";
+export { createWebTools } from "./tools/web-tools";
+export { createProcessTools, createProjectTools } from "./tools/project-tools";
+export { createGitExtendedTools } from "./tools/git-extended-tools";
+export { createTaskTools } from "./tools/task-tools";
+export { createEnvCheckTool, previewTool } from "./tools/utility-tools";
+export { createCodeGenTools } from "./tools/code-gen-tools";
+export { createBrowserTools } from "./tools/browser-tools";
+export { createImageTools } from "./tools/image-tools";
+export { AgentLoop } from "./agent/agent-loop";
+export type { AgentLoopConfig } from "./agent/agent-loop";
+export { MainAgent, mainAgent } from "./agent/main-agent";
 // ---- Agent 注册表（§3.1，按目录取 agent，替代散落的 new AgentLoop）----
-export { SingleAgentRegistry } from './agent/agent-registry';
-export type { AgentRegistry, AgentSpec } from './agent/agent-registry';
+export { SingleAgentRegistry } from "./agent/agent-registry";
+export type { AgentRegistry, AgentSpec } from "./agent/agent-registry";
 // ---- 目录级用户画像约定（§3.2/3.3/3.4，B 预留，类型 + 纯函数 + 契约）----
-export { resolveDirectoryProfilePath, emptyDirectoryProfile, syncDirectoryProfileToMainAgent } from './agent/directory-profile';
-export type { DirectoryProfile, DirectoryProfileRole } from './agent/directory-profile';
-export { getSessionManager, normalizeProjectPath } from './session/session-manager';
-export type { SessionMeta } from './session/session-manager';
-export { encryptApiKey, decryptApiKey, logOperation, readOperationLog } from './security/security-manager';
-export type { OperationLogEntry } from './security/security-manager';
-export { McpManager } from './mcp/mcp-manager';
-export { McpClient } from './mcp/mcp-client';
-export type { McpServerConfig } from './mcp/mcp-types';
-export { RagService } from './rag/rag-service';
-export type { RagConfig, IndexOptions, SearchOptions, SearchResult, IndexStats, ConversationTurn, MemorySearchResult } from './rag/rag-types';
-export { createRagTool, createRagIndexTool } from './tools/rag-tool';
-export { type EmbeddingProvider, OpenAIEmbeddingProvider } from './rag/embedding-provider';
+export {
+  resolveDirectoryProfilePath,
+  emptyDirectoryProfile,
+  syncDirectoryProfileToMainAgent,
+} from "./agent/directory-profile";
+export type { DirectoryProfile, DirectoryProfileRole } from "./agent/directory-profile";
+export { getSessionManager, normalizeProjectPath } from "./session/session-manager";
+export type { SessionMeta } from "./session/session-manager";
+export {
+  encryptApiKey,
+  decryptApiKey,
+  logOperation,
+  readOperationLog,
+} from "./security/security-manager";
+export type { OperationLogEntry } from "./security/security-manager";
+export { McpManager } from "./mcp/mcp-manager";
+export { McpClient } from "./mcp/mcp-client";
+export type { McpServerConfig } from "./mcp/mcp-types";
+export { RagService } from "./rag/rag-service";
+export type {
+  RagConfig,
+  IndexOptions,
+  SearchOptions,
+  SearchResult,
+  IndexStats,
+  ConversationTurn,
+  MemorySearchResult,
+} from "./rag/rag-types";
+export { createRagTool, createRagIndexTool } from "./tools/rag-tool";
+export { type EmbeddingProvider, OpenAIEmbeddingProvider } from "./rag/embedding-provider";
 
 // ---- 上下文管理层导出 ----
-export { TopicDetector } from './context/topic-detector';
-export { MemoryRetriever } from './context/memory-retriever';
-export { ThreadManager } from './context/thread-manager';
-export { ContextComposer } from './context/context-composer';
-export type { ContextComposerConfig } from './context/context-composer';
-export { PostProcessor } from './context/post-processor';
+export { TopicDetector } from "./context/topic-detector";
+export { MemoryRetriever } from "./context/memory-retriever";
+export { ThreadManager } from "./context/thread-manager";
+export { ContextComposer } from "./context/context-composer";
+export type { ContextComposerConfig } from "./context/context-composer";
+export { PostProcessor } from "./context/post-processor";
 
 // ---- 任务规划层导出 ----
-export { IntentAnalyzer } from './planning/intent-analyzer';
-export { TaskPlanner } from './planning/task-planner';
-export { AutoConfirmGate } from './planning/auto-confirm-gate';
-export { Evaluator } from './planning/evaluator';
+export { IntentAnalyzer } from "./planning/intent-analyzer";
+export { TaskPlanner } from "./planning/task-planner";
+export { AutoConfirmGate } from "./planning/auto-confirm-gate";
+export { Evaluator } from "./planning/evaluator";
 
 // ---- 插件系统导出 ----
-export { PluginManager, pluginManager } from './plugin/plugin-manager';
-export type { Plugin, PluginManifest, PluginRegistration, AgentContext as PluginAgentContext } from './plugin/types';
+export { PluginManager, pluginManager } from "./plugin/plugin-manager";
+export type {
+  Plugin,
+  PluginManifest,
+  PluginRegistration,
+  AgentContext as PluginAgentContext,
+} from "./plugin/types";
 
 // ---- AST 解析器导出 ----
-export { AstParser, astParser } from './context/ast-parser';
-export type { SyntaxNode, ParseResult } from './context/ast-parser';
+export { AstParser, astParser } from "./context/ast-parser";
+export type { SyntaxNode, ParseResult } from "./context/ast-parser";
 
 // ---- Inline Diff 工具（§6.10，零依赖 Myers 算法）----
-export { unifiedDiff, diffToUnifiedText, applyAcceptedLines } from './utils/diff';
-export type { DiffResult, DiffHunk, DiffLine } from './utils/diff';
+export { unifiedDiff, diffToUnifiedText, applyAcceptedLines } from "./utils/diff";
+export type { DiffResult, DiffHunk, DiffLine } from "./utils/diff";

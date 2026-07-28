@@ -19,6 +19,7 @@
  * @returns 完整提示词
  */
 export function buildTopicNamePrompt(firstMessage: string): string {
+  // 产出话题列表展示用的简短中文名
   return `为以下对话起一个5字以内的简短中文名称，仅输出名称: "${firstMessage.slice(0, 200)}"`;
 }
 
@@ -45,7 +46,7 @@ export function buildTopicSummaryPrompt(params: {
 话题: ${threadName}
 用户最新消息: ${userMessage.slice(0, 500)}
 助手回复: ${assistantMessage.slice(0, 500)}
-已有关键事实: ${factContent || '无'}
+已有关键事实: ${factContent || "无"}
 
 仅输出摘要内容，不要其他:`;
 }

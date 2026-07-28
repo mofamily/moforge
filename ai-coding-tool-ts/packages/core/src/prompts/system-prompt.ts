@@ -22,16 +22,26 @@ export function isChineseNativeModel(model?: string): boolean {
   if (!model) return false;
   const lower = model.toLowerCase();
   const patterns = [
-    'qwen', 'tongyi', '通义',
-    'deepseek',
-    'glm', 'chatglm', '智谱',
-    'yi-', '零一',
-    'moonshot', 'kimi',
-    'baichuan', '百川',
-    'minimax',
-    'hunyuan', '混元',
-    'ernie', '文心',
-    'spark', '讯飞',
+    "qwen",
+    "tongyi",
+    "通义",
+    "deepseek",
+    "glm",
+    "chatglm",
+    "智谱",
+    "yi-",
+    "零一",
+    "moonshot",
+    "kimi",
+    "baichuan",
+    "百川",
+    "minimax",
+    "hunyuan",
+    "混元",
+    "ernie",
+    "文心",
+    "spark",
+    "讯飞",
   ];
   return patterns.some((p) => lower.includes(p));
 }
@@ -47,7 +57,12 @@ export function isChineseNativeModel(model?: string): boolean {
  * @param workspacePath 当前工作目录（绝对/相对路径），用于约束文件操作范围
  * @returns 完整系统提示词字符串
  */
-export function buildSystemPrompt(projectRules?: string, model?: string, workspacePath?: string): string {
+export function buildSystemPrompt(
+  projectRules?: string,
+  model?: string,
+  workspacePath?: string,
+): string {
+  // 依据 isChineseNativeModel 选模板，可注入项目规则与目录
   const useChinese = isChineseNativeModel(model);
 
   let prompt: string;
@@ -115,8 +130,8 @@ export function buildSystemPrompt(projectRules?: string, model?: string, workspa
 
   if (projectRules) {
     const header = useChinese
-      ? '\n\n## 项目专属规则\n以下规则针对当前项目定义：\n\n'
-      : '\n\n## Project-Specific Rules\nThe following rules are defined for this project:\n\n';
+      ? "\n\n## 项目专属规则\n以下规则针对当前项目定义：\n\n"
+      : "\n\n## Project-Specific Rules\nThe following rules are defined for this project:\n\n";
     prompt += header + projectRules;
   }
 
