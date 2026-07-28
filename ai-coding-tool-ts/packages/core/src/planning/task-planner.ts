@@ -1,5 +1,5 @@
-import type { LLMProvider, TaskIntent, TaskPlan, TaskStep } from '../index';
-import { buildPlanPrompt, buildModifyPlanPrompt } from '../prompts/planning-prompt';
+import type { LLMProvider, TaskIntent, TaskPlan, TaskStep } from "../types";
+import { buildPlanPrompt, buildModifyPlanPrompt } from "../prompts/planning-prompt";
 
 /**
  * 任务规划器 — 将任务意图分解为有序、可执行的步骤计划（TaskPlan）。
@@ -26,10 +26,10 @@ export class TaskPlanner {
     const prompt = buildPlanPrompt(intent);
 
     try {
-      const messages = [{ role: 'user' as const, content: prompt }];
-      let content = '';
-      let reasoning = '';
-      for await (const chunk of this.provider.chat(messages, { model: '' })) {
+      const messages = [{ role: "user" as const, content: prompt }];
+      let content = "";
+      let reasoning = "";
+      for await (const chunk of this.provider.chat(messages, { model: "" })) {
         if (chunk.content) content += chunk.content;
         // 捕获规划推理（G1 深度思考）：o1/R1/QwQ 等 Provider 先吐 reasoning_content，零额外成本复用
         if (chunk.reasoning_content) reasoning += chunk.reasoning_content;
@@ -50,7 +50,9 @@ export class TaskPlanner {
           };
         }
       }
-    } catch { /* fall through */ }
+    } catch {
+      /* fall through */
+    }
 
     return this.fallbackPlan(intent);
   }
@@ -66,9 +68,9 @@ export class TaskPlanner {
     const prompt = buildModifyPlanPrompt(plan, userChanges);
 
     try {
-      const messages = [{ role: 'user' as const, content: prompt }];
-      let content = '';
-      for await (const chunk of this.provider.chat(messages, { model: '' })) {
+      const messages = [{ role: "user" as const, content: prompt }];
+      let content = "";
+      for await (const chunk of this.provider.chat(messages, { model: "" })) {
         if (chunk.content) content += chunk.content;
       }
 
@@ -85,7 +87,9 @@ export class TaskPlanner {
           };
         }
       }
-    } catch { /* fall through */ }
+    } catch {
+      /* fall through */
+    }
 
     return plan;
   }
@@ -96,12 +100,18 @@ export class TaskPlanner {
    * @param s 原始安全标识（可能含中英文关键词）
    * @returns 归一后的安全等级
    */
-  private normalizeSafety(s: string): 'safe' | 'caution' | 'danger' {
-    const lower = (s || '').toLowerCase();
-    if (lower.includes('danger') || lower.includes('危险')) return 'danger';
+  private normalizeSafety(s: string): "safe" | "caution" | "danger" {
+    const lower = (s || "").toLowerCase();
+    if (lower.includes("danger") || lower.includes("危险")) return "danger";
     // 含 caution/注意/write/modify 视为需谨慎
-    if (lower.includes('caution') || lower.includes('注意') || lower.includes('write') || lower.includes('modify')) return 'caution';
-    return 'safe';
+    if (
+      lower.includes("caution") ||
+      lower.includes("注意") ||
+      lower.includes("write") ||
+      lower.includes("modify")
+    )
+      return "caution";
+    return "safe";
   }
 
   /**
@@ -127,9 +137,9 @@ export class TaskPlanner {
           index: counter,
           description: item.description || `步骤 ${counter}`,
           safety: { level: this.normalizeSafety(item.safety || item.safetyLevel) },
-          complexity: Math.min(Math.max(item.complexity || 3, 1), 10),
+          complexity: Math.min(Math.max(item.complexity || 3, 1), 10), // 缺省 3 并夹取至 [1,10]，防止 LLM 输出越界
           dependencies: item.dependencies || [],
-          status: 'pending',
+          status: "pending",
           requiresConfirm: false,
           parentStepId: parentId ?? undefined,
           depth,
@@ -141,7 +151,7 @@ export class TaskPlanner {
         }
       });
     };
-    walk(parsed, 0, '', null);
+    walk(parsed, 0, "", null);
     return all;
   }
 
@@ -154,27 +164,32 @@ export class TaskPlanner {
   private fallbackPlan(intent: TaskIntent): TaskPlan {
     const description = `执行: ${intent.goal.slice(0, 100)}`;
     // 风险等级直接映射为步骤安全等级
-    const safety = intent.scope.riskLevel === 'high' ? 'danger' as const
-      : intent.scope.riskLevel === 'medium' ? 'caution' as const
-      : 'safe' as const;
+    const safety =
+      intent.scope.riskLevel === "high"
+        ? ("danger" as const)
+        : intent.scope.riskLevel === "medium"
+          ? ("caution" as const)
+          : ("safe" as const);
 
     return {
       id: crypto.randomUUID(),
-      steps: [{
-        id: crypto.randomUUID(),
-        index: 1,
-        description,
-        safety: { level: safety },
-        complexity: 3,
-        dependencies: [],
-        status: 'pending',
-        requiresConfirm: false,
-        parentStepId: undefined,
-        depth: 0,
-        path: '1',
-      }],
+      steps: [
+        {
+          id: crypto.randomUUID(),
+          index: 1,
+          description,
+          safety: { level: safety },
+          complexity: 3,
+          dependencies: [],
+          status: "pending",
+          requiresConfirm: false,
+          parentStepId: undefined,
+          depth: 0,
+          path: "1",
+        },
+      ],
       totalComplexity: 3,
-      estimatedDuration: '5s',
+      estimatedDuration: "5s",
     };
   }
 }

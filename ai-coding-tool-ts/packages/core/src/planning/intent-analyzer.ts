@@ -1,5 +1,5 @@
-import type { LLMProvider, Message, TaskIntent } from '../index';
-import { buildIntentExtractPrompt, buildIntentRefinePrompt } from '../prompts/intent-prompt';
+import type { LLMProvider, Message, TaskIntent } from "../types";
+import { buildIntentExtractPrompt, buildIntentRefinePrompt } from "../prompts/intent-prompt";
 
 /**
  * 意图分析器 — 将用户自然语言请求解析为结构化任务意图（TaskIntent）。
@@ -28,19 +28,19 @@ export class IntentAnalyzer {
     // 仅取最近 4 条 user/assistant 消息作为上下文，控制 prompt 体积
     const contextText = contextMessages
       ? contextMessages
-          .filter((m) => m.role === 'user' || m.role === 'assistant')
+          .filter((m) => m.role === "user" || m.role === "assistant")
           .slice(-4)
-          .map((m) => `${m.role}: ${typeof m.content === 'string' ? m.content.slice(0, 200) : ''}`)
-          .join('\n')
-      : '无';
+          .map((m) => `${m.role}: ${typeof m.content === "string" ? m.content.slice(0, 200) : ""}`)
+          .join("\n")
+      : "无";
 
     const prompt = buildIntentExtractPrompt(message, contextText);
 
     try {
-      const messages: Message[] = [{ role: 'user', content: prompt }];
-      let content = '';
+      const messages: Message[] = [{ role: "user", content: prompt }];
+      let content = "";
 
-      for await (const chunk of this.provider.chat(messages, { model: '' })) {
+      for await (const chunk of this.provider.chat(messages, { model: "" })) {
         if (chunk.content) content += chunk.content;
       }
 
@@ -53,18 +53,21 @@ export class IntentAnalyzer {
           scope: {
             files: parsed.scope?.files || [],
             operations,
-            riskLevel: parsed.scope?.riskLevel || 'medium',
+            riskLevel: parsed.scope?.riskLevel || "medium",
           },
           constraints: parsed.constraints || [],
           missingInfo: parsed.missingInfo || [],
           complexity: this.normalizeComplexity(parsed.complexity),
           // LLM 明确给出 requiresPlan 则采用；否则用启发式兜底（避免 LLM 漏字段导致误判）
-          requiresPlan: typeof parsed.requiresPlan === 'boolean'
-            ? parsed.requiresPlan
-            : this.inferRequiresPlan(operations, parsed.complexity),
+          requiresPlan:
+            typeof parsed.requiresPlan === "boolean"
+              ? parsed.requiresPlan
+              : this.inferRequiresPlan(operations, parsed.complexity),
         };
       }
-    } catch { /* fall through to fallback */ }
+    } catch {
+      /* fall through to fallback */
+    }
 
     return this.fallbackIntent(message);
   }
@@ -75,11 +78,11 @@ export class IntentAnalyzer {
    * @param c 原始复杂度标识（可能含中英文关键词）
    * @returns 归一后的复杂度；缺失时默认 moderate
    */
-  private normalizeComplexity(c: string): 'simple' | 'moderate' | 'complex' {
-    const lower = (c || '').toLowerCase();
-    if (lower.includes('simple') || lower.includes('简单')) return 'simple';
-    if (lower.includes('complex') || lower.includes('复杂')) return 'complex';
-    return 'moderate';
+  private normalizeComplexity(c: string): "simple" | "moderate" | "complex" {
+    const lower = (c || "").toLowerCase();
+    if (lower.includes("simple") || lower.includes("简单")) return "simple";
+    if (lower.includes("complex") || lower.includes("复杂")) return "complex";
+    return "moderate";
   }
 
   /**
@@ -91,10 +94,19 @@ export class IntentAnalyzer {
    * @returns 是否需要 plan
    */
   private inferRequiresPlan(operations: string[], complexity?: string): boolean {
-    const c = (complexity || '').toLowerCase();
-    if (c === 'complex') return true;
-    if (c === 'simple') return false;
-    const worldChanging = ['write', 'delete', 'run', 'install', 'build', 'modify', 'create', 'refactor'];
+    const c = (complexity || "").toLowerCase();
+    if (c === "complex") return true;
+    if (c === "simple") return false;
+    const worldChanging = [
+      "write",
+      "delete",
+      "run",
+      "install",
+      "build",
+      "modify",
+      "create",
+      "refactor",
+    ];
     return operations.some((op) => worldChanging.includes(op.toLowerCase()));
   }
 
@@ -105,16 +117,13 @@ export class IntentAnalyzer {
    * @param userFeedback 用户的补充/修改意见
    * @returns 更新后的意图（LLM 失败时原样返回）
    */
-  async refineWithFeedback(
-    intent: TaskIntent,
-    userFeedback: string
-  ): Promise<TaskIntent> {
+  async refineWithFeedback(intent: TaskIntent, userFeedback: string): Promise<TaskIntent> {
     const prompt = buildIntentRefinePrompt(intent, userFeedback);
 
     try {
-      const messages: Message[] = [{ role: 'user', content: prompt }];
-      let content = '';
-      for await (const chunk of this.provider.chat(messages, { model: '' })) {
+      const messages: Message[] = [{ role: "user", content: prompt }];
+      let content = "";
+      for await (const chunk of this.provider.chat(messages, { model: "" })) {
         if (chunk.content) content += chunk.content;
       }
       const jsonMatch = content.match(/\{[\s\S]*\}/);
@@ -128,7 +137,9 @@ export class IntentAnalyzer {
           missingInfo: parsed.missingInfo || intent.missingInfo,
         };
       }
-    } catch { /* fall through */ }
+    } catch {
+      /* fall through */
+    }
 
     return intent;
   }
@@ -143,23 +154,60 @@ export class IntentAnalyzer {
     const operations: string[] = [];
     // 小写化以便中英文关键词匹配
     const lower = message.toLowerCase();
-    if (lower.includes('创建') || lower.includes('新建') || lower.includes('生成') || lower.includes('create') || lower.includes('new') || lower.includes('write')) operations.push('write');
-    if (lower.includes('读取') || lower.includes('查看') || lower.includes('read') || lower.includes('cat') || lower.includes('show')) operations.push('read');
-    if (lower.includes('删除') || lower.includes('移除') || lower.includes('delete') || lower.includes('remove') || lower.includes('rm')) operations.push('delete');
-    if (lower.includes('运行') || lower.includes('执行') || lower.includes('启动') || lower.includes('run') || lower.includes('start') || lower.includes('build')) operations.push('run');
-    if (lower.includes('搜索') || lower.includes('查找') || lower.includes('find') || lower.includes('search') || lower.includes('grep')) operations.push('search');
+    if (
+      lower.includes("创建") ||
+      lower.includes("新建") ||
+      lower.includes("生成") ||
+      lower.includes("create") ||
+      lower.includes("new") ||
+      lower.includes("write")
+    )
+      operations.push("write");
+    if (
+      lower.includes("读取") ||
+      lower.includes("查看") ||
+      lower.includes("read") ||
+      lower.includes("cat") ||
+      lower.includes("show")
+    )
+      operations.push("read");
+    if (
+      lower.includes("删除") ||
+      lower.includes("移除") ||
+      lower.includes("delete") ||
+      lower.includes("remove") ||
+      lower.includes("rm")
+    )
+      operations.push("delete");
+    if (
+      lower.includes("运行") ||
+      lower.includes("执行") ||
+      lower.includes("启动") ||
+      lower.includes("run") ||
+      lower.includes("start") ||
+      lower.includes("build")
+    )
+      operations.push("run");
+    if (
+      lower.includes("搜索") ||
+      lower.includes("查找") ||
+      lower.includes("find") ||
+      lower.includes("search") ||
+      lower.includes("grep")
+    )
+      operations.push("search");
 
     return {
       goal: message,
       scope: {
         files: [],
-        operations: operations.length > 0 ? operations : ['read', 'write'],
+        operations: operations.length > 0 ? operations : ["read", "write"], // 无识别动作时兜底赋予读+写权限，避免意图过空
         // 含删除类操作则判定为高风险，否则默认中等
-        riskLevel: operations.includes('delete') ? 'high' : 'medium',
+        riskLevel: operations.includes("delete") ? "high" : "medium",
       },
       constraints: [],
       missingInfo: [],
-      complexity: this.inferRequiresPlan(operations) ? 'moderate' : 'simple',
+      complexity: this.inferRequiresPlan(operations) ? "moderate" : "simple",
       requiresPlan: this.inferRequiresPlan(operations),
     };
   }

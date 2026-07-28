@@ -7,14 +7,14 @@
 // ---- JSON-RPC 核心 ----
 
 export interface JsonRpcRequest {
-  jsonrpc: '2.0';
+  jsonrpc: "2.0";
   id: number;
   method: string;
   params?: Record<string, unknown>;
 }
 
 export interface JsonRpcResponse {
-  jsonrpc: '2.0';
+  jsonrpc: "2.0";
   id: number;
   result?: unknown;
   error?: JsonRpcError;
@@ -27,7 +27,7 @@ export interface JsonRpcError {
 }
 
 export interface JsonRpcNotification {
-  jsonrpc: '2.0';
+  jsonrpc: "2.0";
   method: string;
   params?: Record<string, unknown>;
 }
@@ -55,7 +55,7 @@ export interface ToolDefinition {
   description?: string;
   /** 入参 JSON Schema（LLM 按此生成 arguments） */
   inputSchema: {
-    type: 'object';
+    type: "object";
     properties?: Record<string, { type: string; description?: string; enum?: string[] }>;
     required?: string[];
   };
@@ -76,7 +76,7 @@ export interface CallToolParams {
 export interface CallToolResult {
   /** 工具返回的内容块（文本/图片/资源） */
   content: Array<{
-    type: 'text' | 'image' | 'resource';
+    type: "text" | "image" | "resource";
     text?: string;
     data?: string;
     mimeType?: string;

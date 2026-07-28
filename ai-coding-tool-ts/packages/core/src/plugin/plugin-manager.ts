@@ -8,7 +8,8 @@
  * - Agent 生命周期钩子
  */
 import type { Plugin, PluginRegistration, AgentContext } from "./types";
-import type { Tool, LLMProvider, ToolRegistry } from "../index";
+import type { Tool, LLMProvider } from "../types";
+import type { ToolRegistry } from "../tools/tool-registry";
 
 export class PluginManager {
   /** 已加载插件：id（name@version）→ 注册信息 */
@@ -16,7 +17,10 @@ export class PluginManager {
   /** 插件贡献的工具：插件 id → 工具列表（仅首次加载时构建，启用状态变化时复用） */
   private toolContributions = new Map<string, Tool[]>();
   /** 插件贡献的 Provider：插件 id → { name, createProvider } 列表 */
-  private providerContributions = new Map<string, Array<{ name: string; createProvider(): LLMProvider }>>();
+  private providerContributions = new Map<
+    string,
+    Array<{ name: string; createProvider(): LLMProvider }>
+  >();
 
   /**
    * 加载插件（npm 包名或本地路径）。

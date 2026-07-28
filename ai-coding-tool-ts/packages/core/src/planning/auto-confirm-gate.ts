@@ -1,4 +1,4 @@
-import type { ExecutionConfig, TaskStep, PlanStep, Supervision } from '../index';
+import type { ExecutionConfig, TaskStep, PlanStep, Supervision } from "../types";
 
 /**
  * 自动确认安全门 — 决定某步骤可否在无人工确认下自动执行。
@@ -18,16 +18,16 @@ export class AutoConfirmGate {
   }
 
   /** 统一提取安全等级字符串（兼容 TaskStep 的 {level} 与 PlanStep 的 'safe'|'risky'|'dangerous' 字符串两种写法） */
-  private getSafetyLevel(safety: TaskStep['safety'] | PlanStep['safety']): string {
-    if (typeof safety === 'object' && safety !== null) {
+  private getSafetyLevel(safety: TaskStep["safety"] | PlanStep["safety"]): string {
+    if (typeof safety === "object" && safety !== null) {
       return safety.level;
     }
     return String(safety);
   }
 
   /** 提取安全原因说明，缺省时回退到步骤描述 */
-  private getSafetyReason(safety: TaskStep['safety'], fallback?: string): string | undefined {
-    if (typeof safety === 'object' && safety !== null) {
+  private getSafetyReason(safety: TaskStep["safety"], fallback?: string): string | undefined {
+    if (typeof safety === "object" && safety !== null) {
       return safety.reason;
     }
     return fallback;
@@ -40,7 +40,7 @@ export class AutoConfirmGate {
    * @returns 复杂度数值
    */
   private getComplexityValue(step: TaskStep): number {
-    if (typeof step.complexity === 'number') {
+    if (typeof step.complexity === "number") {
       return step.complexity;
     }
     const map: Record<string, number> = { simple: 1, moderate: 5, complex: 10 };
@@ -55,30 +55,33 @@ export class AutoConfirmGate {
    */
   check(step: TaskStep): { auto: boolean; reason?: string } {
     // 计划模式：所有步骤均需人工确认
-    if (this.config.mode === 'plan') {
-      return { auto: false, reason: '计划模式，需要确认所有步骤' };
+    if (this.config.mode === "plan") {
+      return { auto: false, reason: "计划模式，需要确认所有步骤" };
     }
 
     const safetyLevel = this.getSafetyLevel(step.safety);
     const safetyReason = this.getSafetyReason(step.safety, step.description);
 
     // 危险操作：除非显式开启 destructiveOperations，否则必须确认
-    if (safetyLevel === 'danger' && !this.config.autoConfirm.destructiveOperations) {
+    if (safetyLevel === "danger" && !this.config.autoConfirm.destructiveOperations) {
       return { auto: false, reason: `危险操作: ${safetyReason || step.description}` };
     }
 
     // 复杂度超阈值：超出自动确认上限，需人工把关
     const complexity = this.getComplexityValue(step);
     if (complexity > this.config.autoConfirm.complexityThreshold) {
-      return { auto: false, reason: `复杂度 ${complexity} 超过阈值 ${this.config.autoConfirm.complexityThreshold}` };
+      return {
+        auto: false,
+        reason: `复杂度 ${complexity} 超过阈值 ${this.config.autoConfirm.complexityThreshold}`,
+      };
     }
 
     // 安全操作且开启 safeOperations：自动确认
-    if (safetyLevel === 'safe' && this.config.autoConfirm.safeOperations) {
+    if (safetyLevel === "safe" && this.config.autoConfirm.safeOperations) {
       return { auto: true };
     }
 
-    return { auto: true };
+    return { auto: true }; // 默认放行：未触发上述任何拦截（如已开 destructiveOperations 的危险操作、或普通 moderate 步骤）即自动执行
   }
 
   /**
@@ -95,23 +98,23 @@ export class AutoConfirmGate {
    * @returns 是否需要向用户发送 interrupt 等待确认
    */
   shouldInterruptPlanStep(step: PlanStep, supervisionOverride?: Supervision): boolean {
-    const sup = supervisionOverride || this.supervision || 'step';
+    const sup = supervisionOverride || this.supervision || "step";
     const level = this.getSafetyLevel(step.safety);
 
     // 硬底线 CONFIRM：危险操作除非显式开启 destructiveOperations，否则永远中断
-    if (level === 'dangerous' && !this.config.autoConfirm.destructiveOperations) {
+    if (level === "dangerous" && !this.config.autoConfirm.destructiveOperations) {
       return true;
     }
     // 每步确认 / 逐操作：每步都中断
-    if (sup === 'step' || sup === 'full') {
+    if (sup === "step" || sup === "full") {
       return true;
     }
     // 仅危险：risky / dangerous 中断，safe 自动
-    if (sup === 'risky-only') {
-      return level === 'dangerous' || level === 'risky';
+    if (sup === "risky-only") {
+      return level === "dangerous" || level === "risky";
     }
     // 兜底：仅危险中断
-    return level === 'dangerous';
+    return level === "dangerous";
   }
 
   /**

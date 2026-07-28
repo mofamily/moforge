@@ -7,9 +7,7 @@
  * - 注册上下文处理器 (registerContextProcessors)
  * - 钩子到 Agent 生命周期 (onAgentStart / onAgentEnd)
  */
-import type { Tool } from "../index";
-import type { LLMProvider } from "../index";
-import type { Message } from "../index";
+import type { Tool, LLMProvider, Message } from "../types";
 
 export interface PluginManifest {
   /** 插件唯一名称 */

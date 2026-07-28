@@ -1,5 +1,5 @@
-import type { LLMProvider, ExecutionResult, TaskIntent } from '../index';
-import { buildEvaluatePrompt } from '../prompts/planning-prompt';
+import type { LLMProvider, ExecutionResult, TaskIntent } from "../types";
+import { buildEvaluatePrompt } from "../prompts/planning-prompt";
 
 /**
  * 执行评估器 — 借助 LLM 判定任务目标是否达成，并给出下一步建议。
@@ -21,7 +21,7 @@ export class Evaluator {
    */
   constructor(
     provider: LLMProvider,
-    config: { maxAutoIterations?: number; autoSuggestEnabled?: boolean }
+    config: { maxAutoIterations?: number; autoSuggestEnabled?: boolean },
   ) {
     this.provider = provider;
     this.maxAutoIterations = config.maxAutoIterations ?? 3;
@@ -41,7 +41,7 @@ export class Evaluator {
   async evaluate(
     result: ExecutionResult,
     intent: TaskIntent,
-    iterationCount: number
+    iterationCount: number,
   ): Promise<{
     goalAchieved: boolean;
     suggestions: string[];
@@ -50,9 +50,10 @@ export class Evaluator {
     const prompt = buildEvaluatePrompt(intent, result);
 
     try {
-      const messages = [{ role: 'user' as const, content: prompt }];
-      let content = '';
-      for await (const chunk of this.provider.chat(messages, { model: '' })) {
+      const messages = [{ role: "user" as const, content: prompt }];
+      let content = "";
+      for await (const chunk of this.provider.chat(messages, { model: "" })) {
+        // 空 model 表示使用 Provider 默认模型
         if (chunk.content) content += chunk.content;
       }
 
@@ -71,7 +72,9 @@ export class Evaluator {
 
         return { goalAchieved, suggestions, shouldAutoContinue };
       }
-    } catch { /* fall through */ }
+    } catch {
+      /* fall through */
+    }
 
     return {
       goalAchieved: result.goalAchieved,

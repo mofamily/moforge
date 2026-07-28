@@ -8,11 +8,16 @@
  * 每个请求/响应对通过 id 字段匹配。
  */
 
-import { spawn, ChildProcess } from 'child_process';
-import type { JsonRpcRequest, JsonRpcResponse, JsonRpcNotification, JsonRpcMessage } from './mcp-types';
+import { spawn, ChildProcess } from "child_process";
+import type {
+  JsonRpcRequest,
+  JsonRpcResponse,
+  JsonRpcNotification,
+  JsonRpcMessage,
+} from "./mcp-types";
 
 /** JSON-RPC 协议版本号 */
-const JSON_RPC_VERSION = '2.0';
+const JSON_RPC_VERSION = "2.0";
 
 /**
  * MCP Stdio Transport：通过子进程 stdio 与 MCP 服务器通信。
@@ -26,9 +31,12 @@ export class McpStdioTransport {
   /** 自增请求 ID 生成器，用于匹配请求/响应 */
   private requestId = 0;
   /** 进行中的请求：id → resolve/reject，响应到达或超时后移除 */
-  private pending: Map<number, { resolve: (r: JsonRpcResponse) => void; reject: (e: Error) => void }> = new Map();
+  private pending: Map<
+    number,
+    { resolve: (r: JsonRpcResponse) => void; reject: (e: Error) => void }
+  > = new Map();
   /** 未解析完整的 stdin 缓冲，按帧边界切割 */
-  private buffer = '';
+  private buffer = "";
   /** 服务端主动推送的通知处理器（可选） */
   private notificationHandler?: (msg: JsonRpcNotification) => void;
 
@@ -39,20 +47,23 @@ export class McpStdioTransport {
     const args = parts.slice(1);
 
     this.proc = spawn(cmd, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
 
-    this.proc.stdout?.on('data', (chunk: Buffer) => this.handleData(chunk.toString()));
-    this.proc.stderr?.on('data', (chunk: Buffer) => this.log('stderr', chunk.toString()));
-    this.proc.on('error', (err) => this.log('error', err.message));
-    this.proc.on('exit', (code) => {
-      if (code !== 0) this.log('exit', `process exited with code ${code}`);
+    this.proc.stdout?.on("data", (chunk: Buffer) => this.handleData(chunk.toString()));
+    this.proc.stderr?.on("data", (chunk: Buffer) => this.log("stderr", chunk.toString()));
+    this.proc.on("error", (err) => this.log("error", err.message));
+    this.proc.on("exit", (code) => {
+      if (code !== 0) this.log("exit", `process exited with code ${code}`);
     });
 
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('MCP start timeout')), 10000);
-      this.proc!.on('spawn', () => { clearTimeout(timeout); resolve(); });
+      const timeout = setTimeout(() => reject(new Error("MCP start timeout")), 10000);
+      this.proc!.on("spawn", () => {
+        clearTimeout(timeout);
+        resolve();
+      });
     });
   }
 
@@ -63,7 +74,7 @@ export class McpStdioTransport {
 
   /** 发送 JSON-RPC 请求并等待响应 */
   async request(method: string, params?: Record<string, unknown>): Promise<JsonRpcResponse> {
-    if (!this.proc?.stdin) throw new Error('Transport not started');
+    if (!this.proc?.stdin) throw new Error("Transport not started");
 
     const id = ++this.requestId;
     const req: JsonRpcRequest = { jsonrpc: JSON_RPC_VERSION, id, method, params };
@@ -75,8 +86,14 @@ export class McpStdioTransport {
       }, 30000);
 
       this.pending.set(id, {
-        resolve: (r: JsonRpcResponse) => { clearTimeout(timeout); resolve(r); },
-        reject: (e: Error) => { clearTimeout(timeout); reject(e); },
+        resolve: (r: JsonRpcResponse) => {
+          clearTimeout(timeout);
+          resolve(r);
+        },
+        reject: (e: Error) => {
+          clearTimeout(timeout);
+          reject(e);
+        },
       });
 
       const payload = JSON.stringify(req);
@@ -87,8 +104,12 @@ export class McpStdioTransport {
 
   /** 停止传输并清理 */
   async stop(): Promise<void> {
-    try { this.proc?.stdin?.end(); } catch { }
-    try { this.proc?.kill(); } catch { }
+    try {
+      this.proc?.stdin?.end();
+    } catch {}
+    try {
+      this.proc?.kill();
+    } catch {}
     this.proc = null;
     // 拒绝所有 pending 请求
     for (const [id, { reject }] of this.pending) {
@@ -104,11 +125,11 @@ export class McpStdioTransport {
     this.buffer += data;
     // 解析以 \n 分隔的完整帧
     while (true) {
-      const headerEnd = this.buffer.indexOf('\r\n\r\n');
+      const headerEnd = this.buffer.indexOf("\r\n\r\n");
       if (headerEnd === -1) break;
 
       const bodyStart = headerEnd + 4;
-      const bodyEnd = this.buffer.indexOf('\n', bodyStart);
+      const bodyEnd = this.buffer.indexOf("\n", bodyStart);
       if (bodyEnd === -1) break;
 
       const body = this.buffer.substring(bodyStart, bodyEnd);
@@ -118,7 +139,7 @@ export class McpStdioTransport {
         const msg = JSON.parse(body) as JsonRpcMessage;
         this.dispatch(msg);
       } catch {
-        this.log('parse', `failed to parse: ${body.slice(0, 200)}`);
+        this.log("parse", `failed to parse: ${body.slice(0, 200)}`);
       }
     }
   }
@@ -130,21 +151,21 @@ export class McpStdioTransport {
    * - 无 id 的 method：服务端通知，转交 notificationHandler
    */
   private dispatch(msg: JsonRpcMessage): void {
-    if ('id' in msg && 'result' in msg) {
+    if ("id" in msg && "result" in msg) {
       // 成功响应
       const pending = this.pending.get(msg.id);
       if (pending) {
         this.pending.delete(msg.id);
         pending.resolve(msg as JsonRpcResponse);
       }
-    } else if ('id' in msg && 'error' in msg) {
+    } else if ("id" in msg && "error" in msg) {
       // 错误响应
       const pending = this.pending.get(msg.id);
       if (pending) {
         this.pending.delete(msg.id);
         pending.resolve(msg as JsonRpcResponse); // caller 检查 error 字段
       }
-    } else if ('method' in msg && !('id' in msg)) {
+    } else if ("method" in msg && !("id" in msg)) {
       // 通知 (服务端推送)
       this.notificationHandler?.(msg as JsonRpcNotification);
     }
@@ -159,9 +180,9 @@ export class McpStdioTransport {
 /** 解析 shell 命令字符串为 [cmd, ...args]，支持单/双引号包裹的参数 */
 function parseCommand(cmd: string): string[] {
   const parts: string[] = [];
-  let current = '';
+  let current = "";
   let inQuote = false;
-  let quoteChar = '';
+  let quoteChar = "";
 
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i];
@@ -174,8 +195,11 @@ function parseCommand(cmd: string): string[] {
     } else if (ch === '"' || ch === "'") {
       inQuote = true;
       quoteChar = ch;
-    } else if (ch === ' ' || ch === '\t') {
-      if (current) { parts.push(current); current = ''; }
+    } else if (ch === " " || ch === "\t") {
+      if (current) {
+        parts.push(current);
+        current = "";
+      }
     } else {
       current += ch;
     }

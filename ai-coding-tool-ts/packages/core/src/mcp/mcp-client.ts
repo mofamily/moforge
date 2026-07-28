@@ -14,7 +14,7 @@
  *   client.disconnect();
  */
 
-import { McpStdioTransport } from './mcp-transport';
+import { McpStdioTransport } from "./mcp-transport";
 import type {
   InitializeParams,
   InitializeResult,
@@ -22,10 +22,10 @@ import type {
   ListToolsResult,
   CallToolParams,
   CallToolResult,
-} from './mcp-types';
+} from "./mcp-types";
 
 /** MCP 协议版本，initialize 握手时协商 */
-const PROTOCOL_VERSION = '2024-11-05';
+const PROTOCOL_VERSION = "2024-11-05";
 
 /**
  * MCP 客户端：在 transport（stdio + JSON-RPC）之上提供协议级操作。
@@ -43,9 +43,9 @@ export class McpClient {
   /** 是否已成功完成握手 */
   private connected = false;
   /** 服务端名称（握手后填充） */
-  private serverName = '';
+  private serverName = "";
   /** 服务端版本（握手后填充） */
-  private serverVersion = '';
+  private serverVersion = "";
 
   /** 创建客户端并实例化传输层（尚未连接，需先 connect） */
   constructor(name: string, command: string) {
@@ -61,23 +61,26 @@ export class McpClient {
     const initParams: InitializeParams = {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: { tools: {} },
-      clientInfo: { name: `ai-coding-tool/${this.name}`, version: '0.1.0' },
+      clientInfo: { name: `ai-coding-tool/${this.name}`, version: "0.1.0" },
     };
 
-    const response = await this.transport.request('initialize', initParams as unknown as Record<string, unknown>);
+    const response = await this.transport.request(
+      "initialize",
+      initParams as unknown as Record<string, unknown>,
+    );
     if (response.error) {
       throw new Error(`MCP initialize failed: ${response.error.message}`);
     }
 
     const result = response.result as InitializeResult;
-    this.serverName = result.serverInfo?.name ?? '';
-    this.serverVersion = result.serverInfo?.version ?? '';
+    this.serverName = result.serverInfo?.name ?? "";
+    this.serverVersion = result.serverInfo?.version ?? "";
     this.connected = true;
   }
 
   /** 列出服务端所有工具 */
   async listTools(): Promise<ToolDefinition[]> {
-    const response = await this.transport.request('tools/list');
+    const response = await this.transport.request("tools/list");
     if (response.error) {
       throw new Error(`MCP tools/list failed: ${response.error.message}`);
     }
@@ -87,10 +90,13 @@ export class McpClient {
   /** 调用远程工具 */
   async callTool(toolName: string, params?: Record<string, unknown>): Promise<CallToolResult> {
     const callParams: CallToolParams = { name: toolName, arguments: params };
-    const response = await this.transport.request('tools/call', callParams as unknown as Record<string, unknown>);
+    const response = await this.transport.request(
+      "tools/call",
+      callParams as unknown as Record<string, unknown>,
+    );
     if (response.error) {
       return {
-        content: [{ type: 'text', text: `MCP Error: ${response.error.message}` }],
+        content: [{ type: "text", text: `MCP Error: ${response.error.message}` }],
         isError: true,
       };
     }

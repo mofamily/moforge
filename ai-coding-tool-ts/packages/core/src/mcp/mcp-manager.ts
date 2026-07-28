@@ -21,15 +21,15 @@
  *   toolRegistry.registerAll(tools);             // 注册到工具系统
  */
 
-import { McpClient } from './mcp-client';
-import { readFileSync } from 'fs';
-import path from 'path';
-import os from 'os';
-import type { ToolDefinition, McpServerConfig } from './mcp-types';
-import type { Tool, ToolDefinition as AIToolDef } from '../index';
+import { McpClient } from "./mcp-client";
+import { readFileSync } from "fs";
+import path from "path";
+import os from "os";
+import type { ToolDefinition, McpServerConfig } from "./mcp-types";
+import type { Tool } from "../types";
 
 /** 代理工具名前缀，避免与内置工具冲突 */
-const PROXY_PREFIX = 'mcp_';
+const PROXY_PREFIX = "mcp_";
 
 export class McpManager {
   /** 已创建（可能未连接成功）的 MCP 客户端，按服务器名索引 */
@@ -43,28 +43,30 @@ export class McpManager {
 
     // 1. 从项目 .aitoolrc 加载
     if (workspacePath) {
-      const ruleFiles = ['.aitoolrc', '.cursorrules'];
+      const ruleFiles = [".aitoolrc", ".cursorrules"];
       for (const file of ruleFiles) {
         try {
-          const content = readFileSync(path.join(workspacePath, file), 'utf-8');
+          const content = readFileSync(path.join(workspacePath, file), "utf-8");
           const projectConfigs = this.parseMcpServers(content);
           for (const [name, cfg] of projectConfigs) {
             configs.set(name, cfg);
           }
           if (projectConfigs.size > 0) break;
-        } catch { /* file not found */ }
+        } catch {
+          /* file not found */
+        }
       }
     }
 
     // 2. 从全局 config.json 加载 (优先级低于项目配置)
     try {
-      const configPath = path.join(os.homedir(), '.ai-coding-tool', 'config.json');
-      const config = JSON.parse(readFileSync(configPath, 'utf-8'));
+      const configPath = path.join(os.homedir(), ".ai-coding-tool", "config.json");
+      const config = JSON.parse(readFileSync(configPath, "utf-8"));
       const mcpServers = config.mcpServers as Record<string, string | McpServerConfig> | undefined;
       if (mcpServers) {
         for (const [name, cfg] of Object.entries(mcpServers)) {
           if (!configs.has(name)) {
-            if (typeof cfg === 'string') {
+            if (typeof cfg === "string") {
               configs.set(name, { command: cfg });
             } else {
               configs.set(name, cfg);
@@ -72,7 +74,9 @@ export class McpManager {
           }
         }
       }
-    } catch { /* config not found */ }
+    } catch {
+      /* config not found */
+    }
 
     return configs;
   }
@@ -88,23 +92,26 @@ export class McpManager {
    */
   private parseMcpServers(content: string): Map<string, McpServerConfig> {
     const configs = new Map<string, McpServerConfig>();
-    const lines = content.split('\n');
+    const lines = content.split("\n");
     let inMcpSection = false;
 
     for (const line of lines) {
       const trimmed = line.trim();
-      if (trimmed.startsWith('# ') && /mcp/i.test(trimmed)) {
+      if (trimmed.startsWith("# ") && /mcp/i.test(trimmed)) {
         inMcpSection = true;
         continue;
       }
-      if (trimmed.startsWith('# ') && inMcpSection) {
+      if (trimmed.startsWith("# ") && inMcpSection) {
         inMcpSection = false; // next section
         continue;
       }
       if (!inMcpSection) continue;
 
       const match = trimmed.match(/^mcp_servers\s*:\s*$/i);
-      if (match) { inMcpSection = true; continue; }
+      if (match) {
+        inMcpSection = true;
+        continue;
+      }
 
       // Parse: name: command
       const kvMatch = trimmed.match(/^\s*(\S+)\s*:\s*(.+)$/);
@@ -128,7 +135,8 @@ export class McpManager {
       const client = new McpClient(name, cfg.command);
       this.clients.set(name, client);
       connectPromises.push(
-        client.connect()
+        client
+          .connect()
           .then(() => {
             connected.push(name);
             console.error(`[MCP] ${name}: connected (${client.getServerInfo()})`);
@@ -177,28 +185,28 @@ export class McpManager {
 
     return {
       definition: {
-        type: 'function' as const,
+        type: "function" as const,
         function: {
           name: toolName,
           description,
           parameters: {
-            type: 'object',
+            type: "object",
             properties: tool.inputSchema?.properties ?? {},
             required: tool.inputSchema?.required ?? [],
           } as Record<string, unknown>,
         },
       },
-      riskLevel: 'moderate',
+      riskLevel: "moderate",
       requiresApproval: false,
       handler: async (params: Record<string, unknown>) => {
         const result = await client.callTool(tool.name, params);
         if (result.isError) {
-          return { success: false, error: result.content[0]?.text ?? 'MCP error', output: '' };
+          return { success: false, error: result.content[0]?.text ?? "MCP error", output: "" };
         }
         const text = result.content
-          .filter((c) => c.type === 'text')
+          .filter((c) => c.type === "text")
           .map((c) => c.text)
-          .join('\n');
+          .join("\n");
         return { success: true, output: text };
       },
     };
