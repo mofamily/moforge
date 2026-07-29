@@ -28,24 +28,9 @@
         <pre v-if="reasoningOpen" class="reasoning-text">{{ reasoningText }}</pre>
       </div>
 
-      <!-- 工具调用明细（G2）：按 step.id 聚合该步工具调用 -->
+      <!-- 工具调用明细（G2）：按 step.id 聚合该步工具调用 → 行内命令行 + 同类折叠（§6.4） -->
       <div v-if="toolCalls.length" class="tool-calls">
-        <div
-          v-for="tc in toolCalls"
-          :key="tc.toolCallId"
-          class="tool-call"
-          :class="`tc-${tc.status}`"
-        >
-          <div class="tc-head">
-            <span class="tc-name">{{ tc.toolName }}</span>
-            <span class="tc-status">
-              {{ tc.status === 'success' ? '成功' : tc.status === 'error' ? '失败' : '执行中' }}
-            </span>
-          </div>
-          <pre v-if="tc.inputText" class="tc-io tc-input">{{ tc.inputText }}</pre>
-          <pre v-if="tc.outputText" class="tc-io tc-output">{{ tc.outputText }}</pre>
-          <pre v-if="tc.errorText" class="tc-io tc-error">{{ tc.errorText }}</pre>
-        </div>
+        <ToolCallGroup :tool-calls="toolCalls" />
       </div>
 
       <!-- 中断卡挂载（§4.6）：本步骤存在待处理中断时渲染。
@@ -72,9 +57,11 @@
 
 <script setup lang="ts">
 import { computed, inject, ref, watch } from "vue";
-import { useTaskStore, type TaskStepItem } from "../stores/task";
+import { useTaskStore } from "../stores/task";
+import type { TaskStepItem } from "../types/task";
 import { useTimelineStore } from "../stores/timeline";
 import InterruptCard from "./InterruptCard.vue";
+import ToolCallGroup from "./ToolCallGroup.vue";
 
 // M1 去重开关：由 V3 根组件 AppV3 provide('hitlInlineInChat', true) 注入。
 // true 时中断卡改由对话区（ChatPanelV3）唯一渲染，本步骤节点不再重复挂卡；
@@ -300,52 +287,6 @@ function statusLabel(status: string): string {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.tool-call {
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 6px;
-  padding: 6px 8px;
-  background: rgba(255, 255, 255, 0.02);
-}
-
-.tc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tc-name {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.tc-status {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.tc-success .tc-status { color: var(--success); }
-.tc-error .tc-status { color: var(--danger); }
-
-.tc-io {
-  margin: 4px 0 0;
-  padding: 4px 6px;
-  font-size: 10px;
-  line-height: 1.45;
-  border-radius: 4px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 160px;
-  overflow: auto;
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--text-muted);
-}
-
-.tc-error {
-  color: var(--danger);
 }
 
 @keyframes spin {

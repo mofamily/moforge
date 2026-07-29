@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { mkdirSync, readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
-import { join, basename, dirname } from "path";
-import { execFileSync } from "child_process";
-import { getSessionManager } from "@ai-tool/core";
+import { join, basename, dirname, resolve as resolvePath } from "path";
+import { homedir, platform } from "os";
+import { execFileSync, spawn } from "child_process";
+import { getSessionManager, configStore } from "@ai-tool/core";
 
 /** 单文件变更状态：修改 / 新增 / 删除 / 重命名 / 未跟踪 */
 export type FileStatus = "M" | "A" | "D" | "R" | "??";
@@ -107,6 +108,109 @@ projectRouter.get("/info", (req, res) => {
   res.json(ws.rootPath ? ws : { rootPath: "", name: "", type: "unknown" });
 });
 
+/**
+ * 从起始目录向上查找 pnpm monorepo 仓库根（含 pnpm-workspace.yaml 的目录）。
+ *
+ * 用于开发期解析 WORKSPACE_ROOT 默认值 `<仓库根>/workspace/`。
+ * 最多向上查 10 层，避免在异常路径下死循环。
+ *
+ * @param startDir 起始目录（一般为 process.cwd()）
+ * @returns 仓库根绝对路径；找不到返回 null（如打包发布后无源码仓库）
+ */
+function findRepoRoot(startDir: string): string | null {
+  let dir = resolvePath(startDir);
+  for (let i = 0; i < 10; i++) {
+    if (existsSync(join(dir, "pnpm-workspace.yaml"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/**
+ * 解析 WORKSPACE_ROOT（默认工作空间根，§2.2 两层目录模型 v2.1）。
+ *
+ * 优先级：
+ * 1. `~/.ai-coding-tool/config.json` 的 `workspaceRoot`（用户显式配置，打包后主要途径）——
+ *    不存在则创建（用户显式意图，允许副作用）；
+ * 2. 开发期：`<仓库根>/workspace/`（向上找 pnpm-workspace.yaml），不存在则创建；
+ * 3. 兜底：`~/ai-coding-tool-workspace`（仅当已存在）→ 用户主目录 → 进程 cwd。
+ *
+ * @returns path=解析结果；source=命中的层级（config/repo/fallback）
+ */
+async function resolveWorkspaceRoot(): Promise<{ path: string; source: string }> {
+  // 1) 用户显式配置
+  try {
+    const cfg = await configStore.load();
+    const configured = (cfg as { workspaceRoot?: string }).workspaceRoot;
+    if (configured) {
+      if (!existsSync(configured)) mkdirSync(configured, { recursive: true });
+      return { path: configured, source: "config" };
+    }
+  } catch { /* 配置读取失败，继续走默认解析 */ }
+
+  // 2) 开发期：<仓库根>/workspace/
+  const repoRoot = findRepoRoot(process.cwd());
+  if (repoRoot) {
+    const ws = join(repoRoot, "workspace");
+    try {
+      if (!existsSync(ws)) mkdirSync(ws, { recursive: true });
+      return { path: ws, source: "repo" };
+    } catch { /* 创建失败（只读盘等），继续兜底 */ }
+  }
+
+  // 3) 兜底：历史默认目录 → home → cwd
+  const home = homedir();
+  const legacy = join(home, "ai-coding-tool-workspace");
+  const path = existsSync(legacy) ? legacy : (home && existsSync(home) ? home : process.cwd());
+  return { path, source: "fallback" };
+}
+
+/**
+ * GET /default-workspace — 返回默认工作空间根（WORKSPACE_ROOT）。
+ *
+ * 解析优先级见 {@link resolveWorkspaceRoot}：config.workspaceRoot →
+ * `<仓库根>/workspace/` → 兜底本机可写目录。响应保持旧字段兼容
+ * （path/exists/suggested），新增 source 标识命中层级。
+ */
+projectRouter.get("/default-workspace", async (_req, res) => {
+  try {
+    const { path, source } = await resolveWorkspaceRoot();
+    res.json({ path, exists: existsSync(path), suggested: path, source });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err), path: process.cwd() });
+  }
+});
+
+/**
+ * POST /open-in-explorer — 在系统文件管理器中打开指定目录。
+ *
+ * 供前端任务卡/会话列表的「打开目录」按钮使用（§2.5）。
+ * 仅接受已存在的目录路径；按平台分发 explorer / open / xdg-open。
+ * 注：explorer.exe 即使成功也可能返回非 0 退出码，故用 spawn 忽略退出码。
+ */
+projectRouter.post("/open-in-explorer", (req, res) => {
+  const { path } = req.body || {};
+  if (!path || typeof path !== "string") {
+    return res.status(400).json({ error: "path is required" });
+  }
+  const abs = resolvePath(path);
+  if (!existsSync(abs)) {
+    return res.status(404).json({ error: `目录不存在: ${abs}` });
+  }
+  try {
+    const plat = platform();
+    const cmd = plat === "win32" ? "explorer" : plat === "darwin" ? "open" : "xdg-open";
+    const child = spawn(cmd, [abs], { detached: true, stdio: "ignore" });
+    child.on("error", () => { /* 启动失败不致命，前端提示即可 */ });
+    child.unref();
+    res.json({ ok: true, path: abs });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
 /** POST /init — 初始化项目目录：确保路径存在、登记工作区并返回文件树。 */
 projectRouter.post("/init", (req, res) => {
   const { path, workspaceId } = req.body || {};
@@ -125,12 +229,17 @@ projectRouter.post("/init", (req, res) => {
       const meta = sessionManager.getSessionMeta(workspaceId);
       if (meta) {
         const messages = sessionManager.loadSession(workspaceId);
+        // F5: 仅当 projectPath 真正变化时才重写 workspaceDir;旧子目录指向旧目录,失效则重置为空,
+        // 让 guardedRun 回退新 projectPath 并懒重建任务隔离子目录。
+        const projectChanged = !!meta.projectPath && meta.projectPath !== path;
+        const newWorkspaceDir = projectChanged ? '' : (meta.workspaceDir ?? undefined);
         sessionManager.saveSession(
           workspaceId,
           meta.name,
           messages,
           path,
           meta.model,
+          newWorkspaceDir,
         );
       }
     }

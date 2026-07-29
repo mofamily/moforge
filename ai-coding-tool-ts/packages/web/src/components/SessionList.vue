@@ -33,8 +33,16 @@
               {{ taskDoneCount }}/{{ taskTotal }}
             </div>
           </div>
+          <!-- 两层目录展示（§2.5）：层1 = projectPath（agent 绑定目录）；层2 = workspaceDir（任务隔离子目录） -->
           <div class="sl-item-meta" :title="session.projectPath || ''">
             {{ session.projectPath || '未绑定目录' }} · {{ session.messageCount }} 条消息
+          </div>
+          <div
+            v-if="session.workspaceDir && session.workspaceDir !== session.projectPath"
+            class="sl-item-meta sl-item-taskdir"
+            :title="session.workspaceDir"
+          >
+            └ {{ taskDirName(session) }}
           </div>
         </div>
         <button
@@ -76,6 +84,16 @@ const taskStore = useTaskStore();
  * - taskDoneCount / taskTotal：已完成(含失败/跳过)步数 / 总步数
  * - taskState：idle | running | failed | paused，用于光晕配色
  */
+/**
+ * 取任务隔离子目录（层2）的末级目录名用于展示。
+ * 完整路径过长，仅显示 `task-YYYYMMDD-HHMMSS-<slug>` 尾段；完整路径放 title 悬浮提示。
+ */
+function taskDirName(session: SessionInfo): string {
+  const dir = session.workspaceDir || "";
+  const parts = dir.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || dir;
+}
+
 const hasActivePlan = computed(() => !!taskStore.plan && taskStore.steps.length > 0);
 const taskTotal = computed(() => taskStore.steps.length);
 const taskDoneCount = computed(
@@ -306,6 +324,12 @@ function finishRename(id: string) {
 
 .sl-item.active .sl-item-meta {
   color: var(--text-secondary);
+}
+
+/* 层2 任务隔离子目录（两层目录展示，§2.5）：更弱化的次级信息 */
+.sl-item-taskdir {
+  opacity: 0.75;
+  font-size: 10px;
 }
 
 .sl-delete-btn {

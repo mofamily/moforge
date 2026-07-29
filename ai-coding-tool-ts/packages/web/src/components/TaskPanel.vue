@@ -79,12 +79,23 @@
       <span class="simple-text">简单任务 · 已完成</span>
     </div>
   </div>
+
+  <!-- 问题5：空态 — 既无 plan 也未完成简单任务时，给出引导文案 -->
+  <div v-else class="task-panel task-panel-empty">
+    <div class="task-header">任务执行</div>
+    <div class="empty-hint">
+      <el-icon :size="20"><List /></el-icon>
+      <p>暂无任务</p>
+      <span>Agent 会把复杂需求拆成多步在此展示，简单对话不会展开。</span>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
+import { List } from "@element-plus/icons-vue";
 import TaskStepNode from "./TaskStepNode.vue";
 
 /**
@@ -405,5 +416,30 @@ function severityLabel(sev: string): string {
   font-size: 12px;
   font-weight: 600;
   color: #16a34a;
+}
+
+/* 问题5：空态 — 居中浅色引导文案，避免右栏空白 */
+.task-panel-empty .empty-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 16px;
+  color: var(--text-muted);
+  text-align: center;
+  min-height: 160px;
+}
+.task-panel-empty .empty-hint p {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 4px 0 0;
+}
+.task-panel-empty .empty-hint span {
+  font-size: 12px;
+  max-width: 220px;
+  line-height: 1.5;
+  opacity: 0.85;
 }
 </style>

@@ -10,7 +10,7 @@
           <input
             v-model="path"
             class="wsp-input"
-            placeholder="输入目录路径，例如 /workspace/my-project"
+            placeholder="输入本机目录的完整路径，例如 G:\\my-project"
             @keyup.enter="confirm"
           />
         </div>
@@ -50,11 +50,12 @@ const emit = defineEmits<{
   useDefault: [];
 }>();
 
-const path = ref(props.defaultPath || "/workspace");
+const path = ref(props.defaultPath || "");
 
 // 每次弹窗打开时重置输入框为默认路径，避免残留上次输入。
+// 不再兜底为 `/workspace`（本机不存在的容器占位路径）——为空即让用户显式输入。
 watch(() => props.visible, (v) => {
-  if (v) path.value = props.defaultPath || "/workspace";
+  if (v) path.value = props.defaultPath || "";
 });
 
 /** 确认：trim 后非空才向上回传路径。 */

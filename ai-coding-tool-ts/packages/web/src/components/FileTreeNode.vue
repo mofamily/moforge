@@ -24,7 +24,8 @@
 </template>
 
 <script setup lang="ts">
-import { useProjectStore, type ProjectFile } from "../stores/project";
+import { useProjectStore } from "../stores/project";
+import type { ProjectFile } from "../types/project";
 
 /**
  * 文件树节点 — 递归渲染单个文件/目录条目，按 depth 缩进。

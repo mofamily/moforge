@@ -103,12 +103,16 @@ export function useAgent() {
    * @returns 当前会话 id
    */
   async function ensureSessionId(): Promise<string> {
+    // 兜底工作目录：取本机真实默认目录（后端 /default-workspace），
+    // 替代历史上不存在的 `/workspace` 占位路径，避免文件读取全空。
+    const fallbackWs = projectStore.rootPath || (await projectStore.fetchDefaultWorkspace());
+
     let sessionId = sessionStore.activeSessionId;
     if (!sessionId) {
       const provider = settingsStore.activeProvider;
       const session = await sessionStore.createSession(
         `会话 ${(sessionStore.sessions.length || 0) + 1}`,
-        projectStore.rootPath || "/workspace",
+        fallbackWs,
         provider?.model || "unknown",
       );
       sessionId = session.id;
@@ -117,7 +121,7 @@ export function useAgent() {
     projectStore.setSessionId(sessionId);
 
     // 始终用新 session 重新关联工作空间，确保后端 workspaceMap 收录本 session
-    const wsPath = projectStore.rootPath || "/workspace";
+    const wsPath = projectStore.rootPath || fallbackWs;
     try {
       const initRes = await fetch("/api/project/init", {
         method: "POST",
@@ -284,6 +288,14 @@ export function useAgent() {
             });
           }
           break;
+        case "thinking":
+          // §H2：chat 期实时推理流 → 累积进对话气泡；plan/step 期推理 → 累积进右栏任务面板（G1）
+          if (msg.phase === "chat") {
+            if (msg.content) chatStore.appendThinking(assistantId, msg.content);
+          } else {
+            taskStore.setThinking(msg.phase || "step", msg.content || "", msg.stepId);
+          }
+          break;
         case "text":
           // 问题1/§4.1：第一个真实文本 chunk 到达，清掉规划占位状态（对话区已有正文，不再需要「思考线」）
           sharedPlanningStatus.value = "";
@@ -315,6 +327,12 @@ export function useAgent() {
             if (stepId) {
               timelineStore.startToolCall(stepId, tcId, tName, msg.params);
             }
+            // §H2：把工具调用写进助手消息本体，对话气泡内联展示（替代 3s 消失的死路径）
+            chatStore.addMessageToolCall(assistantId, {
+              id: tcId,
+              name: tName,
+              args: JSON.stringify(msg.params ?? {}),
+            });
           }
           break;
         case "tool_end":
@@ -388,10 +406,6 @@ export function useAgent() {
               status: s.status || "pending",
             })));
           }
-          break;
-        case "thinking":
-          // G1 深度思考/规划推理：phase='plan' 累积到 'plan' 键，phase='step' 累积到 stepId 键（§4.3.5）
-          taskStore.setThinking(msg.phase || "step", msg.content || "", msg.stepId);
           break;
         case "interrupt":
           // HITL 统一中断-恢复（§4.6）：存入 store 由 InterruptCard 渲染，用户操作后回传 interrupt_result
@@ -532,9 +546,33 @@ export function useAgent() {
           projectStore.loadFileTree();
           // §18.7 N2：通知「变更记录」面板同步刷新 git 状态（原先只刷左列文件树，变更记录不更新）
           projectStore.bumpChangesVersion();
-          if (msg.filePath) {
-            projectStore.loadFileContent(msg.filePath);
+          if (msg.path) {
+            projectStore.loadFileContent(msg.path);
           }
+          // §6.3/§6.10:累积文件改动供 Inline Diff 逐条 accept/reject
+          if (msg.path && msg.diff != null) {
+            taskStore.addFileDiff({
+              path: msg.path,
+              operation: msg.operation || 'modify',
+              oldContent: msg.oldContent || '',
+              newContent: msg.newContent || '',
+              diff: msg.diff,
+              additions: msg.additions || 0,
+              deletions: msg.deletions || 0,
+            });
+          }
+          break;
+        case "cost_update":
+          // §10.7 成本透明:累积成本标签
+          taskStore.setCost({
+            inputTokens: msg.inputTokens || 0,
+            outputTokens: msg.outputTokens || 0,
+            estimatedCostUsd: msg.estimatedCostUsd || 0,
+          });
+          break;
+        case "stuck_warning":
+          // §10.7 停滞告警
+          taskStore.setStuckWarning(msg.message || "任务可能卡死");
           break;
         case "trust_list":
           // 信任管理面板数据回传（§4.8.2）
@@ -760,6 +798,14 @@ export function useAgent() {
     currentWS = createChatWS(sessionId);
     currentWS.onEvent((msg: WSMessage) => {
       switch (msg.type) {
+        case "thinking":
+          // §H2：断线重连续接时同样累积推理流（chat→气泡，plan/step→右栏）
+          if (msg.phase === "chat") {
+            if (msg.content) chatStore.appendThinking(assistantId, msg.content);
+          } else {
+            taskStore.setThinking(msg.phase || "step", msg.content || "", msg.stepId);
+          }
+          break;
         case "text":
           sharedPlanningStatus.value = "";
           if (!isRetryNoise(msg.content || "")) {
@@ -777,6 +823,14 @@ export function useAgent() {
               name: msg.toolName || "未知工具",
               status: needsApproval ? "awaiting_approval" : "running",
               params: msg.params,
+              riskLevel: msg.riskLevel || "safe",
+              requiresApproval: needsApproval,
+            });
+            // §H2：断线重连路径同样把工具调用写进消息本体
+            chatStore.addMessageToolCall(assistantId, {
+              id: tcId,
+              name: msg.toolName || "未知工具",
+              args: JSON.stringify(msg.params ?? {}),
             });
             if (msg.params) chatStore.appendContent(assistantId, `\n🔧 调用工具: ${msg.toolName || ""}\n`);
           }
@@ -784,7 +838,15 @@ export function useAgent() {
         case "tool_end":
           {
             activeToolStatus.value = "completed";
-            chatStore.updateActiveToolCall(msg.toolCallId || "", { status: "completed", result: msg.result });
+            chatStore.updateActiveToolCall(msg.toolCallId || "", { status: "success", result: msg.result });
+            // §H2：断线重连路径同样把工具结果写进消息本体（主路径已有，这里补齐）
+            const result = msg.result as ToolResult | undefined;
+            const success = result?.success !== false;
+            chatStore.addToolResult(assistantId, msg.toolName || "", {
+              success,
+              output: success ? (typeof result?.output === "string" ? result.output : undefined) : undefined,
+              error: success ? undefined : (typeof result?.error === "string" ? result.error : (typeof result?.output === "string" ? result.output : undefined)),
+            }, msg.toolCallId ? { toolCallId: msg.toolCallId } : undefined);
             activeToolName.value = "";
             activeToolStatus.value = "";
           }
@@ -850,7 +912,28 @@ export function useAgent() {
         case "file_changed":
           projectStore.loadFileTree();
           projectStore.bumpChangesVersion();
-          if (msg.filePath) projectStore.loadFileContent(msg.filePath);
+          if (msg.path) projectStore.loadFileContent(msg.path);
+          if (msg.path && msg.diff != null) {
+            taskStore.addFileDiff({
+              path: msg.path,
+              operation: msg.operation || 'modify',
+              oldContent: msg.oldContent || '',
+              newContent: msg.newContent || '',
+              diff: msg.diff,
+              additions: msg.additions || 0,
+              deletions: msg.deletions || 0,
+            });
+          }
+          break;
+        case "cost_update":
+          taskStore.setCost({
+            inputTokens: msg.inputTokens || 0,
+            outputTokens: msg.outputTokens || 0,
+            estimatedCostUsd: msg.estimatedCostUsd || 0,
+          });
+          break;
+        case "stuck_warning":
+          taskStore.setStuckWarning(msg.message || "任务可能卡死");
           break;
         case "interrupt":
           if (msg.interruptId) {

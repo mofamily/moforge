@@ -6,21 +6,24 @@
     <div v-if="sessionStore.switchError" class="ft-error">
       {{ sessionStore.switchError }}
     </div>
-    <div class="ft-workspace" v-if="!projectStore.rootPath || projectStore.rootPath">
+    <div class="ft-workspace" v-if="true">
       <input
         class="ft-ws-input"
         v-model="workspaceInput"
         type="text"
-        placeholder="输入工作空间目录路径..."
+        placeholder="粘贴工作空间目录路径，如 D:\my-project"
         @keyup.enter="setWorkspace"
       />
       <button class="ft-ws-btn" @click="setWorkspace" :disabled="!workspaceInput.trim()">确认</button>
-      <button class="ft-ws-btn ft-ws-refresh" @click="refreshFiles" title="刷新文件列表">&#x21bb;</button>
+      <button class="ft-ws-btn ft-ws-refresh" @click="refreshFiles" title="刷新文件列表">↻</button>
     </div>
     <div class="ft-list">
-      <div v-if="!projectStore.rootPath" class="ft-empty">
-        <p>请在上方输入或选择工作空间目录</p>
-        <button class="ft-default-btn" @click="createDefaultWorkspace">使用默认工作区</button>
+      <!-- 空态：从未选过工作目录 — 禁止"猜"一个不存在的路径，必须显式选择 -->
+      <div v-if="!projectStore.rootPath" class="ft-empty ft-empty-prompt">
+        <div class="ft-empty-icon">📁</div>
+        <p class="ft-empty-strong">请先选择工作空间目录</p>
+        <p class="ft-empty-tip">把项目根目录的完整路径粘到上方输入框，或点下方按钮可视化选择。</p>
+        <button class="ft-empty-btn" @click="emit('request-picker')">选择工作目录…</button>
       </div>
       <div v-else-if="projectStore.files.length === 0" class="ft-empty">
         <p>当前展示为空</p>
@@ -45,9 +48,11 @@ import FileTreeNode from "./FileTreeNode.vue";
 /**
  * FileTree —— 工作空间文件树组件（侧边栏用）。
  * 职责：展示当前工作目录的文件树（递归渲染 FileTreeNode），
- * 提供工作空间路径输入、刷新、使用默认工作区等入口。
- * 文件树内容来源为 projectStore（已隐藏 .git / node_modules 等目录并限制层级）。
+ * 提供工作空间路径输入、刷新入口；不再提供"使用默认工作区"（/workspace
+ * 在本机根本不存在，是后端容器占位符）。
  */
+
+const emit = defineEmits<{ 'request-picker': [] }>();
 
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
@@ -72,24 +77,18 @@ async function setWorkspace() {
   workspaceInput.value = projectStore.rootPath || path;
 }
 
-/** 一键使用默认工作区 /workspace。 */
-async function createDefaultWorkspace() {
-  const defaultPath = "/workspace";
-  await projectStore.setWorkspace(defaultPath);
-  workspaceInput.value = projectStore.rootPath || defaultPath;
-}
-
-onMounted(() => {
+onMounted(async () => {
   const sid = sessionStore.activeSessionId;
-  // 进入时先加载项目信息；若已有工作目录则展示文件树，否则回退到默认工作区。
-  projectStore.loadProjectInfo(sid || undefined).then(() => {
-    if (projectStore.rootPath) {
-      workspaceInput.value = projectStore.rootPath;
-      projectStore.loadFileTree();
-    } else {
-      createDefaultWorkspace();
-    }
-  });
+  // 进入时先加载项目信息。
+  // - 已有工作目录 → 展示文件树
+  // - 没有工作目录 → 通知父组件弹 WorkspacePicker 强制选择（不再自动兜底 /workspace 这种本机不存在的占位符）
+  const info = await projectStore.loadProjectInfo(sid || undefined);
+  if (!projectStore.rootPath) {
+    emit('request-picker');
+    return;
+  }
+  workspaceInput.value = projectStore.rootPath;
+  await projectStore.loadFileTree();
 });
 </script>
 

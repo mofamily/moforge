@@ -18,7 +18,13 @@
         <span class="wl-icon">&#x1f4c1;</span>
         <div class="wl-body">
           <span class="wl-name">{{ ws.name || ws.projectPath?.split("/").pop() || "未命名" }}</span>
+          <!-- 两层目录展示（§2.5）：层1 = 项目工作根（agent 绑定）；层2 = 任务隔离子目录 -->
           <span class="wl-path" :title="ws.projectPath">{{ ws.projectPath || "默认路径" }}</span>
+          <span
+            v-if="ws.workspaceDir && ws.workspaceDir !== ws.projectPath"
+            class="wl-path wl-taskdir"
+            :title="ws.workspaceDir"
+          >└ {{ ws.workspaceDir.replace(/\\/g, "/").split("/").filter(Boolean).pop() }}</span>
         </div>
         <span class="wl-count">{{ ws.messageCount ?? 0 }}</span>
         <button
@@ -334,6 +340,12 @@ onUnmounted(stopAutoRefresh);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 层2 任务隔离子目录（两层目录展示，§2.5）：弱化次级信息 */
+.wl-taskdir {
+  opacity: 0.75;
+  font-size: 9px;
 }
 
 .wl-count {
