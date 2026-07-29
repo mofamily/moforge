@@ -4,6 +4,7 @@
       :width="sidebarWidth"
       :collapsed="sidebarCollapsed"
       @new-task="createModalVisible = true"
+      @request-picker="workspacePickerOpen = true"
     />
 
     <div class="resize-handle" v-if="!sidebarCollapsed" @mousedown="startResize('sidebar', $event)" />
@@ -35,6 +36,9 @@
       :file-path="projectStore.selectedFile || ''"
       @close="projectStore.selectedFile = null"
     />
+    <!-- 启动时若无 rootPath → FileTree emit('request-picker') 触发自动弹窗，强制用户选择工作目录。
+         避免之前硬编码 /workspace（本机不存在的容器路径）作为占位符导致所有文件读取打空。 -->
+    <WorkspacePicker v-model:visible="workspacePickerOpen" :default-path="projectStore.defaultWorkspace || projectStore.rootPath" />
 
     <ContextMenu ref="ctxMenuRef" :items="ctxItems" @select="handleCtxSelect" />
 
@@ -60,6 +64,7 @@ import FilePreviewModal from "./components/FilePreviewModal.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import CreateTaskModal from "./components/CreateTaskModal.vue";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu.vue";
+import WorkspacePicker from "./components/WorkspacePicker.vue";
 import StatusBar from "./components/StatusBar.vue";
 import { useChatStore } from "./stores/chat";
 import { useSettingsStore } from "./stores/settings";
@@ -88,6 +93,7 @@ const agent = useAgent();
 provide("hitlInlineInChat", true);
 
 const createModalVisible = ref(false);
+const workspacePickerOpen = ref(false); // 工作目录选择器（强制弹，禁 /workspace 兜底）
 const selectedTaskId = ref<string>();
 const ctxMenuRef = ref<InstanceType<typeof ContextMenu>>();
 const ctxTargetId = ref<string>();
@@ -249,6 +255,14 @@ onMounted(async () => {
   // 启动若无激活会话，自动切到最近更新的一个，避免刷新后对话区空白（用户反馈：会话记录不展示）
   if (!sessionStore.activeSessionId && sessionStore.sessions.length) {
     await sessionStore.switchSession(sessionStore.sessions[0].id);
+  }
+  // 强制定位工作目录：loadProjectInfo 完成后若 rootPath 仍空，弹 WorkspacePicker 让用户必选
+  // （避免 /workspace 这种后端容器占位符被自动绑定到本机导致所有文件读取打空）
+  // 先拿到本机真实默认目录作为选择器默认值，提升可用性
+  await projectStore.fetchDefaultWorkspace();
+  await projectStore.loadProjectInfo(sessionStore.activeSessionId || undefined);
+  if (!projectStore.rootPath) {
+    workspacePickerOpen.value = true;
   }
   // 清理刷新后残留的无效任务（D3 / D17）
   cleanupInvalidTasks();

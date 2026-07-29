@@ -48,7 +48,7 @@
           </el-icon>
         </div>
         <div v-show="!filesCollapsed" class="sb-section-body">
-          <FileTree />
+          <FileTree @request-picker="$emit('request-picker')" />
         </div>
       </div>
     </div>
@@ -73,6 +73,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   newTask: [];
+  'request-picker': [];
 }>();
 
 const sessionStore = useSessionStore();

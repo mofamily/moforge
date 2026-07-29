@@ -14,7 +14,13 @@ export default defineConfig({
     Components({ resolvers: [ElementPlusResolver()] }),
   ],
   resolve: { alias: { "@": resolve(import.meta.dirname, "src") } },
-  optimizeDeps: { include: ["monaco-editor"] },
+  // dev 临时：禁用整个 optimizeDeps 会让 element-plus 传递依赖 dayjs 缺 CJS interop 而炸（SyntaxError）。
+  // 解法：开启 optimizeDeps 同时把 monaco-editor 排除（之前 4 分钟卡死就是它在拖累），其他 dep 走 esbuild 预打包。
+  // monaco 的 ?worker 入口不能放 include（esbuild 会 "cannot be marked as external"），通过 exclude 让它走原始路径。
+  optimizeDeps: {
+    include: ["vue", "pinia", "element-plus", "dayjs"],
+    exclude: ["monaco-editor"],
+  },
   worker: { format: "es" },
   root: __dirname,
   server: {
@@ -23,8 +29,8 @@ export default defineConfig({
     host: "0.0.0.0",
     allowedHosts: true,
     proxy: {
-      "/api": { target: "http://localhost:3001", changeOrigin: true },
-      "/ws":  { target: "ws://localhost:3001", ws: true },
+      "/api": { target: "http://localhost:3009", changeOrigin: true },
+      "/ws":  { target: "ws://localhost:3009", ws: true },
     },
   },
   build: {

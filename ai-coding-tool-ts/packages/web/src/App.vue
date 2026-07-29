@@ -115,6 +115,10 @@ import TaskPanel from "./components/TaskPanel.vue";
 import AppV2 from "./AppV2.vue";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
+import { useShortcuts } from "./composables/useShortcuts";
+
+// 全局快捷键（§10.6）：Esc 取消 / Ctrl+. 折叠 / Ctrl+R 重放 / Ctrl+Enter 标注
+useShortcuts();
 
 const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
