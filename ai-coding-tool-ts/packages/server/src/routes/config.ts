@@ -112,7 +112,7 @@ async function saveSettings(settings: WebSettings): Promise<void> {
   await writeFile(WEB_CONFIG_FILE, JSON.stringify(settings, null, 2), "utf-8");
 }
 
-const router = Router();
+const router: Router = Router();
 
 /**
  * GET / — 读取当前设置。

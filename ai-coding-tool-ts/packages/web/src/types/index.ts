@@ -17,4 +17,4 @@ export * from "./task";
 export * from "./project";
 
 // 便捷 re-export：core 权威类型（前端组件常用，避免各处直接依赖包内部路径）
-export type { TaskPlanStep, TaskSummary, InterruptResponse } from "@ai-tool/core";
+export type { InterruptResponse } from "@ai-tool/core";

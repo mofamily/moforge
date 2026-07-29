@@ -8,7 +8,7 @@
 import { Router, Request, Response } from "express";
 import { getSessionManager, type SessionMeta } from "@ai-tool/core";
 
-const router = Router();
+const router: Router = Router();
 
 /**
  * GET / — 列出全部会话。

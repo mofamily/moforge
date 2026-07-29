@@ -7,7 +7,7 @@
 import { Router, Request, Response } from "express";
 import { listProviders } from "@ai-tool/core";
 
-const router = Router();
+const router: Router = Router();
 
 /**
  * GET / — 列出所有内置支持的 LLM 供应商。

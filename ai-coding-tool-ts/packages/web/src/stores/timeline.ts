@@ -9,14 +9,6 @@ import type {
   TimelineItem,
 } from "../types/timeline";
 
-// 视图类型已拆分至 ../types/timeline，此处 re-export 保持旧导入路径兼容
-export type {
-  TimelineMessageItem,
-  TimelineToolCallItem,
-  TimelineStepItem,
-  TimelineItem,
-} from "../types/timeline";
-
 /** 步骤分隔标记（不可见字符包裹），用于从结构化消息中切分各步骤文本 */
 const STEP_BOUNDARY = "\u2063STEP\u2063";
 /** 摘要分隔标记，用于从结构化消息中切分尾部总结 */

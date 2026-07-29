@@ -24,8 +24,14 @@ export interface SessionInfo {
   name: string;
   /** 使用的模型 */
   model: string;
-  /** 绑定的项目目录路径 */
+  /** 绑定的项目目录路径（层1：agent 绑定层） */
   projectPath: string;
+  /** 任务隔离子目录（层2：运行时隔离），空串=旧会话回退 projectPath */
+  workspaceDir?: string;
+  /** 绑定的目录级 agent ID（B 预留） */
+  agentId?: string;
+  /** agent 类型（B 预留，默认 default） */
+  agentType?: "default" | "worker" | "planner";
   /** 消息条数 */
   messageCount: number;
   /** 创建时间（ISO 字符串） */
@@ -100,7 +106,17 @@ export interface WSMessage {
     /** 进度占位（问题1/§4.1）：规划等无 text 阶段下发，避免对话区长时间空白 */
     | "progress"
     /** 心跳保活（问题1/§4.1）：长 LLM 调用期间每 5s 一次，前端据此更新「思考线」 */
-    | "heartbeat";
+    | "heartbeat"
+    /** 子任务起止（§4.9 并行/嵌套子任务泳道） */
+    | "subtask_start" | "subtask_end"
+    /** 工具入参增量流（§6.6 params 流式） */
+    | "tool_params_delta"
+    /** 工具执行进度（stdout/stderr/退出码增量，§6.6） */
+    | "tool_progress"
+    /** 成本透明（§10.7）：累计 token 与估算成本 */
+    | "cost_update"
+    /** 停滞告警（§10.7）：工具执行超阈值无进展 */
+    | "stuck_warning";
   /** 文本/错误信息内容 */
   content?: string;
   /** 简短标签（如 task_simple 事件的「简单任务已完成」） */
@@ -184,4 +200,54 @@ export interface WSMessage {
     /** 本次召回涉及的话题 */
     topics?: string[];
   };
+
+  // ── 子任务（subtask_start/end，§4.9） ──
+  /** 子任务 id */
+  subtaskId?: string;
+  /** 父步骤 id */
+  parentStepId?: string;
+  /** 子任务/工具名称 */
+  name?: string;
+  /** 嵌套深度 */
+  depth?: number;
+
+  // ── 工具流式（tool_params_delta / tool_progress，§6.6） ──
+  /** 工具入参增量文本 */
+  delta?: string;
+  /** 工具执行标准输出增量 */
+  stdout?: string;
+  /** 工具执行标准错误增量 */
+  stderr?: string;
+  /** 工具进程退出码 */
+  exitCode?: number;
+  /** 已输出行数（截断提示用） */
+  linesEmitted?: number;
+
+  // ── 成本透明（cost_update，§10.7） ──
+  /** 累计输入 token */
+  inputTokens?: number;
+  /** 累计输出 token */
+  outputTokens?: number;
+  /** 估算成本（USD） */
+  estimatedCostUsd?: number;
+
+  // ── 停滞告警（stuck_warning，§10.7） ──
+  /** 已停滞秒数 */
+  stuckSeconds?: number;
+
+  // ── 文件变更（file_changed，§6.10 携带真实 unified diff 供 Inline Diff 逐条 accept/reject） ──
+  /** 变更文件路径（相对工作区） */
+  path?: string;
+  /** 变更类型 */
+  operation?: 'create' | 'modify' | 'delete';
+  /** 变更前内容 */
+  oldContent?: string;
+  /** 变更后内容 */
+  newContent?: string;
+  /** unified diff 文本 */
+  diff?: string;
+  /** 新增行数 */
+  additions?: number;
+  /** 删除行数 */
+  deletions?: number;
 }

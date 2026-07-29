@@ -10,9 +10,6 @@ import { ref, computed } from "vue";
 import type { ActiveToolCall, PendingConfirmation, ChatInputImage } from "../types";
 import type { ChatMessage } from "../types/chat";
 
-// 视图类型已拆分至 ../types/chat，此处 re-export 保持旧导入路径兼容
-export type { ChatMessage } from "../types/chat";
-
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
   const isStreaming = ref(false);

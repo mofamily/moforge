@@ -10,8 +10,14 @@ export interface SessionInfo {
   name: string;
   /** 该会话绑定的模型 */
   model: string;
-  /** 绑定的本地项目路径 */
+  /** 绑定的本地项目路径（层1：agent 绑定层，一个目录一个 agent） */
   projectPath: string;
+  /** 任务隔离子目录（层2：运行时隔离）；空/缺省 = 旧会话回退 projectPath */
+  workspaceDir?: string;
+  /** 绑定的目录级 agent ID（B 预留） */
+  agentId?: string;
+  /** agent 类型（B 预留，默认 default） */
+  agentType?: "default" | "worker" | "planner";
   /** 累计消息数（用于侧边栏快速展示） */
   messageCount: number;
   /** 创建时间（ISO 字符串） */
@@ -26,9 +32,12 @@ export interface SessionInfo {
 export const sessionApi = {
   /** 获取全部会话列表 */
   list: () => api.get<SessionInfo[]>("/workspaces"),
-  /** 创建新会话，可指定名称、项目路径与模型 */
-  create: (data: { name: string; projectPath?: string; model?: string }) =>
+  /** 创建新会话，可指定名称、项目路径与模型；workspaceDir 缺省由后端按 项目根+时间+slug 懒生成 */
+  create: (data: { name: string; projectPath?: string; model?: string; workspaceDir?: string }) =>
     api.post<SessionInfo>("/workspaces", data),
+  /** 在系统文件管理器中打开目录（层1/层2 均可） */
+  openInExplorer: (path: string) =>
+    api.post<{ ok: boolean; path: string }>("/project/open-in-explorer", { path }),
   /**
    * 按目录打开工作区（幂等）：该目录已有会话则复用最近一个，否则新建。
    * 返回体附带 `reused` 标记，用于前端区分"切换到已有"还是"新建"。

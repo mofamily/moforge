@@ -3,9 +3,6 @@ import { ref, computed } from "vue";
 import type { TaskPlanStep, TaskSummary } from "@ai-tool/core";
 import type { TaskStepItem, TaskPlanItem, InterruptView } from "../types/task";
 
-// 视图类型已拆分至 ../types/task，此处 re-export 保持旧导入路径兼容
-export type { TaskStepItem, TaskPlanItem, PlanConfirmData, InterruptView } from "../types/task";
-
 /**
  * 任务（计划）Store — 维护当前 Agent 任务的计划与步骤列表、暂停状态、
  * 进度以及计划确认弹窗数据，是任务面板的数据源。

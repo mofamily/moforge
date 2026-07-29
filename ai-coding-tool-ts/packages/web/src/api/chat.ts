@@ -1,5 +1,5 @@
 import type { WSMessage } from "../types";
-import type { ChatMessage } from "../stores/chat";
+import type { ChatMessage } from "../types/chat";
 
 /**
  * 发送聊天消息后服务器的即时响应（仅表示已受理，不等于生成完成）。

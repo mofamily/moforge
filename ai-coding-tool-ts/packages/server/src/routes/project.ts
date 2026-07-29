@@ -8,7 +8,7 @@ import { Router, Request, Response } from "express";
 import { readdir, stat, readFile } from "fs/promises";
 import { join, resolve } from "path";
 
-const router = Router();
+const router: Router = Router();
 
 // 工作空间根目录：固定为后端启动时的进程工作目录，作为所有文件访问的安全边界
 const WORKSPACE_PATH = process.cwd();

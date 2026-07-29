@@ -3,9 +3,6 @@ import { ref, computed } from "vue";
 import { sessionApi } from "../api/session";
 import type { ProjectFile } from "../types/project";
 
-// 视图类型已拆分至 ../types/project，此处 re-export 保持旧导入路径兼容
-export type { FileStatus, FileChangeLite, ProjectFile } from "../types/project";
-
 /**
  * 项目（工作区）Store — 负责当前会话绑定项目的元信息、文件树、文件内容与增删改。
  *

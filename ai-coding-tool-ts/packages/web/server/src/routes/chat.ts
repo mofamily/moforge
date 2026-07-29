@@ -114,3 +114,88 @@ chatRouter.post("/cancel", (req, res) => {
   agentService.cancelAgent(sessionId);
   res.json({ sessionId, status: "cancelled" });
 });
+
+import * as fs from "fs";
+import * as nodePath from "path";
+import { applyAcceptedLines } from "@ai-tool/core";
+
+/**
+ * POST /apply-diff — Inline Diff 逐条 accept/reject 后写回文件（§6.10）。
+ * 前端把每条变更行的接受与否（accepted[]）传回，后端用 old/new 重建新内容并写盘。
+ */
+chatRouter.post("/apply-diff", async (req, res) => {
+  const { sessionId, path: relPath, oldContent, newContent, accepted } = req.body || {};
+  if (!sessionId || !relPath) return res.status(400).json({ error: "sessionId & path required" });
+  try {
+    const sess = sessionManager.getSessionMeta(sessionId);
+    // 两层目录模型（§2.4）：agent 运行根 = 任务子目录（层2），diff 相对路径以其为基准；旧会话回退层1
+    const workspace = sess?.workspaceDir?.trim() || sess?.projectPath || "";
+    const abs = nodePath.resolve(workspace, relPath);
+    const reconstructed = Array.isArray(accepted)
+      ? applyAcceptedLines(oldContent || "", newContent || "", accepted)
+      : (newContent || "");
+    fs.mkdirSync(nodePath.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, reconstructed, "utf-8");
+    res.json({ ok: true, path: relPath, length: reconstructed.length });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
+/** POST /thoughts — 保存一条思考标注（📌，§6.8）。 */
+chatRouter.post("/thoughts", (req, res) => {
+  const { sessionId, content, category, stepId } = req.body || {};
+  if (!sessionId || !content) return res.status(400).json({ error: "sessionId & content required" });
+  try {
+    sessionManager.saveThought(`th-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, sessionId, content, category || "general", stepId);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
+/** GET /thoughts?sessionId= — 读取思考标注列表。 */
+chatRouter.get("/thoughts", (req, res) => {
+  const sessionId = req.query.sessionId as string;
+  if (!sessionId) return res.status(400).json({ error: "sessionId required" });
+  try {
+    res.json(sessionManager.getThoughts(sessionId));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
+/** POST /thoughts/hide — 隐藏/显示某类思考（§10.1）。 */
+chatRouter.post("/thoughts/hide", (req, res) => {
+  const { id, hidden } = req.body || {};
+  if (!id) return res.status(400).json({ error: "id required" });
+  try {
+    sessionManager.setThoughtHidden(id, !!hidden);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
+/** GET /replay-events?sessionId= — 读取原始事件流（§10.4 层2 重放）。 */
+chatRouter.get("/replay-events", (req, res) => {
+  const sessionId = req.query.sessionId as string;
+  if (!sessionId) return res.status(400).json({ error: "sessionId required" });
+  try {
+    res.json(sessionManager.getAgentEvents(sessionId));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
+/** POST /tool-rerun — 单步重跑某工具（§6.7 ↻）。 */
+chatRouter.post("/tool-rerun", (req, res) => {
+  const { sessionId, toolName, params } = req.body || {};
+  if (!sessionId || !toolName) return res.status(400).json({ error: "sessionId & toolName required" });
+  try {
+    agentService.rerunTool(sessionId, toolName, params || {});
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
