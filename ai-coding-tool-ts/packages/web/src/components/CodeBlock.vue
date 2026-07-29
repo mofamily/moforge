@@ -83,37 +83,62 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** 纯前端正则语法高亮（非完整解析器，仅覆盖常见关键字/字面量），返回带 span 的 HTML */
-function highlightCode(code: string, lang: string): string {
-  const escaped = escapeHtml(code);
+/**
+ * 纯前端零依赖语法高亮（单遍 tokenizer）。
+ *
+ * 相比早期「逐类正则 replace」的实现，这里用一条组合正则一次扫描，按 comment → string →
+ * number → keyword → 函数名 的优先级切分，避免了「字符串/注释里的关键字被误高亮」以及
+ * 「先包了 <span> 再被后一条正则二次替换」的嵌套破坏问题。覆盖 JS/TS/Java/Python/Go/Shell
+ * 常见语法：行注释(// 和 #)、块注释、单/双/反引号字符串、数字、关键字、布尔/null、函数调用名。
+ */
+const HL_KEYWORDS = new Set([
+  // 通用
+  "function", "func", "const", "let", "var", "return", "if", "elif", "else",
+  "for", "while", "do", "switch", "case", "break", "continue", "class",
+  "import", "export", "default", "from", "as", "async", "await", "try",
+  "catch", "except", "finally", "throw", "raise", "new", "this", "self",
+  "extends", "implements", "interface", "type", "enum", "struct", "public",
+  "private", "protected", "static", "final", "abstract", "void", "package",
+  "def", "lambda", "yield", "with", "in", "is", "not", "and", "or", "of",
+  "int", "float", "string", "str", "bool", "boolean", "number", "double",
+  "long", "char", "byte", "map", "list", "dict", "set", "go", "defer", "chan",
+]);
+const HL_LITERALS = new Set(["true", "false", "null", "nil", "None", "True", "False", "undefined", "NaN"]);
 
-  const keywords = [
-    "function", "const", "let", "var", "return", "if", "else", "for",
-    "while", "class", "import", "export", "default", "from", "async",
-    "await", "try", "catch", "throw", "new", "this", "extends", "interface",
-    "type", "enum", "public", "private", "protected", "static", "void",
-    "int", "string", "boolean", "number",
-  ];
+/** 组合词法正则（有序 alternation）：块注释 | 行注释 | 三种字符串 | 数字 | 标识符 */
+const HL_TOKEN_RE =
+  /(\/\*[\s\S]*?\*\/)|(\/\/[^\n]*|#[^\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d[\d_]*\.?\d*(?:[eE][+-]?\d+)?\b)|([A-Za-z_$][\w$]*)/g;
 
-  let result = escaped;
-  keywords.forEach((kw) => {
-    const re = new RegExp(`\\b(${kw})\\b`, "g");
-    result = result.replace(re, '<span class="kw">$1</span>');
-  });
-
-  result = result.replace(
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)/g,
-    '<span class="str">$1</span>'
-  );
-
-  result = result.replace(
-    /(\/\/.*$)/gm,
-    '<span class="cm">$1</span>'
-  );
-
-  result = result.replace(/\b(\d+\.?\d*)\b/g, '<span class="num">$1</span>');
-
-  return result;
+function highlightCode(code: string, _lang: string): string {
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  HL_TOKEN_RE.lastIndex = 0;
+  while ((m = HL_TOKEN_RE.exec(code)) !== null) {
+    // 输出上一 token 到本 token 之间的原样文本（转义）
+    if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+    const [full, block, line, strv, num, ident] = m;
+    if (block || line) {
+      out += `<span class="cm">${escapeHtml(full)}</span>`;
+    } else if (strv) {
+      out += `<span class="str">${escapeHtml(full)}</span>`;
+    } else if (num) {
+      out += `<span class="num">${escapeHtml(full)}</span>`;
+    } else if (ident) {
+      if (HL_KEYWORDS.has(ident)) out += `<span class="kw">${ident}</span>`;
+      else if (HL_LITERALS.has(ident)) out += `<span class="lit">${ident}</span>`;
+      else {
+        // 函数调用名：标识符后紧跟 '('
+        const after = code[m.index + full.length];
+        out += after === "(" ? `<span class="fn">${ident}</span>` : escapeHtml(ident);
+      }
+    } else {
+      out += escapeHtml(full);
+    }
+    last = m.index + full.length;
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last));
+  return out;
 }
 
 async function copyCode(code: string) {
@@ -191,4 +216,6 @@ code {
 :deep(.str) { color: #a6e3a1; }
 :deep(.cm) { color: #6c7086; font-style: italic; }
 :deep(.num) { color: #fab387; }
+:deep(.lit) { color: #f38ba8; }
+:deep(.fn) { color: #89b4fa; }
 </style>

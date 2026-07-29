@@ -82,7 +82,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useAgent } from "../composables/useAgent";
-import type { InterruptView } from "../stores/task";
+import type { InterruptView } from "../types/task";
 
 /**
  * InterruptCard —— 统一的中断交互卡片（§4.6 / §4.4）。

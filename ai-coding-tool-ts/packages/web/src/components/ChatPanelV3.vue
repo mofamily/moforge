@@ -4,9 +4,9 @@
       <div class="cp-title">
         <el-icon><ChatDotRound /></el-icon>
         <span>{{ sessionStore.activeSessionId ? currentSessionName : "新对话" }}</span>
+        <!-- 问题7：状态徽章 — 移除重复的 WorkspaceIndicator（输入卡 toolbar 已显示 workspace 路径） -->
       </div>
       <div class="cp-actions">
-        <WorkspaceIndicator :path="projectStore.rootPath" :clickable="false" />
         <el-button text size="small" :icon="Clock" :type="historyOpen ? 'primary' : 'default'" @click="historyOpen = !historyOpen">
           聊天记录
         </el-button>
@@ -16,7 +16,15 @@
 
     <div class="cp-body">
       <div class="cp-messages" ref="scrollRef" @scroll="onScroll" @keydown="onKeydown" tabindex="0">
-        <div v-if="!chatStore.messages.length" class="cp-empty">
+        <!-- 问题6：浮动进度条（仅运行时出现）— 不挤占消息流，位置贴右下，不打断翻看历史 -->
+        <transition name="cp-fade">
+          <div v-if="agent.isRunning.value" class="cp-running-hint" :title="agent.error?.value || 'Agent 正在执行任务'">
+            <el-icon class="is-loading"><Loading /></el-icon>
+            <span>{{ agent.error?.value ? '执行出错' : 'Agent 正在执行…' }}</span>
+          </div>
+        </transition>
+
+        <div v-if="!chatStore.messages.length && !agent.isRunning.value" class="cp-empty">
           <el-icon :size="40"><ChatDotRound /></el-icon>
           <p>开始与 WorkBuddy 对话吧</p>
           <span>输入需求，Agent 会自动规划任务、调用工具并完成编码。</span>
@@ -54,10 +62,6 @@
           </template>
         </div>
 
-        <div v-if="agent.isRunning.value" class="cp-running-hint">
-          <el-icon class="is-loading"><Loading /></el-icon> Agent 正在执行…
-        </div>
-
         <!-- 问题3/§4.3：HITL 中断卡在对话区渲染 — 用户无需翻右栏/右下浮窗即可确认 -->
         <InterruptCard
           v-if="taskStore.pendingInterrupt"
@@ -65,12 +69,8 @@
           class="cp-interrupt-inline"
         />
 
-        <!-- 问题12/§4.12：对话区内联步骤视图 — 最近 5 步进度，用户无需翻右栏 -->
-        <InlineStepView
-          v-for="step in recentSteps"
-          :key="step.id"
-          :step="step"
-        />
+        <!-- §4.1 主对话流任务卡：「思考 → 步骤 → 命令」递归可视链（取代 InlineStepView 弱点） -->
+        <TaskCard />
 
         <!-- 问题13/§4.13：浮动跳顶/跳底按钮（仅需要时出现，smooth scroll） -->
         <transition name="cp-fade">
@@ -115,7 +115,7 @@
     <ConfirmDialog @approve="onApprove" @cancel="onCancel" />
     <WorkspacePicker
       :visible="workspacePickerVisible"
-      :default-path="projectStore.rootPath || '/workspace'"
+      :default-path="projectStore.defaultWorkspace || projectStore.rootPath"
       @close="workspacePickerVisible = false"
       @confirm="(p: string) => onPickWorkspace(p)"
       @use-default="onUseDefaultWorkspace"
@@ -135,9 +135,8 @@ import TaskInputCard from "./TaskInputCard.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import WorkspacePicker from "./WorkspacePicker.vue";
 import ExportDialog from "./ExportDialog.vue";
-import WorkspaceIndicator from "./WorkspaceIndicator.vue";
 import InterruptCard from "./InterruptCard.vue";
-import InlineStepView from "./InlineStepView.vue";
+import TaskCard from "./TaskCard.vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useProjectStore } from "../stores/project";
@@ -198,15 +197,6 @@ const currentSessionName = computed(() => {
 const activeToolCalls = computed(() =>
   chatStore.activeToolCalls.map((t) => ({ id: t.id, name: t.name, status: t.status }))
 );
-
-/** 问题12/§4.12：对话区内联步骤 — 最近 5 步（执行中+刚完成），避免对话区被刷满 */
-const recentSteps = computed(() => {
-  const steps = taskStore.steps;
-  // 优先显示 running，其次最近完成的，最多 5 步
-  const running = steps.filter((s) => s.status === "running");
-  const recent = steps.filter((s) => s.status !== "running" && s.status !== "pending").slice(-5);
-  return [...running, ...recent].slice(-5);
-});
 
 /** 问题13/§4.13：滚动事件 — 记录贴底状态 + 控制跳顶/跳底按钮显隐 */
 function onScroll() {
@@ -274,10 +264,11 @@ async function onPickWorkspace(path: string) {
   await projectStore.setWorkspace(path);
 }
 
-/** 使用默认工作目录 */
+/** 使用默认工作目录（本机真实默认目录，替代不存在的 /workspace） */
 async function onUseDefaultWorkspace() {
   workspacePickerVisible.value = false;
-  await projectStore.setWorkspace(projectStore.rootPath || "/workspace");
+  const def = projectStore.defaultWorkspace || (await projectStore.fetchDefaultWorkspace());
+  if (def) await projectStore.setWorkspace(def);
 }
 
 /** 输入卡暂未实现的辅助按钮（M2，§18.6.7）：保留 stub，文案改为「即将支持」避免误导用户以为已可用 */
@@ -330,11 +321,19 @@ function scrollToMessage(messageId: string) {
 .cp-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 20px;
+  padding: 20px 20px 16px;
   min-width: 0;
+  /* 问题3：让消息流贴底 — 没有特殊占位元素时，靠 justify-content 把现有消息
+     压到 cp-input 上方。空态时 .cp-empty 自己 flex:1 + justify-content:center
+     居中显示引导文案，两种状态互不干扰。 */
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
 }
 .cp-empty {
-  height: 100%;
+  /* 问题2：撑满剩余 msgs 高度并居中内容 — 让输入框贴底的同时，引导文案视觉上居中而非贴顶。
+     flex:1 把 empty 撑满 cp-messages 的剩余高度，justify-content:center 让内容垂直居中。 */
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -342,6 +341,8 @@ function scrollToMessage(messageId: string) {
   gap: 8px;
   color: var(--text-muted);
   text-align: center;
+  max-width: 420px;
+  margin: 0 auto;
 }
 .cp-empty p {
   font-size: 16px;
@@ -397,12 +398,22 @@ function scrollToMessage(messageId: string) {
   border-radius: 4px;
 }
 .cp-running-hint {
-  display: flex;
+  /* 问题6：浮动进度条 — 贴 cp-messages 右上角，不挤占消息流。点击可跳转到底部。 */
+  position: sticky;
+  top: 0;
+  align-self: flex-end;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
   color: var(--accent);
-  padding: 8px 0;
+  background: var(--bg-input);
+  border: 1px solid var(--accent);
+  padding: 4px 10px;
+  border-radius: 999px;
+  margin: -8px 0 8px auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  z-index: 5;
 }
 .cp-input {
   flex-shrink: 0;

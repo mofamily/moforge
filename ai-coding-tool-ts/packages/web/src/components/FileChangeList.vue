@@ -28,7 +28,7 @@
  * 渲染可滚动文件清单：状态徽标(M/A/D/R/?) + 文件名 + 相对路径 + ±行数；
  * 点击某一行上抛 select(文件路径)，由父组件触发单文件 diff 懒加载。
  */
-import type { FileChangeLite, FileStatus } from "../stores/project";
+import type { FileChangeLite, FileStatus } from "../types/project";
 
 const props = defineProps<{ files: FileChangeLite[] }>();
 defineEmits<{ select: [file: string] }>();

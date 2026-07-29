@@ -67,7 +67,7 @@
  * 关键 emits：toggle（请求收起）、jump（点击某条，携带消息 id 供父滚动定位）。
  */
 import { ref, computed, watch } from "vue";
-import type { ChatMessage } from "../stores/chat";
+import type { ChatMessage } from "../types/chat";
 import { useSessionStore } from "../stores/session";
 
 const props = defineProps<{

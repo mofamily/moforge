@@ -70,8 +70,8 @@
 import { computed, reactive, ref, watch } from "vue";
 import CodeBlock from "./CodeBlock.vue";
 import ToolCallCard from "./ToolCallCard.vue";
-import type { ChatMessage } from "../stores/chat";
-import type { TimelineItem, TimelineMessageItem, TimelineStepItem } from "../stores/timeline";
+import type { ChatMessage } from "../types/chat";
+import type { TimelineItem, TimelineMessageItem, TimelineStepItem } from "../types/timeline";
 
 /**
  * 消息气泡（V1）— 统一渲染时间线条目：步骤节点渲染为可展开的步骤卡片

@@ -169,7 +169,7 @@ import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import TaskInputCard from "./TaskInputCard.vue";
 import ChatHistoryPanel from "./ChatHistoryPanel.vue";
 import ModelSelector from "./ModelSelector.vue";
-import type { ChatMessage } from "../stores/chat";
+import type { ChatMessage } from "../types/chat";
 import { useChatStore } from "../stores/chat";
 import { useAgent } from "../composables/useAgent";
 import type { ActiveToolCall } from "../types";

@@ -13,7 +13,7 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
 import { More, Refresh, CopyDocument } from "@element-plus/icons-vue";
-import type { ChatMessage } from "../stores/chat";
+import type { ChatMessage } from "../types/chat";
 
 /**
  * MessageActionMenu —— V3 助手消息操作菜单（FR 消息操作 / D5 重新生成）。

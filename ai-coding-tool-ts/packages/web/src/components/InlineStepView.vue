@@ -19,7 +19,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import type { TaskStepItem } from "../stores/task";
+import type { TaskStepItem } from "../types/task";
 
 /**
  * InlineStepView —— 对话区内联步骤视图（问题12/§4.12）。

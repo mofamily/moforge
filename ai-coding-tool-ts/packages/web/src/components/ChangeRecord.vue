@@ -65,7 +65,7 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from "vue";
 import { useProjectStore } from "../stores/project";
-import type { FileChangeLite } from "../stores/project";
+import type { FileChangeLite } from "../types/project";
 import FileChangeList from "./FileChangeList.vue";
 import FileDiffPanel from "./FileDiffPanel.vue";
 

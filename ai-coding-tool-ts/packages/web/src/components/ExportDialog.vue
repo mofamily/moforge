@@ -31,7 +31,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
-import type { ChatMessage } from "../stores/chat";
+import type { ChatMessage } from "../types/chat";
 
 /**
  * ExportDialog —— V3 对话导出弹窗（FR 导出）。

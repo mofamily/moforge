@@ -13,6 +13,16 @@
       </div>
       <div v-else class="markdown-body" v-html="renderedContent" />
 
+      <!-- §H2：真实 LLM 思考流（reasoning_content）折叠展示，默认展开 -->
+      <div v-if="thinkingText" class="thinking-block">
+        <div class="thinking-head" @click="thinkingOpen = !thinkingOpen">
+          <span class="thinking-caret">{{ thinkingOpen ? '▾' : '▸' }}</span>
+          <span class="thinking-label">💡 思考过程</span>
+          <span class="thinking-meta">{{ thinkingChars }} 字</span>
+        </div>
+        <pre v-if="thinkingOpen" class="thinking-text">{{ thinkingText }}</pre>
+      </div>
+
       <div v-if="msg.toolCalls?.length" class="tool-calls-section">
         <ToolCallCard
           v-for="tc in msg.toolCalls"
@@ -36,9 +46,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import ToolCallCard from "./ToolCallCardV2.vue";
-import type { ChatMessage } from "../stores/chat";
+import type { ChatMessage } from "../types/chat";
 import { renderMarkdown } from "../utils/markdown";
 
 /**
@@ -62,6 +72,13 @@ const props = defineProps<{
  * 渲染前已 escapeHtml + 链接白名单（仅 http(s)/mailto），防 XSS。
  */
 const renderedContent = computed(() => renderMarkdown(props.msg.content || ""));
+
+/** §H2：聚合本消息累积的推理流文本，提供折叠展示 */
+const thinkingOpen = ref(true);
+const thinkingText = computed(() =>
+  props.msg.thinking && props.msg.thinking.length ? props.msg.thinking.join("") : ""
+);
+const thinkingChars = computed(() => thinkingText.value.length);
 
 /** 把时间戳格式化为「刚刚 / N 分钟前 / N 小时前 / 月日 时分」的相对时间。 */
 function formatTime(ts: number) {
@@ -285,6 +302,54 @@ function getToolResult(toolName: string) {
 
 .assistant-block :deep(em) {
   color: var(--text-secondary);
+}
+
+/* §H2：推理流折叠块 */
+.thinking-block {
+  margin: var(--space-sm) 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  overflow: hidden;
+}
+.thinking-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.thinking-head:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+.thinking-caret {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.thinking-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.thinking-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.thinking-text {
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border);
 }
 
 .tool-calls-section {
