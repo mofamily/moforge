@@ -1,110 +1,39 @@
 <template>
   <div class="settings-overlay" @click.self="$emit('close')">
     <div class="settings-panel">
-      <div class="sp-header">
+      <header class="sp-header">
         <h3>设置</h3>
-        <button class="sp-close" @click="$emit('close')">X</button>
-      </div>
+        <button class="sp-close" @click="$emit('close')" aria-label="关闭">×</button>
+      </header>
+
       <div class="sp-body">
-        <section class="sp-section">
-          <h4 class="sp-section-title">模型配置</h4>
-          <div class="sp-field">
-            <label>当前模型</label>
-            <select v-model="activeProviderId" @change="handleProviderChange">
-              <option
-                v-for="p in settingsStore.settings.providers"
-                :key="p.id"
-                :value="p.id"
-              >
-                {{ p.name }} ({{ p.model }})
-              </option>
-            </select>
-          </div>
-          <div class="sp-field">
-            <label>API Key</label>
-            <input
-              type="password"
-              :value="currentProvider?.apiKey || ''"
-              @input="handleApiKeyChange"
-              placeholder="输入 API Key"
-            />
-          </div>
-          <div class="sp-field">
-            <label>Base URL</label>
-            <input
-              :value="currentProvider?.baseURL || ''"
-              @input="handleBaseURLChange"
-              placeholder="API 端点地址"
-            />
-          </div>
-        </section>
-        <section class="sp-section">
-          <h4 class="sp-section-title">Agent 配置</h4>
-          <div class="sp-field">
-            <label>最大对话轮数</label>
-            <input
-              type="number"
-              :value="settingsStore.settings.maxTurns"
-              @input="handleMaxTurnsChange"
-              min="5"
-              max="100"
-            />
-          </div>
-          <div class="sp-field">
-            <label>工具超时 (秒)</label>
-            <input
-              type="number"
-              :value="settingsStore.settings.toolTimeout"
-              @input="handleToolTimeoutChange"
-              min="30"
-              max="600"
-            />
-          </div>
-        </section>
-        <!-- 问题4/§4.4：权限预设档位 -->
-        <section class="sp-section">
-          <h4 class="sp-section-title">权限预设</h4>
-          <div class="sp-field">
-            <label>执行确认档位</label>
-            <select v-model="permissionPreset" @change="handlePresetChange">
-              <option value="autonomous">完全授权（只中断硬底线）</option>
-              <option value="balanced">常用授权（默认，删/推/重置需确认）</option>
-              <option value="cautious">保守模式（中危以上需确认）</option>
-              <option value="strict">全部确认（每个工具都问）</option>
-            </select>
-          </div>
-          <div class="sp-preset-hint">
-            <span v-if="permissionPreset === 'autonomous'">⚠️ 完全授权：仅 rm -rf / 改 SSH key / push 到 main 等硬底线操作会中断，其余自动执行。请确认风险。</span>
-            <span v-else-if="permissionPreset === 'balanced'">读写/搜索/创建自动；删除/推送/重启需确认。</span>
-            <span v-else-if="permissionPreset === 'cautious'">所有中危写操作 + 危险操作需确认。</span>
-            <span v-else>每个工具调用都需要你手动确认。</span>
-          </div>
-        </section>
-        <section class="sp-section">
-          <h4 class="sp-section-title">外观</h4>
-          <div class="sp-field">
-            <label>字体大小</label>
-            <input
-              type="number"
-              :value="settingsStore.settings.fontSize"
-              @input="handleFontSizeChange"
-              min="12"
-              max="20"
-            />
-          </div>
-        </section>
-        <section class="sp-section">
-          <h4 class="sp-section-title">用户记忆（问题6/§4.6）</h4>
-          <MemoryPanel />
-        </section>
+        <!-- 左侧分类菜单 -->
+        <nav class="sp-nav">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            class="sp-nav-item"
+            :class="{ active: activeTab === tab.id }"
+            @click="activeTab = tab.id"
+          >
+            <span class="sp-nav-icon">{{ tab.icon }}</span>
+            <span>{{ tab.label }}</span>
+          </button>
+        </nav>
+
+        <!-- 右侧内容区 -->
+        <main class="sp-content">
+          <component :is="activeComponent" />
+        </main>
       </div>
-      <div class="sp-footer">
+
+      <footer class="sp-footer">
         <span v-if="saveStatus === 'success'" class="sp-save-status success">设置已保存</span>
         <span v-if="saveStatus === 'error'" class="sp-save-status error">保存失败，请重试</span>
         <button class="sp-save-btn" @click="handleSave" :disabled="saving">
           {{ saving ? '保存中...' : '保存设置' }}
         </button>
-      </div>
+      </footer>
     </div>
   </div>
 </template>
@@ -112,96 +41,42 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
-import MemoryPanel from "./MemoryPanel.vue";
+
+import SettingsModelTab from "./SettingsModelTab.vue";
+import SettingsAgentTab from "./SettingsAgentTab.vue";
+import SettingsPermissionTab from "./SettingsPermissionTab.vue";
+import SettingsAppearanceTab from "./SettingsAppearanceTab.vue";
+import SettingsMemoryTab from "./SettingsMemoryTab.vue";
+import SettingsDataTab from "./SettingsDataTab.vue";
+import SettingsShortcutsTab from "./SettingsShortcutsTab.vue";
+import SettingsAboutTab from "./SettingsAboutTab.vue";
 
 /**
- * SettingsPanel —— 设置弹窗。
- * 职责：编辑模型配置（当前模型 / API Key / Base URL）、Agent 配置（最大对话轮数 / 工具超时）
- * 与外观（字体大小），并持久化到 localStorage 与后端（settingsStore.saveToServer）。
+ * SettingsPanel —— 设置主壳（左侧 220px 分类菜单 + 右侧动态内容）。
+ * 参考 WorkBuddy 设计：8 个分类 tab，每个分类单独子组件，避免之前 5 段堆一列
+ * 又窄又长的问题。
  */
 const emit = defineEmits<{ close: [] }>();
 
 const settingsStore = useSettingsStore();
 
-const activeProviderId = ref(settingsStore.settings.activeProvider);
+/** 分类菜单：图标 + 标签 + 对应子组件 */
+const tabs = [
+  { id: 'model',       icon: '🤖', label: '模型',     component: SettingsModelTab },
+  { id: 'agent',       icon: '🧠', label: 'Agent',   component: SettingsAgentTab },
+  { id: 'permission',  icon: '🔐', label: '权限',     component: SettingsPermissionTab },
+  { id: 'appearance',  icon: '🎨', label: '外观',     component: SettingsAppearanceTab },
+  { id: 'memory',      icon: '💾', label: '记忆',     component: SettingsMemoryTab },
+  { id: 'data',        icon: '📦', label: '数据',     component: SettingsDataTab },
+  { id: 'shortcuts',   icon: '⌨',  label: '快捷键',  component: SettingsShortcutsTab },
+  { id: 'about',       icon: 'ℹ️', label: '关于',     component: SettingsAboutTab },
+];
+
+const activeTab = ref<'model' | 'agent' | 'permission' | 'appearance' | 'memory' | 'data' | 'shortcuts' | 'about'>('model');
+const activeComponent = computed(() => tabs.find((t) => t.id === activeTab.value)?.component);
+
 const saving = ref(false);
 const saveStatus = ref<"" | "success" | "error">("");
-// 问题4/§4.4：权限预设档位
-const permissionPreset = ref(settingsStore.settings.permissionPreset || 'balanced');
-
-/** 切换权限档位：同步更新 execution.autoConfirm 组合（后端据此构建 AutoConfirmGate） */
-function handlePresetChange() {
-  settingsStore.settings.permissionPreset = permissionPreset.value;
-  // 映射预设到 autoConfirm 组合
-  switch (permissionPreset.value) {
-    case 'autonomous':
-      settingsStore.settings.execution.autoConfirmSafe = true;
-      settingsStore.settings.execution.autoConfirmDestructive = true; // 硬底线由 AutoConfirmGate 拦截
-      settingsStore.settings.execution.complexityThreshold = 10;
-      break;
-    case 'balanced':
-      settingsStore.settings.execution.autoConfirmSafe = true;
-      settingsStore.settings.execution.autoConfirmDestructive = false;
-      settingsStore.settings.execution.complexityThreshold = 5;
-      break;
-    case 'cautious':
-      settingsStore.settings.execution.autoConfirmSafe = false;
-      settingsStore.settings.execution.autoConfirmDestructive = false;
-      settingsStore.settings.execution.complexityThreshold = 1;
-      break;
-    case 'strict':
-      settingsStore.settings.execution.autoConfirmSafe = false;
-      settingsStore.settings.execution.autoConfirmDestructive = false;
-      settingsStore.settings.execution.complexityThreshold = 0;
-      break;
-  }
-}
-
-/** 当前选中的 Provider 配置对象。 */
-const currentProvider = computed(() =>
-  settingsStore.settings.providers.find((p) => p.id === activeProviderId.value)
-);
-
-/** 切换当前模型 Provider。 */
-function handleProviderChange() {
-  settingsStore.setActiveProvider(activeProviderId.value);
-}
-
-/** 修改 API Key：更新到当前 Provider。 */
-function handleApiKeyChange(e: Event) {
-  const target = e.target as HTMLInputElement;
-  const provider = currentProvider.value;
-  if (provider) {
-    settingsStore.updateProvider(provider.id, { apiKey: target.value });
-  }
-}
-
-/** 修改 Base URL：更新到当前 Provider。 */
-function handleBaseURLChange(e: Event) {
-  const target = e.target as HTMLInputElement;
-  const provider = currentProvider.value;
-  if (provider) {
-    settingsStore.updateProvider(provider.id, { baseURL: target.value });
-  }
-}
-
-/** 修改最大对话轮数（解析失败回退默认 30）。 */
-function handleMaxTurnsChange(e: Event) {
-  const target = e.target as HTMLInputElement;
-  settingsStore.updateSettings({ maxTurns: parseInt(target.value) || 30 });
-}
-
-/** 修改工具超时秒数（解析失败回退默认 120）。 */
-function handleToolTimeoutChange(e: Event) {
-  const target = e.target as HTMLInputElement;
-  settingsStore.updateSettings({ toolTimeout: parseInt(target.value) || 120 });
-}
-
-/** 修改字体大小（解析失败回退默认 14）。 */
-function handleFontSizeChange(e: Event) {
-  const target = e.target as HTMLInputElement;
-  settingsStore.updateSettings({ fontSize: parseInt(target.value) || 14 });
-}
 
 /** 保存：先写 localStorage 兜底，再同步到后端；成功后 800ms 自动关闭。 */
 async function handleSave() {
@@ -236,8 +111,9 @@ async function handleSave() {
 }
 
 .settings-panel {
-  width: 480px;
-  max-height: 80vh;
+  /* 跟截图 3 那样：宽 720-820，中等高；不让弹窗上下铺满 */
+  width: min(820px, 86vw);
+  height: min(640px, 80vh);
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -251,15 +127,15 @@ async function handleSave() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
-
 .sp-header h3 {
   font-size: 16px;
   font-weight: 600;
+  margin: 0;
 }
-
 .sp-close {
   background: none;
   border: 1px solid var(--border);
@@ -268,12 +144,12 @@ async function handleSave() {
   height: 28px;
   border-radius: 6px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 18px;
+  line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-
 .sp-close:hover {
   color: var(--text-primary);
   background: var(--bg-input);
@@ -281,63 +157,53 @@ async function handleSave() {
 
 .sp-body {
   flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* 左侧菜单 */
+.sp-nav {
+  width: 200px;
+  flex-shrink: 0;
+  padding: 12px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-secondary, var(--bg-primary));
   overflow-y: auto;
-  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-
-.sp-section {
-  margin-bottom: 20px;
-}
-
-.sp-section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 12px;
-}
-
-.sp-field {
-  margin-bottom: 12px;
-}
-
-.sp-field label {
-  display: block;
-  font-size: 13px;
+.sp-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
   color: var(--text-secondary);
-  margin-bottom: 4px;
-}
-
-.sp-field input,
-.sp-field select {
-  width: 100%;
-  padding: 8px 12px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-primary);
   font-size: 14px;
-  outline: none;
-  font-family: var(--font-sans);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s, color 0.15s;
+}
+.sp-nav-item:hover { background: var(--bg-input); color: var(--text-primary); }
+.sp-nav-item.active {
+  background: rgba(64, 158, 255, 0.12);
+  color: var(--accent);
+  font-weight: 500;
+}
+.sp-nav-icon { width: 18px; text-align: center; font-size: 15px; }
+
+/* 右侧内容 */
+.sp-content {
+  flex: 1;
+  padding: 20px 24px;
+  overflow-y: auto;
+  min-width: 0;
 }
 
-.sp-field input:focus,
-.sp-field select:focus {
-  border-color: var(--accent);
-}
-
-/* 问题4/§4.4：权限预设提示 */
-.sp-preset-hint {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 6px 10px;
-  background: var(--bg-input);
-  border-radius: var(--radius);
-  border-left: 3px solid var(--accent);
-}
-
+/* footer */
 .sp-footer {
   padding: 12px 20px;
   border-top: 1px solid var(--border);
@@ -345,21 +211,11 @@ async function handleSave() {
   justify-content: flex-end;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
-
-.sp-save-status {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.sp-save-status.success {
-  color: var(--success);
-}
-
-.sp-save-status.error {
-  color: var(--danger);
-}
-
+.sp-save-status { font-size: 13px; font-weight: 500; }
+.sp-save-status.success { color: var(--success); }
+.sp-save-status.error { color: var(--danger); }
 .sp-save-btn {
   background: var(--accent);
   color: var(--bg-tertiary);
@@ -371,13 +227,6 @@ async function handleSave() {
   cursor: pointer;
   transition: background var(--transition);
 }
-
-.sp-save-btn:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
-
-.sp-save-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
+.sp-save-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.sp-save-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 </style>
