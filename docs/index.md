@@ -23,6 +23,8 @@ docs/                              ← VitePress 项目根（本目录）
 │  ├─ zhipu-provider-integration/
 │  ├─ zvec-rag-integration/
 │  ├─ 任务步骤展示与历史回放修正/
+│  ├─ v2.1-会话工作目录与Agent架构/  v2.1 当前架构（需求梳理 + Agent 设计梳理）
+│  ├─ 迭代与审查记录/                 2026-07 迭代设计与多轮审查报告
 │  └─ design-conventions.md       文档规范（元文档）
 ├─ learn/                         学习文档（共享）
 ├─ dev/                           开发汇总（跨实现日志）
@@ -52,6 +54,22 @@ docs/                              ← VitePress 项目根（本目录）
 | zhipu-provider-integration/design.md | design/zhipu-provider-integration/ | 智谱 provider 集成设计 |
 | zvec-rag-integration/{design,requirements,tasklist_归档}.md | design/zvec-rag-integration/ | zvec RAG 集成设计/需求/任务清单（归档） |
 | 任务步骤展示与历史回放修正/{design,requirements}.md | design/任务步骤展示与历史回放修正/ | 任务步骤展示与历史回放修正设计+需求 |
+
+#### 一（续）、2026-07-28 新移入的文档（原 `ai-coding-tool-ts/docs/` + `ai-coding-tool-ts/design/`，已移动、源目录清空）
+
+| 源文件（原路径） | 目标 | 说明 |
+|---|---|---|
+| docs/会话工作目录与Agent架构目标需求梳理 2026-07-27….md | design/v2.1-会话工作目录与Agent架构/ | **v2.1 当前架构**：会话工作目录与目录级 Agent 架构目标需求梳理（冻结版） |
+| docs/项目Agent设计梳理 2026-07-27….md | design/v2.1-会话工作目录与Agent架构/ | **v2.1 当前架构**：Agent 设计完整梳理（基于代码事实） |
+| design/2026-07-21….md V3任务流交互设计 | design/迭代与审查记录/ | 2026-07 迭代：V3 任务流交互设计 |
+| design/2026-07-22 01-02-56 收口设计 | design/迭代与审查记录/ | V3 收口设计（缺口 A/B/C 补全） |
+| design/2026-07-22 22-43-30 V4用户体验改进设计 | design/迭代与审查记录/ | V4 用户体验改进设计 |
+| design/2026-07-23 20-38-15 两轮代码审查 | design/迭代与审查记录/ | 两轮代码审查报告（S1/S2…） |
+| design/2026-07-23 20-49-03 修复后两轮审查 | design/迭代与审查记录/ | 修复后两轮审查报告（迭代②） |
+| design/2026-07-23 20-53-12 L7修复后两轮审查 | design/迭代与审查记录/ | L7 修复后两轮审查报告 |
+| design/2026-07-23 20-58-58 对话区撑满与变更记录重设计 | design/迭代与审查记录/ | 对话区撑满 + 变更记录重设计 |
+| design/2026-07-23 21-44-42 P1P2与变更记录两轮审查 | design/迭代与审查记录/ | P1+P2 对话区撑满 + 变更记录两轮审查 |
+| design/2026-07-23 22-17-25 复查验证报告 | design/迭代与审查记录/ | 复查验证报告 |
 
 ### 二、学习文档（`学习文档/` → `docs/learn/`）
 
