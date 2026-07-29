@@ -4,6 +4,23 @@ import { sessionApi, type SessionInfo } from "../api/session";
 import { useTimelineStore } from "./timeline";
 
 /**
+ * 把浏览器/网络层的原始错误（"Failed to fetch" 等）翻成中文人话，便于普通用户理解。
+ * 详细原始错误仍会进 console，方便排查。
+ */
+function humanizeError(e: unknown, prefix = "出错"): string {
+  if (e instanceof TypeError && /Failed to fetch|fetch failed|NetworkError|Load failed/i.test(e.message)) {
+    console.warn("[session] 网络异常：", e);
+    return `${prefix}：无法连接到后端服务（地址 localhost:3001）。请确认后端已启动，或刷新页面重试。`;
+  }
+  if (e instanceof Error) {
+    console.warn("[session]", prefix, e);
+    return `${prefix}：${e.message}`;
+  }
+  console.warn("[session]", prefix, e);
+  return `${prefix}：${String(e)}`;
+}
+
+/**
  * 会话（工作区）Store — 维护会话列表与当前激活会话，并负责会话切换时的
  * 跨 store 联动（取消旧会话 WS、加载消息/任务/时间线/项目）。
  */
@@ -168,7 +185,10 @@ export const useSessionStore = defineStore("session", () => {
             projectStore.setFiles(data.files || []);
             return;
           }
-        } catch (e) { switchError.value = "init failed: " + e; }
+          switchError.value = `项目初始化失败（HTTP ${initRes.status}）：${
+            initRes.status === 404 ? "后端未实现 /api/project/init 接口，请升级后端" : "请检查后端日志"
+          }`;
+        } catch (e) { switchError.value = humanizeError(e, "项目初始化失败"); }
       }
 
       await projectStore.loadProjectInfo(id);
@@ -176,7 +196,7 @@ export const useSessionStore = defineStore("session", () => {
         await projectStore.loadFileTree();
       }
     } catch (e) {
-      switchError.value = "switch failed: " + (e instanceof Error ? e.message : String(e));
+      switchError.value = humanizeError(e, "切换会话失败");
     }
   }
 

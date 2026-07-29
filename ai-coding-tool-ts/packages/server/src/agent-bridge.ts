@@ -9,6 +9,7 @@ import {
   AgentLoop,
   type AgentLoopConfig,
   type AgentEvent,
+  type InterruptResponse,
   type LLMProviderName,
   ToolRegistry,
   createProvider,
@@ -44,11 +45,6 @@ export class AgentBridge {
   private cancelled = false;
   /** 工作目录 */
   private workspacePath: string;
-  /** 待处理的工具审批：等待前端 approve/reject 的 Promise 句柄 */
-  private pendingApproval: {
-    resolve: (approved: boolean) => void;
-    toolName: string;
-  } | null = null;
 
   /**
    * 构造桥接实例。
@@ -63,12 +59,19 @@ export class AgentBridge {
     this.toolRegistry = new ToolRegistry();
   }
 
-  /** Called by WS handler when client responds to a tool approval request */
-  resolveApproval(approved: boolean): boolean {
-    if (!this.pendingApproval) return false;
-    this.pendingApproval.resolve(approved);
-    this.pendingApproval = null;
-    return true;
+  /**
+   * 解锁一个挂起的中断等待（HITL 中断-恢复，决策①，§4.6）。
+   *
+   * 由 WS 层收到前端的 `interrupt_result` 后调用，委托给 core AgentLoop 的
+   * resolveInterrupt 解锁 executePlan / runStepReAct 中 await 的中断 Promise。
+   *
+   * @param interruptId 中断唯一 id
+   * @param resp 用户响应（confirm/choice/input）
+   * @returns 是否成功解锁（agent 未运行或 id 不存在返回 false）
+   */
+  resolveInterrupt(interruptId: string, resp: InterruptResponse): boolean {
+    if (!this.agentLoop) return false;
+    return this.agentLoop.resolveInterrupt(interruptId, resp);
   }
 
   /**
@@ -105,14 +108,6 @@ export class AgentBridge {
       maxTurns: config.maxTurns || 30,
       toolTimeout: config.toolTimeout || 120000,
       workspacePath: this.workspacePath,
-      // 工具审批采用「挂起 Promise + 外部唤醒」：Agent 请求审批时暂停，
-      // 直到 WS 收到前端的 tool_approval_response 调用 resolveApproval 才继续
-      requestApproval: async (message: string) => {
-        wsOnEvent({ type: 'tool_approval_request', message });
-        return new Promise<boolean>((resolve) => {
-          this.pendingApproval = { resolve, toolName: message };
-        });
-      },
     };
 
     this.agentLoop = new AgentLoop(agentConfig);

@@ -2,6 +2,8 @@ import { EventEmitter } from "events";
 import type { WSMessage } from "../types/index.js";
 // 静态类型导入（core 已 build 出 dist + .d.ts，web 通过 workspace 软链解析；仅类型，运行时不强依赖）
 import type { TaskStep, PlanStep, TaskPlanStep, TaskSummary } from "@ai-tool/core";
+// Agent 注册表（§3.1）：按目录索引 AgentLoop，替代散落的 new AgentLoop / sessionAgents Map
+import { SingleAgentRegistry, normalizeProjectPath } from "@ai-tool/core";
 
 /** planner 的 TaskStep.safety.level('safe'|'caution'|'danger') → PlanStep.safety('safe'|'risky'|'dangerous') */
 function toPlanSafety(level?: string): 'safe' | 'risky' | 'dangerous' {
@@ -23,6 +25,15 @@ function synthesizePlanRationale(plan: { steps: TaskStep[] }, intent: { goal: st
     ? `，其中 ${caution} 步需谨慎、${danger} 步较危险（执行前会向你确认）`
     : '';
   return `针对「${intent.goal}」，我将任务拆为 ${total} 步${tail}：\n${lines.join('\n')}`;
+}
+
+/** §10.4 层2 重放:持久化事件前剥离超大字段（oldContent/newContent），仅保留结构用于回放 */
+function stripBigFields(event: any): any {
+  if (event.type === 'file_changed') {
+    const { oldContent, newContent, diff, ...rest } = event;
+    return { ...rest, diff: (diff || '').slice(0, 4000) };
+  }
+  return event;
 }
 
 /** 以下均为核心包（@ai-tool/core）按需懒加载的模块引用，避免服务端启动即强依赖。 */
@@ -272,8 +283,12 @@ export class AgentService extends EventEmitter {
   private activeAgents = new Map<string, any>();
   /** Provider 实例缓存，按 providerCacheKey 索引(含 apiKey/baseURL,§18.6.2 H2)，避免重复创建与凭据串台。 */
   private providerCache = new Map<string, any>();
-  /** 每个会话对应的 AgentLoop 实例（配置未变时复用）。 */
-  private sessionAgents = new Map<string, any>();
+  /** Agent 注册表（§3.1）：按目录（projectPath）索引 AgentLoop，一个目录一个 agent、跨任务复用。 */
+  private agentRegistry = new SingleAgentRegistry();
+  /** 会话 → 其绑定目录（projectPath）映射，用于从 sessionId 反查注册表中的 agent。 */
+  private sessionProjectMap = new Map<string, string>();
+  /** 会话 → 其精确 Agent 实例（F1 修复：补充 session 维度精确索引，状态查询不再落到同目录他人 agent）。 */
+  private sessionAgentMap = new Map<string, any>();
   /** 每个会话正在进行的 runAgent Promise(§18.6.3 H3 在途守卫,避免 WS 抖动重发导致双开)。 */
   private runPromises = new Map<string, Promise<void>>();
   /** RES-4：同会话在途时的消息队列，当前任务结束后依次串行执行。 */
@@ -476,8 +491,30 @@ export class AgentService extends EventEmitter {
    *
    * @param sessionId 会话 ID
    */
+  /**
+   * F2 辅助：统计当前仍有其他会话绑定到同一目录（projectPath）的数量。
+   * 用于「释放目录 agent 缓存」前判断是否有别处在用——有则不可释放，避免殃及同目录其他会话。
+   */
+  private sessionsSharingProject(projectPath: string, exceptSessionId?: string): number {
+    if (!projectPath) return 0;
+    const key = normalizeProjectPath(projectPath);
+    let count = 0;
+    for (const [sid, p] of this.sessionProjectMap) {
+      if (sid === exceptSessionId) continue;
+      if (normalizeProjectPath(p) === key) count++;
+    }
+    return count;
+  }
+
   clearSession(sessionId: string) {
-    this.sessionAgents.delete(sessionId);
+    // F2: 仅清理本会话的精确 agent 引用；只有当同一目录无其他会话在用时才释放注册表缓存槽位，
+    // 避免「删除一个会话却清掉整个目录 agent、殃及同目录其他会话」(原 release(projPath) 粒度过宽)。
+    const projPath = this.sessionProjectMap.get(sessionId);
+    this.sessionAgentMap.delete(sessionId);
+    if (projPath && this.sessionsSharingProject(projPath, sessionId) === 0) {
+      this.agentRegistry.release(projPath);
+    }
+    this.sessionProjectMap.delete(sessionId);
     this.sessionConfigKeys.delete(sessionId);
     this.threadManagers.delete(sessionId);
     this.contextComposers.delete(sessionId);
@@ -574,7 +611,7 @@ export class AgentService extends EventEmitter {
    * 避免「切会话再切回」后中断卡消失、core 仍在 await resolveInterrupt 导致 agent 永久挂起。
    */
   replayPendingInterrupt(sessionId: string): void {
-    const agent = this.activeAgents.get(sessionId) || this.sessionAgents.get(sessionId);
+    const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
     if (!agent || typeof agent.getPendingInterrupt !== 'function') return;
     const pending = agent.getPendingInterrupt();
     if (pending) this.emitInterruptToClient(sessionId, pending);
@@ -585,7 +622,7 @@ export class AgentService extends EventEmitter {
    * 用于 `/task-state` 快照，使前端在「run() 直接模式（无 plan）中断」场景下也能触发 resumeWS 恢复卡片。
    */
   hasPendingInterrupt(sessionId: string): boolean {
-    const agent = this.activeAgents.get(sessionId) || this.sessionAgents.get(sessionId);
+    const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
     if (!agent || typeof agent.getPendingInterrupt !== 'function') return false;
     return !!agent.getPendingInterrupt();
   }
@@ -596,7 +633,7 @@ export class AgentService extends EventEmitter {
    * 切回会话时也能触发 resumeWS 重建 WS 订阅、实时刷新 UI。
    */
   isRunning(sessionId: string): boolean {
-    const agent = this.activeAgents.get(sessionId) || this.sessionAgents.get(sessionId);
+    const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
     if (!agent || typeof agent.isRunning !== 'function') return false;
     return !!agent.isRunning();
   }
@@ -761,12 +798,28 @@ export class AgentService extends EventEmitter {
   ): Promise<void> {
     await loadCore();
 
-    // 工作区路径以「会话登记的 projectPath」为准（用户打开/初始化工作区时由后端登记到
-    // session 元信息），其次取前端本次请求携带的 projectPath，最后回退 /workspace。
-    // 彻底避免「前端传空/失配 → agent 跑到 /tmp 临时工作区、与界面展示的工作区不一致」的问题。
+    // 两层目录模型（§2.4 v2.1）工作区解析优先级：
+    //   session.workspaceDir（任务隔离子目录，层2）> session.projectPath（agent 绑定层，层1）
+    //   > config.projectPath（前端本次请求携带）> /workspace（占位兜底）
+    // 旧会话 workspaceDir 为空 → 回退 projectPath，行为与历史版本完全一致（§2.6 懒兼容）。
     const mgr = this.getSessionMgr();
-    const sessionProjectPath = mgr?.getSessionMeta(sessionId)?.projectPath?.trim();
+    const meta = mgr?.getSessionMeta(sessionId);
+    const sessionWorkspaceDir = meta?.workspaceDir?.trim();
+    const sessionProjectPath = meta?.projectPath?.trim();
+    /** 层1：agent 绑定目录（AgentRegistry 索引键，画像/记忆挂靠维度） */
     const projectPath = sessionProjectPath || config.projectPath?.trim() || "/workspace";
+    /** 层2：本次任务的实际工具根（file/bash/search cwd）；子目录创建失败时回退层1 */
+    let workspacePath = projectPath;
+    if (sessionWorkspaceDir) {
+      // 任务子目录可能仅在建会话时登记了路径，首次执行前确保其真实存在
+      try {
+        const { mkdirSync, existsSync } = await import("fs");
+        if (!existsSync(sessionWorkspaceDir)) mkdirSync(sessionWorkspaceDir, { recursive: true });
+        workspacePath = sessionWorkspaceDir;
+      } catch (err) {
+        console.error(`[AgentService] 创建任务子目录失败，回退 projectPath:`, err);
+      }
+    }
 
     // 【#27 缺 API Key 早返回】
     // 没有 Key 时若继续，代码会用 "placeholder" 兜底创建 Provider，导致一连串莫名 401，
@@ -783,13 +836,18 @@ export class AgentService extends EventEmitter {
       return;
     }
 
-    const configKey = makeConfigKey(config);
+    // 缓存键必须含 workspacePath（§2.4 验收项）：否则切换任务子目录仍复用旧实例、文件落错目录
+    const configKey = `${makeConfigKey(config)}|${workspacePath}`;
+    // 层1：目录（projectPath）是 agent 身份锚点——按目录索引注册表，跨任务/跨会话复用同一 agent（§2.2/§3.1）
+    this.sessionProjectMap.set(sessionId, projectPath);
+
     const cachedKey = this.sessionConfigKeys.get(sessionId);
-    let agent = this.sessionAgents.get(sessionId);
+    // F1: 优先取本会话上次的精确实例，再回退注册表(按目录单键)；避免多会话同目录时误归因他人 agent
+    let agent: any = this.sessionAgentMap.get(sessionId) || this.agentRegistry.get(projectPath);
 
     if (agent && cachedKey !== configKey) {
+      // 配置变更（如切换任务子目录）→ 重建该目录 agent，并清理旧上下文编排器
       agent = null;
-      this.sessionAgents.delete(sessionId);
       this.contextComposers.delete(sessionId);
     }
 
@@ -836,65 +894,87 @@ export class AgentService extends EventEmitter {
       const composer = await this.getOrCreateContextComposer(sessionId, provider);
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
 
-      agent = new AgentLoop({
-        provider,
-        toolRegistry: registry,
-        model: config.model,
-        maxTurns: config.maxTurns || 30,
-        toolTimeout: (config.toolTimeout || 120) * 1000,
-        workspacePath: projectPath,
-        contextComposer: composer,
-        postProcessor,
-        ragService: this.ragService,
-        sessionId,
-      });
+      // 所有 AgentLoop 经注册表创建（§3.1 硬性约束：禁止业务代码散落 new AgentLoop）
+      agent = this.agentRegistry.acquire(projectPath, {
+        // cacheKey 含 workspacePath（任务子目录），确保同目录不同任务各持独立实例（§2.4）
+        cacheKey: configKey,
+        factory: () => {
+          const loop = new AgentLoop({
+            provider,
+            toolRegistry: registry,
+            model: config.model,
+            maxTurns: config.maxTurns || 30,
+            toolTimeout: (config.toolTimeout || 120) * 1000,
+            // 层2 任务隔离子目录（旧会话回退层1 projectPath）；所有 file/bash/search 工具 cwd 随之整体迁移
+            workspacePath,
+            contextComposer: composer,
+            postProcessor,
+            ragService: this.ragService,
+            sessionId,
+          });
 
-      // 加载历史对话消息到 Agent 上下文中
-      try {
-        const mgr = this.getSessionMgr();
-        if (mgr) {
-          const rawMessages = mgr.loadSession(sessionId);
-          if (rawMessages && rawMessages.length > 0) {
-            const history: any[] = [];
-            for (const m of rawMessages) {
-              if (m.role === 'system') continue;
-              const msg: any = {
-                role: m.role,
-                content: typeof m.content === 'string' ? m.content : m.content,
-              };
-              if (m.tool_calls) msg.tool_calls = m.tool_calls;
-              history.push(msg);
-              // 将工具结果转换为 context 中的 tool 消息
-              if (m.role === 'assistant' && m.toolResults && m.toolResults.length > 0) {
-                for (const tr of m.toolResults) {
-                  if (tr.toolCallId) {
-                    history.push({
-                      role: 'tool' as const,
-                      content: typeof tr.result?.output === 'string' ? tr.result.output : tr.result?.error || '',
-                      tool_call_id: tr.toolCallId,
-                    });
+          // 加载历史对话消息到 Agent 上下文中（仅在真正创建实例时执行一次）
+          try {
+            const mgr = this.getSessionMgr();
+            if (mgr) {
+              const rawMessages = mgr.loadSession(sessionId);
+              if (rawMessages && rawMessages.length > 0) {
+                const history: any[] = [];
+                for (const m of rawMessages) {
+                  if (m.role === 'system') continue;
+                  const msg: any = {
+                    role: m.role,
+                    content: typeof m.content === 'string' ? m.content : m.content,
+                  };
+                  if (m.tool_calls) msg.tool_calls = m.tool_calls;
+                  history.push(msg);
+                  // 将工具结果转换为 context 中的 tool 消息
+                  if (m.role === 'assistant' && m.toolResults && m.toolResults.length > 0) {
+                    for (const tr of m.toolResults) {
+                      if (tr.toolCallId) {
+                        history.push({
+                          role: 'tool' as const,
+                          content: typeof tr.result?.output === 'string' ? tr.result.output : tr.result?.error || '',
+                          tool_call_id: tr.toolCallId,
+                        });
+                      }
+                    }
                   }
+                }
+                // 排除最后一条 user 消息（当前消息即将发送）
+                while (history.length > 0 && history[history.length - 1].role === 'user') {
+                  history.pop();
+                }
+                if (history.length > 0) {
+                  loop.loadHistory(history);
                 }
               }
             }
-            // 排除最后一条 user 消息（当前消息即将发送）
-            while (history.length > 0 && history[history.length - 1].role === 'user') {
-              history.pop();
-            }
-            if (history.length > 0) {
-              agent.loadHistory(history);
-            }
+          } catch (err) {
+            console.error(`[AgentService] 加载会话 ${sessionId} 历史消息失败:`, err);
           }
-        }
-      } catch (err) {
-        console.error(`[AgentService] 加载会话 ${sessionId} 历史消息失败:`, err);
-      }
 
-      this.sessionAgents.set(sessionId, agent);
+          return loop;
+        },
+      });
+
       this.sessionConfigKeys.set(sessionId, configKey);
     }
 
+    // F1: 记录本会话精确 agent 实例，供 isRunning/hasPendingInterrupt/replayPendingInterrupt 精确命中
+    this.sessionAgentMap.set(sessionId, agent);
     this.activeAgents.set(sessionId, agent);
+
+    // F3（完成预留字段）：为「目录级 agent」分配稳定 agentId（按目录派生，跨任务/重启一致），
+    // 仅当会话尚未绑定时持久化到 SessionMeta.agent_id/agent_type（§3.1 目录 agent 身份）。
+    if (mgr && !meta?.agentId) {
+      const stableAgentId = `agent-${normalizeProjectPath(projectPath) || projectPath}`;
+      try {
+        mgr.updateAgentBinding(sessionId, stableAgentId, 'default');
+      } catch (err) {
+        console.error(`[AgentService] 绑定目录 agent ${stableAgentId} 失败:`, err);
+      }
+    }
 
     const cacheKey = providerCacheKey(config);
     const provider = this.providerCache.get(cacheKey);
@@ -1432,18 +1512,50 @@ export class AgentService extends EventEmitter {
       wsMsg.planId = event.planId;
     }
 
-    this.emit("agentEvent", sessionId, wsMsg);
-
-    if (event.type === "tool_end") {
-      const toolName = event.toolName || "";
-      const fileTools = ["write_file", "write_files", "apply_patch", "edit_file", "bash", "exec"];
-      if (fileTools.includes(toolName)) {
-        this.emit("agentEvent", sessionId, {
-          type: "file_changed",
-          filePath: (event.params?.path || event.params?.filePath || ""),
-        } as WSMessage);
-      }
+    // 协议预留事件透传（§5.1.1）：core 暂未 emit，但若 emit 需把专属字段带透给前端，
+    // 否则会被末尾通用 wsMsg 丢弃。一次覆盖 subtask_* / tool_params_delta / tool_progress / cost_update / stuck_warning。
+    if (event.type === "subtask_start" || event.type === "subtask_end") {
+      wsMsg.subtaskId = event.subtaskId;
+      wsMsg.parentStepId = event.parentStepId;
+      wsMsg.name = event.name;
+      wsMsg.summary = typeof event.summary === "string" ? event.summary : wsMsg.summary;
+      wsMsg.depth = event.depth;
+      wsMsg.status = event.status;
+    } else if (event.type === "tool_params_delta") {
+      wsMsg.toolCallId = event.toolCallId;
+      wsMsg.delta = event.delta;
+    } else if (event.type === "tool_progress") {
+      wsMsg.toolCallId = event.toolCallId;
+      wsMsg.stdout = event.stdout;
+      wsMsg.stderr = event.stderr;
+      wsMsg.exitCode = event.exitCode;
+      wsMsg.linesEmitted = event.linesEmitted;
+    } else if (event.type === "cost_update") {
+      wsMsg.inputTokens = event.inputTokens;
+      wsMsg.outputTokens = event.outputTokens;
+      wsMsg.estimatedCostUsd = event.estimatedCostUsd;
+    } else if (event.type === "stuck_warning") {
+      wsMsg.stepId = event.stepId;
+      wsMsg.stuckSeconds = event.stuckSeconds;
+      wsMsg.message = event.hint;
+    } else if (event.type === "file_changed") {
+      // §6.3/§6.10:core 已算好 unified diff，原样透传供 Inline Diff 逐条 accept/reject
+      wsMsg.path = event.path;
+      wsMsg.operation = event.operation;
+      wsMsg.oldContent = event.oldContent;
+      wsMsg.newContent = event.newContent;
+      wsMsg.diff = event.diff;
+      wsMsg.additions = event.additions;
+      wsMsg.deletions = event.deletions;
     }
+
+    // §10.4 层2 重放:持久化原始事件流（思考流重放用）
+    try {
+      const mgr = this.getSessionMgr();
+      mgr?.appendAgentEvent?.(sessionId, event.type, stripBigFields(event));
+    } catch { /* 非关键 */ }
+
+    this.emit("agentEvent", sessionId, wsMsg);
   }
 
   /**
@@ -1458,16 +1570,42 @@ export class AgentService extends EventEmitter {
     const agent = this.activeAgents.get(sessionId);
     if (agent) {
       agent.cancel?.();
-      this.activeAgents.delete(sessionId);
-      // §18.6.4 H4: 同时清理 sessionAgents,避免下次 runAgent 复用被中断的半完成 AgentLoop(含残缺 tool_call)
-      this.sessionAgents.delete(sessionId);
-      this.contextComposers.delete(sessionId);
     }
+    this.activeAgents.delete(sessionId);
+    // F1/F2: 清本会话精确引用；注册表槽位仅在该目录无其他会话在用时释放。
+    // §18.6.4 H4 目的：丢弃被中断的半完成 AgentLoop(含残缺 tool_call)，使其下次运行重建；
+    // 但若同目录另有会话在用则保留注册表缓存,不误伤他人(F2 约束优先)。
+    this.sessionAgentMap.delete(sessionId);
+    const projPath = this.sessionProjectMap.get(sessionId);
+    if (projPath && this.sessionsSharingProject(projPath, sessionId) === 0) {
+      this.agentRegistry.release(projPath);
+    }
+    this.contextComposers.delete(sessionId);
     // 清除在途 Promise,确保下次 runAgent 能新建实例
     this.runPromises.delete(sessionId);
     // RES-4：取消时一并清空排队消息与在途消息记录，避免取消后仍续跑
     this.messageQueue.delete(sessionId);
     this.currentMessage.delete(sessionId);
+  }
+
+  /**
+   * 单步重跑（§6.7 ↻）：同参重跑某工具，独立产出事件流推给前端。
+   * 复用运行中的 AgentLoop.runSingleTool（含 HITL 授权与文件改动回调），不消耗 LLM。
+   */
+  async rerunTool(sessionId: string, toolName: string, params: Record<string, unknown>): Promise<void> {
+    const agent: any = this.activeAgents.get(sessionId);
+    if (!agent || typeof agent.runSingleTool !== "function") {
+      this.emit("agentEvent", sessionId, { type: "error", content: "当前没有可重跑的运行实例" } as WSMessage);
+      return;
+    }
+    const transientMsg: any = { id: `rerun-${Date.now()}`, role: "assistant", content: "", toolResults: [] };
+    try {
+      for await (const event of agent.runSingleTool(toolName, params)) {
+        await this.processAgentEvent(sessionId, event, transientMsg);
+      }
+    } catch (e: any) {
+      this.emit("agentEvent", sessionId, { type: "error", content: `重跑失败: ${e?.message || e}` } as WSMessage);
+    }
   }
 }
 
