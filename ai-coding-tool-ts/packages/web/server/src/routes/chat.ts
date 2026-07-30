@@ -15,15 +15,32 @@ const sessionManager = getSessionManager();
 chatRouter.get("/messages", async (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
-  const messages = await agentService.getMessages(sessionId);
-  res.json(messages);
+  // §防御性：DB 异常不应回 500 而卡死前端（曾因 taskPlan 等表异常导致整个会话加载失败）
+  try {
+    const messages = await agentService.getMessages(sessionId);
+    res.json(messages);
+  } catch (err) {
+    console.error(`[chat/messages] sessionId=${sessionId} 异常:`, err);
+    res.json([]);
+  }
 });
 
-/** GET /task-state?sessionId= — 获取该会话最近一次任务计划的状态快照。 */
+/** GET /task-state?sessionId= — 获取该会话最近一次任务计划的状态快照。
+ *  §Step1：所有调用路径均包 try/catch，避免单点异常导致整个面板卡死（曾因 getLatestTaskSnapshot 内部
+ *  DB 异常回 500，前端轮询一致撞墙，导致系统"直接卡住"）。 */
 chatRouter.get("/task-state", (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
-  const snapshot = sessionManager.getLatestTaskSnapshot(sessionId);
+  let snapshot: {
+    plan: { id: string; sessionId: string; status: string; currentStepIndex: number; stepsCount: number; startedAt?: string; completedAt?: string } | null;
+    steps: unknown[]; stepsTree: unknown[]; toolCalls: unknown[]; simpleTaskDone: boolean;
+  } = { plan: null, steps: [], stepsTree: [], toolCalls: [], simpleTaskDone: false };
+  try {
+    snapshot = sessionManager.getLatestTaskSnapshot(sessionId);
+  } catch (err) {
+    // §Step1：发生异常时打错误日志，绝不让前端轮询撞 500
+    console.error(`[chat/task-state] sessionId=${sessionId} getLatestTaskSnapshot 异常:`, err);
+  }
   // §S1/L1：即使无 plan，若后台 agent 仍有挂起中断，也要让前端恢复卡片（覆盖 run() 直接模式）
   let hasPendingInterrupt = false;
   try {
