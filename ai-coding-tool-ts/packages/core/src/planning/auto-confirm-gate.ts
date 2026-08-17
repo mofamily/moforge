@@ -89,6 +89,7 @@ export class AutoConfirmGate {
    *
    * 与 `check` 的区别：本方法直接吃 `PlanStep`（安全等级为 'safe'|'risky'|'dangerous' 字符串），
    * 并叠加 `supervision` 监督策略（§4.8）判定中断粒度：
+   * - supervision==='off'：步骤级不打扰，仅硬底线（dangerous）中断，交由工具级权限档位把关；
    * - supervision==='step' / 'full'：每个步骤都需确认（full 还在工具级逐个确认）；
    * - supervision==='risky-only'：仅 'risky' / 'dangerous' 步骤中断，safe 自动执行；
    * - 硬底线：'dangerous' 且未开启 destructiveOperations 时永远中断（不受信任缓存放行）。
@@ -104,6 +105,10 @@ export class AutoConfirmGate {
     // 硬底线 CONFIRM：危险操作除非显式开启 destructiveOperations，否则永远中断
     if (level === "dangerous" && !this.config.autoConfirm.destructiveOperations) {
       return true;
+    }
+    // 关闭步骤级监督：只保留硬底线，其余交由工具级权限档位（§4.8.1）把关
+    if (sup === "off") {
+      return false;
     }
     // 每步确认 / 逐操作：每步都中断
     if (sup === "step" || sup === "full") {

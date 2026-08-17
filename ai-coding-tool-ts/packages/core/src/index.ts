@@ -43,6 +43,16 @@ export { createBrowserTools } from "./tools/browser-tools";
 export { createImageTools } from "./tools/image-tools";
 export { AgentLoop } from "./agent/agent-loop";
 export type { AgentLoopConfig } from "./agent/agent-loop";
+// ---- 权限裁决策略（§4.8）：四档预设 + supervision + 硬底线的唯一判定入口 ----
+export {
+  resolveToolGate,
+  presetToAutoConfirm,
+  normalizePermissionPreset,
+  normalizeSupervision,
+  DEFAULT_PERMISSION_PRESET,
+  DEFAULT_SUPERVISION,
+} from "./agent/permission-policy";
+export type { ToolGateDecision, ToolRiskClass } from "./agent/permission-policy";
 export { MainAgent, mainAgent } from "./agent/main-agent";
 // ---- Agent 注册表（§3.1，按目录取 agent，替代散落的 new AgentLoop）----
 export { SingleAgentRegistry } from "./agent/agent-registry";

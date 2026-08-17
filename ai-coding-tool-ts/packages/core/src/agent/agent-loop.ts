@@ -37,6 +37,7 @@ import type {
   ExecutionPlan,
   PlanStep,
   Supervision,
+  PermissionPreset,
   InterruptResponse,
 } from "../types";
 import type { ToolRegistry } from "../tools/tool-registry";
@@ -47,6 +48,14 @@ import { ProjectContextManager, type AitoolrcConfig } from "../context/project-c
 import { logOperation, addAllowedCommand, addAllowedPath } from "../security/security-manager";
 import { McpManager } from "../mcp/mcp-manager";
 import { AutoConfirmGate } from "../planning/auto-confirm-gate";
+import {
+  resolveToolGate,
+  presetToAutoConfirm,
+  normalizePermissionPreset,
+  normalizeSupervision,
+  DEFAULT_PERMISSION_PRESET,
+  DEFAULT_SUPERVISION,
+} from "./permission-policy";
 import { mainAgent } from "./main-agent";
 import type { RagService } from "../rag/rag-service";
 import type { UserProfileEntry } from "../rag/rag-types";
@@ -95,8 +104,13 @@ export interface AgentLoopConfig {
   contextComposer?: ContextComposer;
   /** 可选后置处理器，在轮次完成后做摘要/压缩等后台处理 */
   postProcessor?: PostProcessor;
-  /** 执行监督策略（§4.8）：step=每步确认 / risky-only=仅危险 / full=逐操作。默认 'step' */
+  /** 执行监督策略（§4.8）：off=不加强 / step=每步确认 / risky-only=仅危险 / full=逐操作。默认 'step' */
   supervision?: Supervision;
+  /**
+   * 权限预设档位（§4.8.1 四档杠杆）：autonomous / balanced / cautious / strict。默认 'balanced'。
+   * 决定工具级门禁松紧与"信任渐进"是否开启；硬底线（dangerous）不受其影响。
+   */
+  permissionPreset?: PermissionPreset;
   /**
    * §3.6 预留（B 架构扩展位）：agent 角色（如 coder / reviewer / profile-sync）。
    * 当前**不填、不使用**，未来总 agent 聚合（§3.3）按角色路由画像增量同步。
@@ -147,7 +161,9 @@ export class AgentLoop {
   /** 后置处理器（可选） */
   private postProcessor: PostProcessor | null = null;
   /** 执行监督策略（§4.8）：控制中断粒度；默认 'step'（每步确认） */
-  private supervision: Supervision = "step";
+  private supervision: Supervision = DEFAULT_SUPERVISION;
+  /** 权限预设档位（§4.8.1）：控制工具级门禁松紧与信任渐进；默认 'balanced' */
+  private permissionPreset: PermissionPreset = DEFAULT_PERMISSION_PRESET;
   /** 挂起的中断等待表：interruptId -> { resolve, stepId }（HITL 中断-恢复，决策①，§4.6） */
   private pendingInterrupts = new Map<
     string,
@@ -220,7 +236,27 @@ export class AgentLoop {
     this.sessionId = config.sessionId || "default";
     this.contextComposer = config.contextComposer || null;
     this.postProcessor = config.postProcessor || null;
-    this.supervision = config.supervision || "step";
+    this.supervision = normalizeSupervision(config.supervision);
+    this.permissionPreset = normalizePermissionPreset(config.permissionPreset);
+  }
+
+  /**
+   * 运行期热更新权限策略（§4.8）。
+   *
+   * 为什么需要：AgentRegistry 按目录常驻复用 AgentLoop 实例，用户在设置里改了档位后
+   * 不会重建实例；若不在每次 runAgent 时同步，改设置将"看起来没生效"。
+   *
+   * @param preset 权限档位（undefined 表示保持不变）
+   * @param supervision 监督粒度（undefined 表示保持不变）
+   */
+  setPermissionPolicy(preset?: PermissionPreset, supervision?: Supervision): void {
+    if (preset !== undefined) this.permissionPreset = normalizePermissionPreset(preset);
+    if (supervision !== undefined) this.supervision = normalizeSupervision(supervision);
+  }
+
+  /** 读取当前生效的权限策略（供调试面板/日志展示） */
+  getPermissionPolicy(): { preset: PermissionPreset; supervision: Supervision } {
+    return { preset: this.permissionPreset, supervision: this.supervision };
   }
 
   /**
@@ -1158,11 +1194,12 @@ export class AgentLoop {
   /**
    * 统一 HITL 工具门（§4.6 / §4.8）：executePlan 与 run() 两路径共用，杜绝双份审批逻辑。
    *
-   * 决策：
-   *  - supervision='full'：每个工具调用前都确认；'risky-only'：risky 级也确认；dangerous 硬底线必确认；
-   *    requiresApproval（工具声明）默认确认。
-   *  - 非危险（safe/risky）且有未过期信任缓存 → 跳过中断直接放行（§4.8.2 信任渐进）。
-   *  - 用户授权且勾选「记住」→ 写入信任档案，后续同类自动放行。dangerous 永不放行。
+   * 决策：全部下沉到 `resolveToolGate`（permission-policy.ts）统一裁决，本方法只负责
+   * 「查信任缓存 → 发中断 → 等响应 → 记忆回流 → 写信任缓存」的执行编排。
+   *  - 硬底线（dangerous）永远确认、永不缓存；
+   *  - 四档预设决定 safe/risky 是否需确认（balanced 下写操作首确、可记住）；
+   *  - supervision='full' / 'risky-only' 为正交加强，强制确认且不吃信任缓存；
+   *  - 命中未过期信任缓存 → 跳过中断直接放行（§4.8.2 信任渐进）。
    *  - 用户拒绝 → 内部回填 tool 失败消息并 yield tool_end，返回 false（调用方 `continue` 跳过该 tool call），
    *    响应经记忆回流（G9）转写为对话消息，下一轮 LLM 以更新上下文重推理。
    *
@@ -1185,18 +1222,19 @@ export class AgentLoop {
      *  拒绝/响应需同步写入避免出现"LLM 看不到拒绝"的偏差；非 contextComposer 模式传 undefined 即可（二者同源） */
     extraSink?: Message[],
   ): AsyncGenerator<AgentEvent, boolean, unknown> {
-    const trustable = normalizedLevel !== "dangerous";
-    const needsToolConfirm =
-      this.supervision === "full" ||
-      normalizedLevel === "dangerous" ||
-      needsApprove ||
-      (this.supervision === "risky-only" && normalizedLevel === "risky");
-    // 已有未过期授权缓存 → 跳过中断、直接放行
-    if (needsToolConfirm && trustable) {
+    // 单一裁决点（§4.8）：四档预设 + supervision + 硬底线，避免判定逻辑散落两处
+    const decision = resolveToolGate({
+      preset: this.permissionPreset,
+      supervision: this.supervision,
+      riskClass: normalizedLevel,
+      requiresApproval: needsApprove,
+    });
+    if (!decision.needsConfirm) return true;
+    // 已有未过期授权缓存 → 跳过中断、直接放行（仅 trustEligible 档位；硬底线/强监督不吃缓存）
+    if (decision.trustEligible) {
       const mgr = getSessionManager();
       if (mgr?.getTrustGrant(toolName, normalizedLevel, this.sessionId)) return true;
     }
-    if (!needsToolConfirm) return true;
 
     const interruptId = `it_tool_${toolName}_${this.genId()}`;
     const interruptEvent: AgentEvent = {
@@ -1209,6 +1247,8 @@ export class AgentLoop {
       message: `即将执行 ${toolName}${normalizedLevel !== "safe" ? `（风险等级：${normalizedLevel}）` : ""}，是否继续？`,
       riskLevel: normalizedLevel,
       impact: this.describeImpact(toolName, params, normalizedLevel),
+      // 前端据此决定是否渲染「记住此授权」勾选框（cautious/strict/硬底线下不给假开关）
+      allowRemember: decision.trustEligible,
     };
     yield interruptEvent;
     let resp: InterruptResponse;
@@ -1242,8 +1282,8 @@ export class AgentLoop {
       } as AgentEvent;
       return false;
     }
-    // 用户授权非硬底线操作且勾选「记住」→ 写入信任档案（§4.8.2 信任渐进；仅显式放权才保存）
-    if (trustable && resp.kind === "confirm" && resp.approved && resp.remember) {
+    // 用户授权且勾选「记住」→ 写入信任档案（§4.8.2 信任渐进；仅 trustEligible 档位可保存）
+    if (decision.trustEligible && resp.kind === "confirm" && resp.approved && resp.remember) {
       getSessionManager()?.saveTrustGrant({
         sessionId: this.sessionId,
         toolName,
@@ -1460,10 +1500,11 @@ export class AgentLoop {
 
     // 2. 逐步执行（支持依赖排序：未满足依赖的步骤移到队尾）
     // HITL 中断裁决器（决策①下沉 core）：复用 AutoConfirmGate，按 supervision 判定步骤是否需确认。
+    // autoConfirm 不再硬编码，改为由用户选择的权限档位映射而来（§4.8.1 四档杠杆真正生效）。
     const confirmGate = new AutoConfirmGate(
       {
         mode: "plan",
-        autoConfirm: { safeOperations: true, destructiveOperations: false, complexityThreshold: 5 },
+        autoConfirm: presetToAutoConfirm(this.permissionPreset),
         interrupt: { enabled: true, atAnyStep: true },
         evaluate: { autoSuggest: false, maxIterations: 3 },
       },

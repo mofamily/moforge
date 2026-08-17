@@ -67,6 +67,13 @@ export type AgentEvent =
       placeholder?: string;
       riskLevel?: "safe" | "risky" | "dangerous";
       /** 高危影响说明（§4.8）：执行该操作可能的不可逆后果，前端红色/琥珀警示 */ impact?: string;
+      /**
+       * 是否允许勾选「记住此授权」（§4.8.2 信任渐进）。
+       * 由 core 按当前权限档位裁决下发：balanced 档的写操作为 true；
+       * 硬底线（dangerous）、cautious/strict 档、supervision 强监督场景为 false，
+       * 前端据此隐藏勾选框，避免出现"勾了却不生效"的假开关。
+       */
+      allowRemember?: boolean;
     }
   // ---- 协议预留（§5.1.1）：并行 agent 泳道 / 子任务 / 增量参数 / 进度 / 成本停滞 ----
   // 以下事件当前为「协议预留」——core AgentLoop 为单 agent 串行，尚未 emit；
@@ -158,8 +165,28 @@ export type InterruptResponse =
   | { kind: "choice"; optionId: string }
   | { kind: "input"; text: string };
 
-/** 执行监督策略（§4.8）：控制「每步/仅危险/逐操作」的中断粒度 */
-export type Supervision = "step" | "risky-only" | "full";
+/**
+ * 执行监督策略（§4.8）：控制「关闭/每步/仅危险/逐操作」的中断粒度。
+ *
+ * 与 `PermissionPreset` 正交：预设决定"默认松紧"，supervision 是用户临时**加强**监督的旋钮。
+ * - 'off'：不额外加强，完全由权限预设裁决（计划步骤仅危险级中断）；
+ * - 'step'：计划模式每个步骤前确认（默认，工具级仍由预设裁决）；
+ * - 'risky-only'：risky 及以上的步骤/工具强制确认（不吃信任缓存）；
+ * - 'full'：每个工具调用前都确认（最强，不吃信任缓存）。
+ */
+export type Supervision = "off" | "step" | "risky-only" | "full";
+
+/**
+ * 权限预设档位（§4.8.1 四档杠杆）：决定工具级门禁的默认松紧，是"信任渐进"的主开关。
+ *
+ * - 'autonomous' 自主：safe/risky 全放行，仅硬底线（dangerous）确认；
+ * - 'balanced'  均衡（默认）：写操作（risky）**首次确认**，勾选「记住」后本会话放行；
+ * - 'cautious'  谨慎：写操作**每次确认**（不接受「记住」）；
+ * - 'strict'    严格：**所有工具**（含只读）每次确认。
+ *
+ * 硬底线不可被任何档位降级：dangerous（delete_file / git_push 等）永远确认且永不缓存。
+ */
+export type PermissionPreset = "autonomous" | "balanced" | "cautious" | "strict";
 
 /** 单一权威「计划步骤」类型（根治 steps 路径 as any，§4.1.1） */
 export interface TaskPlanStep {

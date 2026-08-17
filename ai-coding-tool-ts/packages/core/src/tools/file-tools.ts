@@ -179,7 +179,9 @@ const writeFileTool: Tool = {
       },
     },
   },
-  riskLevel: "safe",
+  // §4.8 三段式权限：写入是"改变用户工作区"的操作，属可信任渐进的 risky 段，
+  // 不能标 safe（标 safe 会直接绕过工具门 → 信任渐进永远拿不到种子，用户也无从授权）。
+  riskLevel: "moderate",
   requiresApproval: false,
   handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
     const filePath = params.path as string;
@@ -244,7 +246,8 @@ const editFileTool: Tool = {
       },
     },
   },
-  riskLevel: "safe",
+  // §4.8 三段式权限：同 write_file，编辑是改动工作区的 risky 段操作
+  riskLevel: "moderate",
   requiresApproval: false,
   handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
     const filePath = params.path as string;
