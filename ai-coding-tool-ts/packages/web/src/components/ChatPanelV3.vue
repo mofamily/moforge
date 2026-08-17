@@ -30,8 +30,10 @@
           <span>输入需求，Agent 会自动规划任务、调用工具并完成编码。</span>
         </div>
 
+        <!-- §4.1 重构：有任务时，承载 STEP/SUMMARY 标记的"脏"assistant 气泡由下方 TaskCard + 最终总结气泡替代，
+             不再拍平在对话末尾（这正是之前"步骤在最后 / 输出不对齐 / 授权位置错"的根因）。 -->
         <div
-          v-for="m in chatStore.messages"
+          v-for="m in visibleMessages"
           :key="m.id"
           :data-mid="m.id"
           class="cp-msg"
@@ -62,15 +64,24 @@
           </template>
         </div>
 
-        <!-- 问题3/§4.3：HITL 中断卡在对话区渲染 — 用户无需翻右栏/右下浮窗即可确认 -->
+        <!-- §4.1 主对话流任务卡：思考 → 步骤 → 子任务 → 行内命令 + Response → 行内授权（取代末尾拍平）。
+             步骤内的命令/输出由 TaskStepNode→ToolCallGroup→ToolCommandRow 按 stepId 对齐展示。 -->
+        <TaskCard v-if="hasActiveTask" />
+
+        <!-- 最终总结气泡（§4.1：任务卡结束后出现）：优先 taskStore.summary.overview，回退 SUMMARY 标记尾部文本。 -->
+        <MessageBubbleV2
+          v-if="finalSummary"
+          :msg="syntheticSummaryMsg"
+          :active-tool-calls="[]"
+          class="cp-msg assistant"
+        />
+
+        <!-- 问题3/§4.3 + §4.6：HITL 中断卡置于任务流最底部（不再飘在步骤之前），由 tool_start 的 toolCallId 锚定。 -->
         <InterruptCard
           v-if="taskStore.pendingInterrupt"
           :interrupt="taskStore.pendingInterrupt"
           class="cp-interrupt-inline"
         />
-
-        <!-- §4.1 主对话流任务卡：「思考 → 步骤 → 命令」递归可视链（取代 InlineStepView 弱点） -->
-        <TaskCard />
 
         <!-- 问题13/§4.13：浮动跳顶/跳底按钮（仅需要时出现，smooth scroll） -->
         <transition name="cp-fade">
@@ -143,6 +154,7 @@ import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
+import type { ChatMessage } from "../types/chat";
 
 /**
  * ChatPanelV3 —— V3 中部对话区（结合 V1 富交互 + V2 输入卡）。
@@ -197,6 +209,43 @@ const currentSessionName = computed(() => {
 const activeToolCalls = computed(() =>
   chatStore.activeToolCalls.map((t) => ({ id: t.id, name: t.name, status: t.status }))
 );
+
+// §4.1 重构 + 多任务修复：有任务时，承载结构化 STEP/SUMMARY 标记的"脏"assistant 气泡
+// 由 TaskCard（步骤 + 行内命令/输出）+ 下方最终总结气泡替代。
+// 关键修复：脏气泡按"任务响应消息 id"精确隐藏（taskStore.taskMessageIds 集合），而非按内容 find——
+// 这样同会话连续多任务时，历史任务的脏气泡也始终隐藏，最新任务的原始文本不会漏显。
+const SUMMARY_MARK = "\u2063SUMMARY\u2063";
+/** 是否处于任务流模式（有 plan 或步骤树） */
+const hasActiveTask = computed(() => !!taskStore.plan || taskStore.steps.length > 0);
+/** 当前活动任务的脏气泡消息：按 useAgent 登记的 activeTaskMessageId 精确匹配（多任务安全） */
+const taskAssistantMsg = computed(() => {
+  const id = taskStore.activeTaskMessageId;
+  if (!id) return undefined;
+  return chatStore.messages.find((m) => m.id === id);
+});
+/** 任务流模式下，隐藏所有已登记的任务脏气泡（含历史任务的），仅渲染用户/系统/普通文本 */
+const visibleMessages = computed(() =>
+  hasActiveTask.value
+    ? chatStore.messages.filter((m) => !taskStore.taskMessageIds.has(m.id))
+    : chatStore.messages,
+);
+/** 最终总结文本：优先结构化 taskStore.summary.overview，回退当前活动脏气泡中 SUMMARY 标记之后的尾部文本 */
+const finalSummary = computed(() => {
+  if (taskStore.summary?.overview) return taskStore.summary.overview;
+  const raw = taskAssistantMsg.value?.content || "";
+  const idx = raw.indexOf(SUMMARY_MARK);
+  if (idx >= 0) return raw.slice(idx + SUMMARY_MARK.length).trim();
+  return "";
+});
+/** 最终总结气泡用的合成消息对象（供 MessageBubbleV2 渲染干净的回答） */
+const syntheticSummaryMsg = computed<ChatMessage>(() => ({
+  id: "task-final-summary",
+  role: "assistant",
+  content: finalSummary.value,
+  timestamp: Date.now(),
+  streaming: false,
+  toolCalls: [],
+}));
 
 /** 问题13/§4.13：滚动事件 — 记录贴底状态 + 控制跳顶/跳底按钮显隐 */
 function onScroll() {

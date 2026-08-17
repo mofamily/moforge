@@ -37,6 +37,11 @@ export const useTaskStore = defineStore("task", () => {
   const cost = ref<{ inputTokens: number; outputTokens: number; estimatedCostUsd: number } | null>(null);
   /** §10.7 停滞告警:当前停滞提示文案（stuck_warning 事件），null 表示无 */
   const stuckWarning = ref<string | null>(null);
+  /** §4.1 多任务支持：登记所有"任务脏气泡"的 message id（每条任务响应一个），
+   *  供 ChatPanelV3 按 id 精确隐藏（而非按内容 find），使多任务连续会话时历史任务的脏气泡也持续隐藏。 */
+  const taskMessageIds = ref<Set<string>>(new Set());
+  /** 最新活动任务的脏气泡 id（用于最终总结回退取 SUMMARY 尾部） */
+  const activeTaskMessageId = ref<string | null>(null);
 
   /** §10.6 快捷键信号:递增计数触发 TaskCard 相应动作（解耦全局快捷键与卡片本地状态）。
    *  collapse=Ctrl+. 折叠/展开任务卡；pin=Ctrl+Enter 标注思考；replay=Ctrl+R 打开重放。 */
@@ -122,6 +127,13 @@ export const useTaskStore = defineStore("task", () => {
     else fileDiffs.value.push({ ...d });
   }
 
+  /** 登记一条任务响应的脏气泡 id（首个 task_step 事件或 resume 续接时调用，幂等）。
+   *  用于 ChatPanelV3 按 id 精确隐藏任务脏气泡，支持同会话多任务：历史任务的脏气泡 id 也保留在集合里持续隐藏。 */
+  function markTaskMessage(id: string) {
+    taskMessageIds.value.add(id);
+    activeTaskMessageId.value = id;
+  }
+
   /** §10.7:更新成本累计（取最新一次 cost_update 即可，后端已累计） */
   function setCost(c: { inputTokens: number; outputTokens: number; estimatedCostUsd: number }) {
     cost.value = c;
@@ -178,6 +190,8 @@ export const useTaskStore = defineStore("task", () => {
     fileDiffs.value = [];
     cost.value = null;
     stuckWarning.value = null;
+    taskMessageIds.value = new Set();
+    activeTaskMessageId.value = null;
   }
 
   /** 从快照恢复计划（切换会话时调用），planInfo 为 null 表示无计划。
@@ -257,16 +271,19 @@ export const useTaskStore = defineStore("task", () => {
     fileDiffs.value = [];
     cost.value = null;
     stuckWarning.value = null;
+    taskMessageIds.value = new Set();
+    activeTaskMessageId.value = null;
   }
 
   return {
     plan, steps, simpleTaskDone, paused, pauseReason, pauseMessage, planConfirming,
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
     thinkings, summary, planSteps, pendingInterrupt, fileDiffs, cost, stuckWarning,
+    taskMessageIds, activeTaskMessageId,
     sigCollapse, sigPin, sigReplay,
     pendingSteps, completedSteps, progress, runningStep,
     setPlan, hydratePlan, clearTransient, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
-    setPlanSteps, setThinking, setSummary, setInterrupt, clearInterrupt,
+    setPlanSteps, setThinking, setSummary, setInterrupt, clearInterrupt, markTaskMessage,
     addFileDiff, setCost, setStuckWarning,
     bumpCollapse, bumpPin, bumpReplay,
   };
