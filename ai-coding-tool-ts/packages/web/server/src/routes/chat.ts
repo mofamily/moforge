@@ -117,6 +117,10 @@ chatRouter.post("/send", async (req, res) => {
     toolTimeout: config.toolTimeout || 120,
     projectPath: config.projectPath || "",
     execution: config.execution,
+    // §4.8 权限策略透传（此前断在这一层 → core 永远吃默认值）；
+    // 不做兜底默认，交由 core 的 normalize* 统一裁决，避免两处默认值打架
+    permissionPreset: config.permissionPreset,
+    supervision: config.supervision,
   }).catch((err) => {
     agentService.emit("agentEvent", sessionId, {
       type: "error",

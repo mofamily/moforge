@@ -181,6 +181,8 @@ export interface WSMessage {
   placeholder?: string;
   /** 高危影响说明（§4.8，dangerous/risky 工具执行前提示用户后果） */
   impact?: string;
+  /** 是否允许「记住此授权」（§4.8.2 信任渐进，由 core 按权限档位裁决） */
+  allowRemember?: boolean;
   /** 任意元数据（如工具调用附加信息） */
   metadata?: Record<string, unknown>;
   /** 发生变更的文件路径 */

@@ -263,19 +263,35 @@ function hasActionIntent(message: string | any[]): boolean {
   return actionPatterns.some((p) => p.test(text));
 }
 
+/**
+ * 单次 runAgent 的运行配置（前端 /api/chat/send 携带）。
+ *
+ * 抽成具名类型：此前 runAgent / guardedRun / QueuedRun 三处各写一份内联字面量，
+ * 新增字段极易漏改（本次 permissionPreset / supervision 就属于这类"透传断链"重灾区）。
+ */
+export interface RunAgentConfig {
+  providerId: string;
+  apiKey: string;
+  model: string;
+  baseURL: string;
+  maxTurns: number;
+  toolTimeout: number;
+  projectPath?: string;
+  execution?: {
+    autoConfirmSafe?: boolean;
+    autoConfirmDestructive?: boolean;
+    complexityThreshold?: number;
+  };
+  /** §4.8.1 权限档位：autonomous / balanced / cautious / strict（默认 balanced） */
+  permissionPreset?: string;
+  /** §4.8 监督粒度：off / step / risky-only / full（默认 step） */
+  supervision?: string;
+}
+
 /** RES-4：同会话在途时排队的待执行消息（串行执行，避免并发消息静默丢弃）。 */
 interface QueuedRun {
   message: string | { type: string; text?: string; image_url?: { url: string } }[];
-  config: {
-    providerId: string;
-    apiKey: string;
-    model: string;
-    baseURL: string;
-    maxTurns: number;
-    toolTimeout: number;
-    projectPath?: string;
-    execution?: { autoConfirmSafe?: boolean; autoConfirmDestructive?: boolean };
-  };
+  config: RunAgentConfig;
 }
 
 export class AgentService extends EventEmitter {
@@ -577,6 +593,8 @@ export class AgentService extends EventEmitter {
       placeholder: event.placeholder,
       riskLevel: event.riskLevel,
       impact: event.impact,
+      // §4.8.2 信任渐进：core 裁决的「本次是否可记住」必须透传，否则前端只能靠 riskLevel 猜
+      allowRemember: event.allowRemember,
     } as WSMessage);
     // 记录元数据，供 resolve 时按 mask 脱敏落库
     this.pendingInterruptMeta.set(event.interruptId, {
@@ -721,19 +739,7 @@ export class AgentService extends EventEmitter {
   async runAgent(
     sessionId: string,
     message: string | { type: string; text?: string; image_url?: { url: string } }[],
-    config: {
-      providerId: string;
-      apiKey: string;
-      model: string;
-      baseURL: string;
-      maxTurns: number;
-      toolTimeout: number;
-      projectPath?: string;
-      execution?: {
-        autoConfirmSafe?: boolean;
-        autoConfirmDestructive?: boolean;
-      };
-    }
+    config: RunAgentConfig
   ): Promise<void> {
     // §18.6.3 H3 + RES-4：同会话在途守卫。WS 抖动断开后，前端 close 会把 isRunning 重置为 false，
     // 用户可能误以为任务已停而发出新消息；后端不能静默丢弃，也不能重复开 run 共享 messages。
@@ -782,19 +788,7 @@ export class AgentService extends EventEmitter {
   private async guardedRun(
     sessionId: string,
     message: string | { type: string; text?: string; image_url?: { url: string } }[],
-    config: {
-      providerId: string;
-      apiKey: string;
-      model: string;
-      baseURL: string;
-      maxTurns: number;
-      toolTimeout: number;
-      projectPath?: string;
-      execution?: {
-        autoConfirmSafe?: boolean;
-        autoConfirmDestructive?: boolean;
-      };
-    }
+    config: RunAgentConfig
   ): Promise<void> {
     await loadCore();
 
@@ -911,6 +905,9 @@ export class AgentService extends EventEmitter {
             postProcessor,
             ragService: this.ragService,
             sessionId,
+            // §4.8 权限策略注入（此前完全没传 → core 只能吃默认值，四档预设形同虚设）
+            permissionPreset: config.permissionPreset as any,
+            supervision: config.supervision as any,
           });
 
           // 加载历史对话消息到 Agent 上下文中（仅在真正创建实例时执行一次）
@@ -959,6 +956,15 @@ export class AgentService extends EventEmitter {
       });
 
       this.sessionConfigKeys.set(sessionId, configKey);
+    }
+
+    // §4.8 权限策略热更新：AgentRegistry 按目录常驻复用实例，用户在设置里改档位后不会重建 agent。
+    // 若不在每次运行时同步，改设置会"看起来没生效"。configKey 刻意不含权限字段——
+    // 权限变更不该丢弃已建立的对话上下文，热更新即可。
+    try {
+      agent.setPermissionPolicy?.(config.permissionPreset, config.supervision);
+    } catch (err) {
+      console.error(`[AgentService] 同步权限策略失败:`, err);
     }
 
     // F1: 记录本会话精确 agent 实例，供 isRunning/hasPendingInterrupt/replayPendingInterrupt 精确命中
