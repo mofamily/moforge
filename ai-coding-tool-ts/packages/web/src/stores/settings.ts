@@ -52,8 +52,19 @@ export interface AppSettings {
     /** 最大迭代次数 */
     maxIterations: number;
   };
-  /** 问题4/§4.4：权限预设档位（autonomous=只中断硬底线 / balanced=默认中断删推 / cautious=中断中危+ / strict=每个都问） */
+  /**
+   * §4.8.1 权限预设档位（四档杠杆，真正驱动 core 工具门禁）：
+   * - autonomous 自主：读写全放行，仅硬底线（删文件/git push）确认
+   * - balanced  均衡（默认）：写操作**首次确认**，勾选「记住」后本会话放行（信任渐进）
+   * - cautious  谨慎：写操作**每次确认**，不接受「记住」
+   * - strict    严格：所有工具（含只读）每次确认
+   */
   permissionPreset: 'autonomous' | 'balanced' | 'cautious' | 'strict';
+  /**
+   * §4.8 监督粒度（与档位正交，只会更严不会更松）：
+   * off=不额外加强 / step=计划模式每步确认（默认）/ risky-only=风险步骤与工具强制确认 / full=每个工具都确认
+   */
+  supervision: 'off' | 'step' | 'risky-only' | 'full';
 }
 
 /**
@@ -116,6 +127,7 @@ export const useSettingsStore = defineStore("settings", () => {
       maxIterations: 3,
     },
     permissionPreset: 'balanced',
+    supervision: 'step',
   });
 
   const activeProvider = computed(() =>

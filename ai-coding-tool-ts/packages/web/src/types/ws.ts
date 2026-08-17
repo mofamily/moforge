@@ -149,6 +149,12 @@ export interface WSMessage {
   attempt?: number;
   /** 高危操作影响说明（interrupt 事件，配合红色/琥珀警示） */
   impact?: string;
+  /**
+   * 是否允许「记住此授权」（interrupt 事件，§4.8.2 信任渐进）。
+   * 由 core 按当前权限档位裁决：balanced 档的写操作为 true；
+   * 硬底线 / cautious / strict / 强监督为 false。
+   */
+  allowRemember?: boolean;
   /** 步骤重试次数（task_step 事件，前端展示"重试中"） */
   retryCount?: number;
   /** 通用标签（如意图识别标签，部分事件携带） */

@@ -423,6 +423,8 @@ export function useAgent() {
               placeholder: msg.placeholder,
               impact: msg.impact,
               riskLevel: (msg.riskLevel as "safe" | "risky" | "dangerous" | undefined) || undefined,
+              // §4.8.2：core 按权限档位裁决本次是否可「记住」，前端据此显隐勾选框
+              allowRemember: msg.allowRemember,
             });
             activeToolStatus.value = "awaiting_approval";
           }
@@ -441,6 +443,9 @@ export function useAgent() {
           break;
         case "task_step":
           if (msg.stepId) {
+            // §4.1 多任务修复：登记本条任务响应的脏气泡 id（首个步骤事件即登记，幂等），
+            // 供 ChatPanelV3 按 id 精确隐藏，避免多任务连续会话时误藏旧任务、漏显新任务原始文本。
+            taskStore.markTaskMessage(assistantId);
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
             timelineStore.updateStep(msg.stepId, {
               status: msg.status || "running",
@@ -637,6 +642,10 @@ export function useAgent() {
             toolTimeout: settingsStore.settings.toolTimeout,
             projectPath: projectStore.rootPath || "",
             execution: settingsStore.settings.execution,
+            // §4.8 权限策略：档位 + 监督粒度必须随每条消息下发，
+            // 后端 agent 按目录常驻复用，靠这两个字段热更新门禁策略
+            permissionPreset: settingsStore.settings.permissionPreset,
+            supervision: settingsStore.settings.supervision,
           },
         }),
       });
@@ -864,6 +873,9 @@ export function useAgent() {
           break;
         case "task_step":
           if (msg.stepId) {
+            // §4.1 多任务修复：resume 续接时同样登记脏气泡 id（幂等），
+            // 避免页面刷新中途续接的任务未被登记导致脏气泡漏藏。
+            taskStore.markTaskMessage(assistantId);
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
           }
           break;
@@ -952,6 +964,7 @@ export function useAgent() {
               placeholder: msg.placeholder,
               impact: msg.impact,
               riskLevel: (msg.riskLevel as "safe" | "risky" | "dangerous" | undefined) || undefined,
+              allowRemember: msg.allowRemember,
             });
             activeToolStatus.value = "awaiting_approval";
           }

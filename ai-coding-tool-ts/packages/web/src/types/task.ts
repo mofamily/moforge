@@ -76,4 +76,9 @@ export interface InterruptView {
   impact?: string;
   /** 风险等级（confirm 事件） */
   riskLevel?: "safe" | "risky" | "dangerous";
+  /**
+   * 是否允许勾选「记住此授权」（§4.8.2 信任渐进），由 core 按当前权限档位裁决下发。
+   * 缺省（旧后端未下发）时按 riskLevel 兜底：非 dangerous 即允许，保持向后兼容。
+   */
+  allowRemember?: boolean;
 }

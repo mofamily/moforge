@@ -25,8 +25,9 @@
         <button class="ic-btn ic-approve" @click="approve">授权执行</button>
         <button class="ic-btn ic-reject" @click="reject">拒绝</button>
       </div>
-      <!-- 信任渐进（§4.8.2）：非危险级可勾选「记住」，危险级（硬底线）不允许放行信任缓存 -->
-      <label v-if="interrupt.riskLevel !== 'dangerous'" class="ic-remember">
+      <!-- 信任渐进（§4.8.2）：是否可「记住」由 core 按权限档位裁决（allowRemember），
+           硬底线 / 保守 / 严格 / 强监督场景不显示，避免出现勾了却不生效的假开关 -->
+      <label v-if="canRemember" class="ic-remember">
         <input v-model="remember" type="checkbox" /> 记住此授权（本次会话）
       </label>
       <input
@@ -108,6 +109,15 @@ const kindLabel = computed(() => {
     case "input": return "需要输入";
     default: return "待处理";
   }
+});
+
+/**
+ * 是否渲染「记住此授权」勾选框。
+ * 优先用 core 下发的 allowRemember；旧后端未下发时按"非危险级即可记住"兜底（向后兼容）。
+ */
+const canRemember = computed(() => {
+  if (props.interrupt.allowRemember !== undefined) return props.interrupt.allowRemember;
+  return props.interrupt.riskLevel !== "dangerous";
 });
 
 const riskLabel = computed(() => {
