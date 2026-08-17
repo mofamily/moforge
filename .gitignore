@@ -1,1 +1,10 @@
 .vite/
+
+# ===== IDE / 构建缓存（本地生成，换机自动重建，绝不提交）=====
+.gradle/
+.idea/
+
+ai-coding-tool-ts/packages/web/vite.config.mjs.timestamp-*.mjs
+
+# ===== WorkBuddy 输出缓存 =====
+.workbuddy/outputs/
