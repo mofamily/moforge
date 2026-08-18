@@ -16,26 +16,20 @@
           <option value="v3">V3 终态</option>
         </select>
       </span>
-      <!-- P2-模型二级：先选厂商，再选该厂商下的模型（视觉上是两步，而不是把
-           厂商名和模型名糊在一个 option 里，让用户不知道"通义千问"也可以列 kimi/Minimax） -->
+      <!-- 对话区状态栏：厂商为只读展示（厂商选择在「设置」中完成），此处仅可切换「当前厂商下的模型」 -->
       <span class="sb-item sb-model-group">
-        <select
-          v-model="activeId"
-          class="model-select"
-          @change="handleProviderChange"
-          title="选择厂商（Provider）"
-        >
-          <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }}</option>
-        </select>
+        <span class="sb-provider-name" :title="`当前厂商：${activeProviderName}`">{{ activeProviderName }}</span>
         <span class="sb-sep">·</span>
         <select
           :value="currentModel"
           class="model-select model-select-wide"
+          :disabled="modelLoading"
           @change="handleModelChange"
-          title="选择模型（Model）"
+          :title="modelLoading ? '正在实时拉取模型列表…' : '选择模型（Model）'"
         >
           <option v-for="m in currentProviderModels" :key="m.id" :value="m.id">{{ m.name }}</option>
         </select>
+        <el-icon v-if="modelLoading" class="sb-model-loading"><Loading /></el-icon>
       </span>
     </div>
     <div class="sb-right">
@@ -87,33 +81,29 @@ const statusTitle = computed(() => {
   return "";
 });
 
-// === 模型二级选择（P2） ===
-const providers = computed(() => settingsStore.settings.providers || []);
-const activeId = ref(settingsStore.settings.activeProvider);
+// === 对话区模型切换（厂商选择在「设置」中完成，此处只读展示） ===
+const activeProviderId = computed(() => settingsStore.settings.activeProvider || "");
+const activeProviderName = computed(() => settingsStore.activeProvider?.name || "");
 const currentModel = computed(() => settingsStore.activeProvider?.model || "");
 
-/** 当前厂商下的可用模型列表 — 后端按 activeProvider 拉回的最新列表 */
+/** 当前厂商下的可用模型列表 — 来自「当前厂商」自身的 models 缓存（fetchModels 实时写入） */
 const currentProviderModels = computed(() => {
-  if (settingsStore.availableModels.length > 0) {
-    return settingsStore.availableModels;
-  }
-  // 后端未拉回（如网络异常）回退到 provider 的默认 model，构造单选项，避免下拉空白
   const cur = settingsStore.activeProvider;
+  if (cur?.models && cur.models.length > 0) {
+    return cur.models;
+  }
+  // 后端未拉回（如网络异常）回退到当前厂商的默认 model，构造单选项，避免下拉空白
   return cur ? [{ id: cur.model, name: cur.model }] : [];
 });
 
-// 监听 activeProvider → 重新拉模型列表
-watch(activeId, async (pid) => {
+/** 当前厂商模型是否正在实时拉取（实时加载态，用于禁用下拉 + 提示） */
+const modelLoading = computed(() => settingsStore.isModelLoading(activeProviderId.value));
+
+// 监听 activeProvider（来自「设置」的切换）→ 重新拉模型列表
+watch(activeProviderId, async (pid) => {
   if (!pid) return;
   await settingsStore.fetchModels(pid);
-  // 厂商切换后，若 currentModel 仍指向旧厂商的默认 model，保持现状即可
-  // 用户可在第二个下拉里主动选
 }, { immediate: true });
-
-function handleProviderChange() {
-  settingsStore.setActiveProvider(activeId.value);
-  settingsStore.saveToServer();
-}
 
 function handleModelChange(e: Event) {
   const v = (e.target as HTMLSelectElement).value;
@@ -126,10 +116,6 @@ const currentUiVersion = ref(settingsStore.uiVersion);
 
 const themeBtnIcon = computed(() => settingsStore.settings.theme === "dark" ? "\u2600" : "\u263D");
 const themeBtnTitle = computed(() => settingsStore.settings.theme === "dark" ? "切换亮色主题" : "切换暗色主题");
-
-watch(() => settingsStore.settings.activeProvider, (id) => {
-  activeId.value = id;
-});
 
 watch(() => settingsStore.uiVersion, (v) => {
   currentUiVersion.value = v;
@@ -257,7 +243,20 @@ function handleUiVersionChange() {
   color: var(--text-muted);
   opacity: 0.5;
 }
+.sb-provider-name {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.12));
+  white-space: nowrap;
+}
 .model-select-wide {
   max-width: 220px;
+}
+.sb-model-loading {
+  font-size: 12px;
+  color: var(--accent);
+  animation: sb-rotate 1s linear infinite;
 }
 </style>

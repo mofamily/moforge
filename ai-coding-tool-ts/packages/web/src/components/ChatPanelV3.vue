@@ -107,7 +107,7 @@
 
     <div class="cp-input">
       <TaskInputCard
-        :model-id="settingsStore.settings.activeProvider"
+        :model-id="settingsStore.activeProvider?.model || ''"
         :models="modelOptions"
         :workspace-path="projectStore.rootPath"
         workspace-readonly
@@ -115,7 +115,7 @@
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
         @send="(c: string, imgs?: { dataUrl: string }[]) => onSend(c, imgs)"
         @stop="agent.cancelRequest()"
-        @update:model-id="(v: string) => settingsStore.setActiveProvider(v)"
+        @update:model-id="(v: string) => settingsStore.setActiveModel(v)"
         @pick-workspace="workspacePickerVisible = true"
         @attach="onStub('附件')"
         @reference="onStub('引用')"
@@ -191,14 +191,16 @@ watch(() => settingsStore.settings.activeProvider, (pid) => {
 });
 
 const modelOptions = computed(() => {
-  // 问题8/§4.8：优先显示后端拉取的模型列表（含模型名），回退到 Provider 列表
-  if (settingsStore.availableModels.length > 0) {
-    return settingsStore.availableModels.map((m) => ({ id: m.id, name: m.name }));
+  // 二级结构：模型列表来自「当前厂商」自身缓存的 models 字段（fetchModels 实时拉取后写入）
+  const provider = settingsStore.activeProvider;
+  if (provider?.models && provider.models.length > 0) {
+    return provider.models.map((m) => ({ id: m.id, name: m.name }));
   }
-  return (settingsStore.settings?.providers || []).map((p: { id: string; name: string; model?: string }) => ({
-    id: p.id,
-    name: p.model ? `${p.name} (${p.model})` : p.name,
-  }));
+  // 回退：厂商默认单模型（避免下拉空白）
+  if (provider) {
+    return [{ id: provider.model, name: provider.model }];
+  }
+  return [];
 });
 
 const currentSessionName = computed(() => {
@@ -334,6 +336,7 @@ function scrollToMessage(messageId: string) {
 
 <style scoped>
 .chat-panel-v3 {
+  flex: 1;
   display: flex;
   flex-direction: column;
   height: 100%;

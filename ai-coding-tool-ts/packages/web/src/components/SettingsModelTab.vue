@@ -86,24 +86,22 @@ const currentProvider = computed(() =>
   settingsStore.settings.providers.find((p) => p.id === activeProviderId.value)
 );
 
-/** 当前厂商下的模型列表（来自 settingsStore.availableModels，由后端动态拉取） */
+/** 当前厂商下的模型列表（来自「该厂商」自身的 models 缓存，fetchModels 实时拉取后写入） */
 const currentProviderModelOptions = computed(() => {
-  // availableModels 是后端按 activeProvider 拉回的最新列表；若为空回退到该厂商默认 model
-  const list = settingsStore.availableModels
-    .filter((m) => m.providerId === activeProviderId.value || !m.providerId)
-    .map((m) => ({ id: m.id, name: m.name }));
-  const cur = currentProvider.value;
-  if (list.length === 0 && cur) {
-    return [{ id: cur.model, name: `${cur.model}（默认）` }];
+  const p = currentProvider.value;
+  // 二级结构：直接读该厂商自己的 models，不再做跨厂商 filter（之前 filter 因 m.providerId 恒 undefined 是空操作）
+  if (p?.models && p.models.length > 0) {
+    return p.models;
   }
-  return list;
+  // 回退：厂商默认单模型（避免下拉空白）
+  return p ? [{ id: p.model, name: `${p.model}（默认）` }] : [];
 });
 
 const currentProviderModel = computed(() => {
   return settingsStore.activeProvider?.model || currentProvider.value?.model || "";
 });
 
-const loadingModels = computed(() => settingsStore.loadingModels);
+const loadingModels = computed(() => settingsStore.isModelLoading(activeProviderId.value));
 
 // 切换厂商 → 重新拉取模型列表
 watch(activeProviderId, (pid) => {

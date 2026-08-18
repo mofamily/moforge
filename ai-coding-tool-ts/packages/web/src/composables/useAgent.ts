@@ -5,6 +5,7 @@
  * 通过 WebSocket /ws/chat 接收实时事件流。
  */
 import { ref, readonly } from "vue";
+import { ElMessage } from "element-plus";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useSessionStore } from "../stores/session";
@@ -62,6 +63,19 @@ const sharedPlanningStatus = ref("");
 const sharedLastUserMessage = ref("");
 /** 本会话「记住的授权」列表（§4.8.2 信任管理面板） */
 const sharedTrustGrants = ref<Array<{ id: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null }>>([]);
+
+/**
+ * 给 Promise 加超时，避免当后端不可达 / WS 握手卡住时调用方永久挂起。
+ * 超时后 reject，由上层 catch 统一复位 isRunning 等运行态，杜绝死锁。
+ */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label}超时（${ms}ms）`)), ms),
+    ),
+  ]);
+}
 
 export function useAgent() {
   const isReady = sharedIsReady;
@@ -147,15 +161,23 @@ export function useAgent() {
    * @param images 可选的多模态图片输入
    */
   async function sendMessage(content: string, images?: ChatInputImage[]) {
-    if (isRunning.value) return;
+    // 运行中守卫：此前静默 return，用户连点无反馈。改为可见提示。
+    if (isRunning.value) {
+      ElMessage.warning("Agent 正在执行中，请等待当前任务完成或点击停止");
+      return;
+    }
 
     const provider = settingsStore.activeProvider;
     if (!provider) {
       error.value = "请先在设置中配置模型";
+      ElMessage.warning("未配置模型提供商，请先在顶栏或设置中选择一个厂商");
+      console.warn("[useAgent] sendMessage 被拒绝：settingsStore.activeProvider 为空（模型未配置）");
       return;
     }
     if (!provider.apiKey) {
       error.value = "请先在设置中配置 API Key";
+      ElMessage.warning("当前厂商尚未填写 API Key，请在设置中补全后再发送");
+      console.warn(`[useAgent] sendMessage 被拒绝：provider "${provider.id}" 缺少 apiKey`);
       return;
     }
 
@@ -624,8 +646,9 @@ export function useAgent() {
     });
 
     try {
-      // 等待 WebSocket 连接就绪后再发送 HTTP 请求，确保 task_plan 等事件不丢失
-      await currentWS.whenReady();
+      // 等待 WebSocket 连接就绪后再发送 HTTP 请求，确保 task_plan 等事件不丢失。
+      // 加 15s 超时，避免握手卡住导致 isRunning 永久为 true（死锁）。
+      await withTimeout(currentWS.whenReady(), 15000, "WebSocket 连接");
 
       const res = await fetch("/api/chat/send", {
         method: "POST",
@@ -977,7 +1000,7 @@ export function useAgent() {
     startElapsedTimer();
     chatStore.setStreaming(true);
     chatStore.updateMessage(assistantId, { streaming: true });
-    await currentWS.whenReady();
+    await withTimeout(currentWS.whenReady(), 15000, "WebSocket 连接");
   }
 
   return {

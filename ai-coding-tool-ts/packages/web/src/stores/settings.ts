@@ -17,6 +17,24 @@ export interface ProviderConfig {
   model: string;
   /** 可选描述 */
   description?: string;
+  /**
+   * 该厂商下的模型列表（缓存）。
+   * 选完厂商后由前端实时从后端 /api/config/models 拉取并写入此处，
+   * 实现「厂商 → 模型」二级结构（每厂商独立缓存，不再用全局单例）。
+   */
+  models?: ModelOption[];
+}
+
+/**
+ * 单个可选模型（厂商二级结构中的「模型」一层）。
+ */
+export interface ModelOption {
+  /** 模型标识，发给后端使用的真实 id（如 deepseek-chat） */
+  id: string;
+  /** 展示名称 */
+  name: string;
+  /** 是否视觉多模态模型 */
+  isVision?: boolean;
 }
 
 /**
@@ -87,6 +105,7 @@ export const useSettingsStore = defineStore("settings", () => {
         apiKey: "",
         model: "deepseek-chat",
         description: "编程能力强，价格便宜",
+        models: [],
       },
       {
         id: "qwen",
@@ -95,6 +114,7 @@ export const useSettingsStore = defineStore("settings", () => {
         apiKey: "",
         model: "qwen-plus",
         description: "中文能力强，性价比高",
+        models: [],
       },
       {
         id: "ollama-qwen",
@@ -103,6 +123,7 @@ export const useSettingsStore = defineStore("settings", () => {
         apiKey: "ollama",
         model: "qwen2.5:7b",
         description: "本地运行，免费",
+        models: [],
       },
       {
         id: "zhipu",
@@ -111,6 +132,7 @@ export const useSettingsStore = defineStore("settings", () => {
         apiKey: "",
         model: "glm-4-flash",
         description: "国产大模型，免费额度",
+        models: [],
       },
     ],
     theme: "dark",
@@ -157,6 +179,10 @@ export const useSettingsStore = defineStore("settings", () => {
     } catch {
       // use defaults
     }
+
+    // 同步完成后，实时拉取当前激活厂商的模型列表（二级结构：每厂商独立缓存，
+    // 后端 config 不含 models 字段，必须由前端拉 /api/config/models 填充）。
+    fetchModels();
 
     applyTheme();
     try {
@@ -246,24 +272,48 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
-  /** 问题8/§4.8：从后端拉取指定 Provider 的可用模型列表 */
-  const availableModels = ref<{ id: string; name: string; isVision?: boolean }[]>([]);
+  /**
+   * 每厂商「模型拉取中」的 loading 态（不持久化，仅前端运行时用），key = providerId。
+   * 取代原先全局唯一的 loading 变量，支持多个厂商并行/独立加载提示。
+   */
+  const modelLoadingMap = ref<Record<string, boolean>>({});
 
+  /** 判断某厂商模型是否正在拉取 */
+  function isModelLoading(providerId: string): boolean {
+    return !!modelLoadingMap.value[providerId];
+  }
+
+  /**
+   * 实时拉取指定 Provider 的可用模型列表，并写入该 provider.models（二级结构核心）。
+   * 用户选完厂商即触发，不再使用全局单例 availableModels。
+   * 失败时保留上一次缓存，不影响使用；参数非法（非已配置 providerId）直接忽略，避免无意义 404。
+   */
   async function fetchModels(providerId?: string) {
     const pid = providerId || settings.value.activeProvider;
     if (!pid) return;
+    const provider = settings.value.providers.find((p) => p.id === pid);
+    if (!provider) {
+      console.warn(`[settings] fetchModels 忽略未知 providerId: ${pid}`);
+      return;
+    }
+    modelLoadingMap.value[pid] = true;
     try {
       const res = await fetch(`/api/config/models?providerId=${encodeURIComponent(pid)}`);
       if (res.ok) {
         const data = await res.json();
-        availableModels.value = data.models || [];
+        updateProvider(pid, { models: data.models || [] });
+      } else if (res.status === 404) {
+        console.warn(`[settings] /api/config/models 返回 404，provider 未配置: ${pid}`);
       }
-    } catch {
-      // 静默兜底
+    } catch (e) {
+      console.warn(`[settings] 拉取模型列表失败: ${pid}`, e);
+      // 静默兜底：保留已有缓存（provider.models 不变）
+    } finally {
+      modelLoadingMap.value[pid] = false;
     }
   }
 
-  /** 问题8/§4.8：切换模型（更新 provider.model） */
+  /** 切换模型（更新 provider.model） */
   function setActiveModel(modelId: string) {
     const provider = activeProvider.value;
     if (provider) {
@@ -278,7 +328,8 @@ export const useSettingsStore = defineStore("settings", () => {
     settings,
     activeProvider,
     apiKey,
-    availableModels,
+    modelLoadingMap,
+    isModelLoading,
     loadFromServer,
     saveToServer,
     openSettings,
