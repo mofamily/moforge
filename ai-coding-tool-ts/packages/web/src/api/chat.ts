@@ -63,6 +63,12 @@ export interface TaskStateSnapshot {
     result_summary: string;
     /** 失败时的错误信息（可选） */
     error_message?: string;
+    /** 父步骤 id（用于子任务嵌套，可选） */
+    parent_step_id?: string | null;
+    /** 嵌套深度（可选） */
+    depth?: number;
+    /** 关联文件路径（可选） */
+    path?: string;
   }>;
   /** 所有工具调用明细 */
   toolCalls: Array<{
@@ -89,6 +95,8 @@ export interface TaskStateSnapshot {
   hasPendingInterrupt?: boolean;
   /** §L7：后台 agent 是否处于主运行循环进行中（thinking/acting，含挂起中断态）；用于「无 plan、无挂起中断的纯运行态」切回时重建 WS 订阅实时刷新 UI */
   isRunning?: boolean;
+  /** 简单任务标记：无 Plan 但已在本会话完成过一次助手回复（H5，§18.6.5） */
+  simpleTaskDone?: boolean;
 }
 
 /**

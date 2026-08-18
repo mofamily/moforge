@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { TaskPlanStep, TaskSummary } from "@ai-tool/core";
-import type { TaskStepItem, TaskPlanItem, InterruptView } from "../types/task";
+import type { TaskStepItem, TaskPlanItem, InterruptView, PlanConfirmData } from "../types/task";
 
 /**
  * 任务（计划）Store — 维护当前 Agent 任务的计划与步骤列表、暂停状态、

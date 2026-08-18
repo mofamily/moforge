@@ -13,7 +13,7 @@ import { useProjectStore } from "../stores/project";
 import { useTaskStore } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 import { createChatWS } from "../api/chat";
-import type { WSMessage, ChatInputImage, VisionContent, InterruptResponse } from "../types";
+import type { WSMessage, ChatInputImage, VisionContent, InterruptResponse, TimelineStepItem, TrustGrant } from "../types";
 import type { ToolResult } from "@ai-tool/core";
 
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
@@ -62,7 +62,7 @@ const sharedPlanningStatus = ref("");
 /** 最近一次用户消息内容（V3 重新生成功能使用） */
 const sharedLastUserMessage = ref("");
 /** 本会话「记住的授权」列表（§4.8.2 信任管理面板） */
-const sharedTrustGrants = ref<Array<{ id: string; toolName: string; riskClass: string; grantedAt: string; expiresAt: string | null }>>([]);
+const sharedTrustGrants = ref<TrustGrant[]>([]);
 
 /**
  * 给 Promise 加超时，避免当后端不可达 / WS 握手卡住时调用方永久挂起。
@@ -470,7 +470,7 @@ export function useAgent() {
             taskStore.markTaskMessage(assistantId);
             taskStore.updateStep(msg.stepId, msg.status || "running", msg.detail, msg.result as string);
             timelineStore.updateStep(msg.stepId, {
-              status: msg.status || "running",
+              status: (msg.status as TimelineStepItem["status"]) || "running",
               finalSummary: typeof msg.result === "string" ? msg.result : undefined,
               expanded: msg.status === "running",
             });

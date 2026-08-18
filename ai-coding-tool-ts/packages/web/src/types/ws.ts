@@ -7,6 +7,19 @@
 // 单一权威「计划步骤」类型来自 core（根治 steps 路径 as any，§4.1.1）
 import type { TaskPlanStep, TaskSummary, InterruptResponse } from "@ai-tool/core";
 
+export interface TrustGrant {
+  /** 授权项唯一标识 */
+  id: string;
+  /** 工具名称 */
+  toolName: string;
+  /** 风险分级（safe / risky / dangerous 等） */
+  riskClass: string;
+  /** 授权时间（ISO 字符串） */
+  grantedAt: string;
+  /** 过期时间（ISO 字符串；null 表示不过期） */
+  expiresAt: string | null;
+}
+
 export interface WSMessage {
   /** 事件类型 */
   type:
@@ -45,7 +58,9 @@ export interface WSMessage {
   /** 成本透明（协议预留，§10.7） */
   | "cost_update"
   /** 停滞告警（协议预留，§10.7） */
-  | "stuck_warning";
+  | "stuck_warning"
+  /** 信任管理面板数据回传（§4.8.2）：授权渐进信任列表 */
+  | "trust_list";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */
@@ -112,6 +127,10 @@ export interface WSMessage {
   detail?: string;
   /** 变更的文件路径（file_changed 事件，§6.3/§6.10） */
   path?: string;
+  /** 授权渐进信任列表（trust_list 事件，§4.8.2）：已记住并授予的信任工具清单 */
+  grants?: TrustGrant[];
+  /** 任务是否被用户取消（done 事件，H1/§18.6.1） */
+  cancelled?: boolean;
   /** 操作类型（file_changed 事件）：create/modify/delete */
   operation?: 'create' | 'modify' | 'delete';
   /** 旧内容（file_changed 事件，供 Inline Diff 重建） */
