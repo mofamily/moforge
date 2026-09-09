@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import { getAuthHeaders } from "../api/auth";
 
 /**
  * 单个模型提供商的配置项（前端设置面板使用，与后端 ProviderConfig 对应）。
@@ -171,7 +172,7 @@ export const useSettingsStore = defineStore("settings", () => {
 
     // 然后从服务端同步（可能更新）
     try {
-      const res = await fetch("/api/config");
+      const res = await fetch("/api/config", { headers: { ...getAuthHeaders() } });
       if (res.ok) {
         const data = await res.json();
         settings.value = { ...settings.value, ...data };
@@ -199,7 +200,7 @@ export const useSettingsStore = defineStore("settings", () => {
     try {
       await fetch("/api/config", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
         body: JSON.stringify(settings.value),
       });
     } catch {
@@ -298,7 +299,9 @@ export const useSettingsStore = defineStore("settings", () => {
     }
     modelLoadingMap.value[pid] = true;
     try {
-      const res = await fetch(`/api/config/models?providerId=${encodeURIComponent(pid)}`);
+      const res = await fetch(`/api/config/models?providerId=${encodeURIComponent(pid)}`, {
+        headers: { ...getAuthHeaders() },
+      });
       if (res.ok) {
         const data = await res.json();
         updateProvider(pid, { models: data.models || [] });

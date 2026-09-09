@@ -116,7 +116,9 @@ export interface WSMessage {
     /** 成本透明（§10.7）：累计 token 与估算成本 */
     | "cost_update"
     /** 停滞告警（§10.7）：工具执行超阈值无进展 */
-    | "stuck_warning";
+    | "stuck_warning"
+    /** P0 实时日志流：后端运行时日志（logger 落盘 + 广播），供前端 LogPanel 展示 */
+    | "server_log";
   /** 文本/错误信息内容 */
   content?: string;
   /** 简短标签（如 task_simple 事件的「简单任务已完成」） */
@@ -252,4 +254,8 @@ export interface WSMessage {
   additions?: number;
   /** 删除行数 */
   deletions?: number;
+  /** P0 实时日志流（server_log）：日志级别（info/warn/error/debug） */
+  level?: string;
+  /** P0 实时日志流（server_log）：ISO 时间戳 */
+  timestamp?: string;
 }

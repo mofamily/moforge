@@ -1,9 +1,10 @@
 import { Router } from "express";
 import { mkdirSync, readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
-import { join, basename, dirname, resolve as resolvePath } from "path";
+import { join, basename, dirname, resolve as resolvePath, sep } from "path";
 import { homedir, platform } from "os";
 import { execFileSync, spawn } from "child_process";
 import { getSessionManager, configStore } from "@ai-tool/core";
+import { logger } from "../logger.js";
 
 /** 单文件变更状态：修改 / 新增 / 删除 / 重命名 / 未跟踪 */
 export type FileStatus = "M" | "A" | "D" | "R" | "??";
@@ -96,9 +97,57 @@ export function deleteWorkspaceForSession(sessionId: string) {
   workspaceMap.delete(sessionId);
 }
 
-/** 取得会话的工作区；未登记时返回空占位对象。 */
+/**
+ * 取得会话的工作区。
+ *
+ * 采用 cache-aside（缓存回源）模式：优先读内存 `workspaceMap`（运行时热缓存）；
+ * 缓存未命中时回源到持久层（`SessionManager` → SQLite 会话记录的 `project_path`），
+ * 命中后回填缓存。这样即使服务重启、或会话由其它路径（如 `/session/:id`）加载导致
+ * 内存缓存冷，工作区根路径依然能从数据库解析出来，避免"刷新/重启后 rootPath 丢失、
+ * 前端每次都弹工作目录选择器"的问题。
+ *
+ * 注意：`project_path` 已在 `saveSession` 时落库（见 session 路由），SQLite 才是
+ * 工作区绑定的唯一真相源（source of truth），`workspaceMap` 仅是加速缓存。
+ */
 function getWorkspace(sessionId: string): WorkspaceEntry {
-  return workspaceMap.get(sessionId) || { rootPath: "", name: "", type: "unknown" };
+  const cached = workspaceMap.get(sessionId);
+  if (cached && cached.rootPath) return cached;
+  try {
+    const meta = sessionManager.getSessionMeta(sessionId);
+    const root = meta?.projectPath;
+    if (root) {
+      const entry: WorkspaceEntry = {
+        rootPath: root,
+        name: meta!.name || root,
+        type: "default",
+      };
+      workspaceMap.set(sessionId, entry); // 回填缓存
+      return entry;
+    }
+  } catch {
+    // 会话不存在或 DB 暂不可用：忽略，回落到空占位
+  }
+  return { rootPath: "", name: "", type: "unknown" };
+}
+
+/**
+ * F1 路径穿越防护：将工作区根路径 basePath 与（相对）文件路径 filePath 解析为绝对路径，
+ * 并校验结果仍位于 basePath 之内。越界（如 `../../etc/passwd`）时返回 null，调用方应拒绝。
+ *
+ * 关键点：必须基于 `resolve(basePath, filePath)` 再与 `resolve(basePath)` 前缀比较，
+ * 不能仅用字符串拼接 + startsWith（符号链接/大小写/混合分隔符会绕过）。base 之后必须
+ * 紧跟 `sep`（或恰好等于 base），否则 `/workspaceA-evil` 会被 `/workspaceA` 误判为子路径。
+ *
+ * @param basePath 工作区根（绝对路径）
+ * @param filePath 用户传入的相对路径
+ * @returns 受约束的绝对路径；越界返回 null
+ */
+function resolveWithinRoot(basePath: string, filePath: string | undefined): string | null {
+  if (!filePath) return null;
+  const base = resolvePath(basePath);
+  const full = resolvePath(basePath, filePath);
+  if (full === base || full.startsWith(base + sep)) return full;
+  return null;
 }
 
 /** GET /info?workspaceId= — 返回工作区根路径/名称/类型。 */
@@ -270,13 +319,25 @@ projectRouter.get("/file", (req, res) => {
   if (!filePath) return res.status(400).json({ error: "path is required" });
   const ws = getWorkspace(workspaceId as string);
   const basePath = ws.rootPath;
-  if (!basePath) return res.json({ path: filePath, content: "" });
-  const fullPath = join(basePath, filePath as string);
+  if (!basePath) return res.status(404).json({ error: "未选择工作区，请先初始化项目目录", path: filePath });
+
+  // F1：路径穿越防护——越界一律 403
+  const fullPath = resolveWithinRoot(basePath, filePath as string);
+  if (!fullPath) {
+    logger.warn("project", `拒绝路径穿越读取尝试: ${String(filePath)} (base=${basePath})`);
+    return res.status(403).json({ error: "非法路径：超出工作区根目录", path: filePath });
+  }
+
   try {
     const content = readFileSync(fullPath, "utf-8");
     res.json({ path: filePath, content });
-  } catch {
-    res.json({ path: filePath, content: "" });
+  } catch (err: any) {
+    // F4：消除静默吞错——文件不存在明确 404，其它错误如实 500（带日志），不再静默返回空内容
+    if (err?.code === "ENOENT") {
+      return res.status(404).json({ error: "文件不存在", path: filePath });
+    }
+    logger.error("project", `读取文件失败: ${fullPath}`, err?.message);
+    return res.status(500).json({ error: err?.message || "读取文件失败" });
   }
 });
 
@@ -285,8 +346,16 @@ projectRouter.put("/file", (req, res) => {
   const { path: filePath, content, workspaceId } = req.body || {};
   if (!filePath || content === undefined) return res.status(400).json({ error: "path and content are required" });
   const ws = getWorkspace(workspaceId as string);
-  const basePath = ws.rootPath || "/";
-  const fullPath = join(basePath, filePath as string);
+  const basePath = ws.rootPath;
+  if (!basePath) return res.status(404).json({ error: "未选择工作区，请先初始化项目目录" });
+
+  // F1：路径穿越防护——越界一律 403
+  const fullPath = resolveWithinRoot(basePath, filePath as string);
+  if (!fullPath) {
+    logger.warn("project", `拒绝路径穿越写入尝试: ${String(filePath)} (base=${basePath})`);
+    return res.status(403).json({ error: "非法路径：超出工作区根目录", path: filePath });
+  }
+
   try {
     const dir = dirname(fullPath);
     if (!existsSync(dir)) {
@@ -295,6 +364,7 @@ projectRouter.put("/file", (req, res) => {
     writeFileSync(fullPath, content, "utf-8");
     res.json({ path: filePath, saved: true });
   } catch (err: any) {
+    logger.error("project", `写入文件失败: ${fullPath}`, err?.message);
     res.status(500).json({ error: err.message });
   }
 });

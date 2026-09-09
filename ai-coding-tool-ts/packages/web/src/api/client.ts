@@ -6,11 +6,13 @@
  */
 const BASE_URL = "/api";
 
+import { getAuthHeaders } from "./auth";
+
 /**
  * 发起一次 JSON 请求并解析响应体。
  *
- * 自动补充 `Content-Type: application/json` 头；当响应状态码非 2xx 时，
- * 尝试读取后端返回的错误体并抛出，便于上层按业务错误提示用户。
+ * 自动补充 `Content-Type: application/json` 头与可选的访问令牌头（F3，见 api/auth.ts）；
+ * 当响应状态码非 2xx 时，尝试读取后端返回的错误体并抛出，便于上层按业务错误提示用户。
  *
  * @param path 接口路径（不含 `/api` 前缀），例如 `/config`
  * @param options 透传到 fetch 的其余选项（method、body、headers 等）
@@ -18,7 +20,7 @@ const BASE_URL = "/api";
  */
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
-    headers: { "Content-Type": "application/json", ...options.headers },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...options.headers },
     ...options,
   });
   if (!res.ok) {

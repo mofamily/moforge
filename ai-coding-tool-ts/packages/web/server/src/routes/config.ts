@@ -1,7 +1,8 @@
 import { Router } from "express";
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, chmodSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
+import { logger } from "../logger.js";
 
 /**
  * 配置相关的 REST 路由处理器集合。
@@ -71,13 +72,37 @@ function loadConfig(): typeof defaultConfig {
 /**
  * 持久化配置到 config.json（UTF-8，2 空格缩进）。
  *
+ * F5 凭证加固：配置含各 Provider 的 apiKey（敏感）。落盘策略：
+ * 1. 配置目录 `~/.ai-coding-tool` 创建时权限 0o700（仅属主可读写）；
+ * 2. 先写入临时文件并设 0o600，再原子 rename 替换，避免半写/并发读到损坏内容；
+ * 3. 最终文件 chmod 0o600，确保**仅当前用户**可读，杜绝同机其它用户读取明文凭证。
+ *
+ * 说明：本应用为「本地优先」代理，apiKey 必须落盘才能调用远端模型（且 /api/config/models
+ * 需用它鉴权），因此无法完全不落盘；0o600 已是该约束下的最小暴露面。多用户/跨机场景请
+ * 配合 AUTH_TOKEN 鉴权（见 auth.ts）与 HOST=127.0.0.1 绑定。
+ *
  * @param config 要保存的配置对象
  */
 function saveConfig(config: typeof defaultConfig) {
   if (!existsSync(CONFIG_DIR)) {
-    mkdirSync(CONFIG_DIR, { recursive: true });
+    mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
   }
-  writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf-8");
+  // 目录权限尽力收敛（已存在时 chmod 不报错即可）
+  try {
+    chmodSync(CONFIG_DIR, 0o700);
+  } catch { /* 权限已满足或非属主，忽略 */ }
+
+  const tmpPath = `${CONFIG_PATH}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  try {
+    chmodSync(tmpPath, 0o600);
+    renameSync(tmpPath, CONFIG_PATH);
+    chmodSync(CONFIG_PATH, 0o600);
+  } catch (err) {
+    logger.error("config", "保存配置文件失败", (err as Error)?.message);
+    throw err;
+  }
+  logger.info("config", "配置已持久化（权限 0600）");
 }
 
 /** GET / — 返回当前配置（加载并合并默认值）。 */

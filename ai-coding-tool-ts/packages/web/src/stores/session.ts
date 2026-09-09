@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import { sessionApi, type SessionInfo } from "../api/session";
 import { useTimelineStore } from "./timeline";
+import { getAuthHeaders } from "../api/auth";
 
 /**
  * 把浏览器/网络层的原始错误（"Failed to fetch" 等）翻成中文人话，便于普通用户理解。
@@ -176,7 +177,7 @@ export const useSessionStore = defineStore("session", () => {
         try {
           const initRes = await fetch("/api/project/init", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() },
             body: JSON.stringify({ path: sessionMeta.projectPath, workspaceId: id }),
           });
           if (initRes.ok) {

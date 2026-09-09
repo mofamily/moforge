@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
-    <div v-if="visible" class="wsp-overlay" @click.self="$emit('close')">
+    <div v-if="visible" class="wsp-overlay" @click.self="close">
       <div class="wsp-dialog">
         <div class="wsp-header">
           <span>选择工作目录</span>
-          <button class="wsp-close" @click="$emit('close')">X</button>
+          <button class="wsp-close" @click="close">X</button>
         </div>
         <div class="wsp-input-row">
           <input
@@ -21,7 +21,7 @@
           <span>使用默认目录: {{ defaultPath }}</span>
         </div>
         <div class="wsp-actions">
-          <button class="wsp-btn wsp-btn-cancel" @click="$emit('close')">取消</button>
+          <button class="wsp-btn wsp-btn-cancel" @click="close">取消</button>
           <button class="wsp-btn wsp-btn-confirm" @click="confirm" :disabled="!path.trim()">确认</button>
         </div>
       </div>
@@ -48,6 +48,7 @@ const emit = defineEmits<{
   close: [];
   confirm: [path: string];
   useDefault: [];
+  "update:visible": [value: boolean];
 }>();
 
 const path = ref(props.defaultPath || "");
@@ -58,15 +59,25 @@ watch(() => props.visible, (v) => {
   if (v) path.value = props.defaultPath || "";
 });
 
-/** 确认：trim 后非空才向上回传路径。 */
-function confirm() {
-  const p = path.value.trim();
-  if (p) emit("confirm", p);
+/** 统一关闭出口：通知父组件关闭弹窗（v-model:visible 同步）。 */
+function close() {
+  emit("close");
+  emit("update:visible", false);
 }
 
-/** 使用默认目录：直接触发 useDefault 事件。 */
+/** 确认：trim 后非空才向上回传路径并关闭弹窗。 */
+function confirm() {
+  const p = path.value.trim();
+  if (p) {
+    emit("confirm", p);
+    emit("update:visible", false);
+  }
+}
+
+/** 使用默认目录：触发 useDefault 事件并关闭弹窗（由父组件决定实际写入的路径）。 */
 function useDefault() {
   emit("useDefault");
+  emit("update:visible", false);
 }
 </script>
 

@@ -17,6 +17,7 @@
       <div class="main-content">
         <ChatPanelV3 />
       </div>
+      <LogPanel />
     </main>
 
     <div class="resize-handle" v-if="!rightCollapsed" @mousedown="startResize('right', $event)" />
@@ -38,7 +39,12 @@
     />
     <!-- 启动时若无 rootPath → FileTree emit('request-picker') 触发自动弹窗，强制用户选择工作目录。
          避免之前硬编码 /workspace（本机不存在的容器路径）作为占位符导致所有文件读取打空。 -->
-    <WorkspacePicker v-model:visible="workspacePickerOpen" :default-path="projectStore.defaultWorkspace || projectStore.rootPath" />
+    <WorkspacePicker
+      v-model:visible="workspacePickerOpen"
+      :default-path="projectStore.defaultWorkspace || projectStore.rootPath"
+      @confirm="handleWorkspaceConfirm"
+      @useDefault="handleWorkspaceUseDefault"
+    />
 
     <ContextMenu ref="ctxMenuRef" :items="ctxItems" @select="handleCtxSelect" />
 
@@ -57,6 +63,7 @@
  * 任务右键菜单。启动即初始化 Agent、加载设置与会话、清理无效任务。
  */
 import { ref, computed, watch, onMounted, onUnmounted, provide } from "vue";
+import { ElMessage } from "element-plus";
 import SidebarV3 from "./components/SidebarV3.vue";
 import ChatPanelV3 from "./components/ChatPanelV3.vue";
 import RightPanelV3 from "./components/RightPanelV3.vue";
@@ -66,6 +73,7 @@ import CreateTaskModal from "./components/CreateTaskModal.vue";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu.vue";
 import WorkspacePicker from "./components/WorkspacePicker.vue";
 import StatusBar from "./components/StatusBar.vue";
+import LogPanel from "./components/LogPanel.vue";
 import { useChatStore } from "./stores/chat";
 import { useSettingsStore } from "./stores/settings";
 import { useProjectStore } from "./stores/project";
@@ -245,6 +253,22 @@ function handleCtxSelect(id: string) {
     case "export": handleExportTask(tid); break;
     case "archive": taskMetaStore.archiveTask(tid); break;
   }
+}
+
+/** 工作目录选择器：用户手动确认路径 → 切/建会话并加载。弹窗由子组件 emit update:visible 自动关闭。 */
+function handleWorkspaceConfirm(path: string) {
+  if (!path.trim()) return;
+  projectStore.setWorkspace(path.trim());
+}
+
+/** 工作目录选择器：用户一键使用默认目录 → def 存在才写，否则提示手动输入。 */
+function handleWorkspaceUseDefault() {
+  const def = projectStore.defaultWorkspace || projectStore.rootPath;
+  if (!def) {
+    ElMessage.warning("未获取到默认工作目录，请在输入框中手动填写本机路径");
+    return;
+  }
+  projectStore.setWorkspace(def);
 }
 
 onMounted(async () => {

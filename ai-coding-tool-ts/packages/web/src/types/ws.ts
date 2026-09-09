@@ -60,7 +60,9 @@ export interface WSMessage {
   /** 停滞告警（协议预留，§10.7） */
   | "stuck_warning"
   /** 信任管理面板数据回传（§4.8.2）：授权渐进信任列表 */
-  | "trust_list";
+  | "trust_list"
+  /** P0 实时日志流：后端运行时日志（logger 落盘 + 广播），供前端 LogPanel 展示 */
+  | "server_log";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */
@@ -207,6 +209,10 @@ export interface WSMessage {
   estimatedCostUsd?: number;
   /** 停滞秒数（stuck_warning） */
   stuckSeconds?: number;
+  /** P0 实时日志流（server_log）：日志级别（info/warn/error/debug） */
+  level?: string;
+  /** P0 实时日志流（server_log）：ISO 时间戳 */
+  timestamp?: string;
 }
 
 /** 当前正在进行的工具调用（状态栏/进行中工具列表展示用） */

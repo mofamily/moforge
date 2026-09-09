@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { sessionApi } from "../api/session";
+import { getAuthHeaders } from "../api/auth";
 import type { ProjectFile } from "../types/project";
 
 /**
@@ -41,7 +42,7 @@ export const useProjectStore = defineStore("project", () => {
   async function fetchDefaultWorkspace(): Promise<string> {
     if (defaultWorkspace.value) return defaultWorkspace.value;
     try {
-      const res = await fetch("/api/project/default-workspace");
+      const res = await fetch("/api/project/default-workspace", { headers: { ...getAuthHeaders() } });
       if (res.ok) {
         const data = await res.json();
         defaultWorkspace.value = data.path || "";
@@ -56,7 +57,7 @@ export const useProjectStore = defineStore("project", () => {
     try {
       if (sessionId) currentSessionId = sessionId;
       const q = _query();
-      const res = await fetch(`/api/project/info${q ? "?" + q : ""}`);
+      const res = await fetch(`/api/project/info${q ? "?" + q : ""}`, { headers: { ...getAuthHeaders() } });
       if (res.ok) {
         const data = await res.json();
         rootPath.value = data.rootPath;
@@ -71,7 +72,7 @@ export const useProjectStore = defineStore("project", () => {
   async function loadFileTree() {
     try {
       const q = _query();
-      const res = await fetch(`/api/project/files${q ? "?" + q : ""}`);
+      const res = await fetch(`/api/project/files${q ? "?" + q : ""}`, { headers: { ...getAuthHeaders() } });
       if (res.ok) {
         files.value = await res.json();
       }
@@ -83,7 +84,7 @@ export const useProjectStore = defineStore("project", () => {
   async function loadFileContent(path: string) {
     try {
       const q = _query();
-      const res = await fetch(`/api/project/file?path=${encodeURIComponent(path)}${q ? "&" + q : ""}`);
+      const res = await fetch(`/api/project/file?path=${encodeURIComponent(path)}${q ? "&" + q : ""}`, { headers: { ...getAuthHeaders() } });
       if (res.ok) {
         const data = await res.json();
         fileContent.value[path] = data.content;
@@ -140,7 +141,7 @@ export const useProjectStore = defineStore("project", () => {
     const q = currentSessionId ? `workspaceId=${encodeURIComponent(currentSessionId)}` : "";
     const res = await fetch(`/api/project/file${q ? "?" + q : ""}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
       body: JSON.stringify({ path, content, workspaceId: currentSessionId }),
     });
     if (res.ok) {

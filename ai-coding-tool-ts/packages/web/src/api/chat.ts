@@ -1,5 +1,6 @@
 import type { WSMessage } from "../types";
 import type { ChatMessage } from "../types/chat";
+import { getAuthHeaders, getAuthQuery } from "./auth";
 
 /**
  * 发送聊天消息后服务器的即时响应（仅表示已受理，不等于生成完成）。
@@ -105,13 +106,17 @@ export interface TaskStateSnapshot {
 export const chatApi = {
   /** 按会话 id 拉取全部历史聊天消息 */
   getMessages: async (sessionId: string): Promise<ChatMessage[]> => {
-    const res = await fetch(`/api/chat/messages?sessionId=${encodeURIComponent(sessionId)}`);
+    const res = await fetch(`/api/chat/messages?sessionId=${encodeURIComponent(sessionId)}`, {
+      headers: { ...getAuthHeaders() },
+    });
     if (!res.ok) throw new Error("Failed to load messages");
     return res.json();
   },
   /** 按会话 id 拉取当前任务的完整状态快照 */
   getTaskState: async (sessionId: string): Promise<TaskStateSnapshot> => {
-    const res = await fetch(`/api/chat/task-state?sessionId=${encodeURIComponent(sessionId)}`);
+    const res = await fetch(`/api/chat/task-state?sessionId=${encodeURIComponent(sessionId)}`, {
+      headers: { ...getAuthHeaders() },
+    });
     if (!res.ok) throw new Error("Failed to load task state");
     return res.json();
   },
@@ -137,7 +142,7 @@ export function createChatWS(sessionId: string): {
   close: () => void;
 } {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${protocol}//${location.host}/ws/chat?sessionId=${sessionId}`;
+  const wsUrl = `${protocol}//${location.host}/ws/chat?sessionId=${sessionId}${getAuthQuery()}`;
 
   const handlers = new Set<(msg: WSMessage) => void>();
   let ws: WebSocket | null = null;

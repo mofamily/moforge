@@ -335,6 +335,8 @@ export class AgentService extends EventEmitter {
   private sessionCurrentStep = new Map<string, { planId?: string; stepId: string; stepIndex: number; stepTitle: string }>();
   /** 每个会话的步骤标题表：sessionId -> (stepId -> title)。 */
   private sessionStepTitles = new Map<string, Map<string, string>>();
+  /** P0 用量统计：每个会话最近一次收到的 cost_update 累计值，用于计算增量（避免后端重复累加） */
+  private lastCostSnapshot = new Map<string, { in: number; out: number; cost: number }>();
 
   /** 延迟获取会话管理器（core 懒加载后才可用）。 */
   private getSessionMgr(): any {
@@ -884,6 +886,12 @@ export class AgentService extends EventEmitter {
       registry.registerAll(createImageTools());
       if (bashTool) {
         registry.register(bashTool);
+      }
+      // P4 偏好沉淀 / 记忆 pin：注册 user_preference 工具（闭包持有 SessionManager）
+      const { createPreferenceTool } = await import("@ai-tool/core");
+      const sm = this.getSessionMgr();
+      if (sm) {
+        registry.register(createPreferenceTool(sm));
       }
       const composer = await this.getOrCreateContextComposer(sessionId, provider);
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
@@ -1540,6 +1548,30 @@ export class AgentService extends EventEmitter {
       wsMsg.inputTokens = event.inputTokens;
       wsMsg.outputTokens = event.outputTokens;
       wsMsg.estimatedCostUsd = event.estimatedCostUsd;
+      // P0 用量统计：按相邻增量持久化到 usage_stats（后端累加），供 /api/stats 聚合。
+      // AgentLoop 已改为「每次运行重置累计」，故同一运行内 cost_update 单调增；跨运行首条会归零，
+      // 此时 delta 为负 → 跳过并刷新基线，避免把上一运行的累计重复计入本会话。
+      try {
+        const inT = event.inputTokens || 0;
+        const outT = event.outputTokens || 0;
+        const cost = event.estimatedCostUsd || 0;
+        const last = this.lastCostSnapshot.get(sessionId);
+        const dIn = last ? Math.max(0, inT - last.in) : inT;
+        const dOut = last ? Math.max(0, outT - last.out) : outT;
+        const dCost = last ? Math.max(0, cost - last.cost) : cost;
+        this.lastCostSnapshot.set(sessionId, { in: inT, out: outT, cost });
+        if (dIn > 0 || dOut > 0 || dCost > 0) {
+          const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
+          const model =
+            (agent && typeof agent.getModel === "function" ? agent.getModel() : undefined) || "unknown";
+          const mgr = this.getSessionMgr();
+          if (mgr && typeof mgr.addUsage === "function") {
+            mgr.addUsage(sessionId, model, dIn, dOut, dCost);
+          }
+        }
+      } catch {
+        /* 用量统计失败不致命 */
+      }
     } else if (event.type === "stuck_warning") {
       wsMsg.stepId = event.stepId;
       wsMsg.stuckSeconds = event.stuckSeconds;
