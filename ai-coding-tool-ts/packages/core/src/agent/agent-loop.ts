@@ -175,6 +175,14 @@ export class AgentLoop {
   private interruptTimeoutMs = 10 * 60 * 1000;
   /** 已执行轮次计数（用于会话恢复与记忆检索 key） */
   private turnCounter: number = 0;
+  /** P1 电路breaker：每工具连续失败计数（成功即清零）。防止坏工具（如 API Key 错误）在多个步骤里反复空转耗尽轮次。 */
+  private circuitFailures = new Map<string, number>();
+  /** P1 电路breaker：已熔断工具的熔断时间戳；冷却期内对该工具直接返回失败，不再真正执行。 */
+  private circuitTrippedAt = new Map<string, number>();
+  private readonly circuitThreshold = 5;
+  private readonly circuitCooldownMs = 60_000;
+  /** P1 任务自检：本次运行是否产生过成功的工具执行 / 文件改动（用于 done 时结构自检） */
+  private didProduceAction = false;
   /** §S2：用户画像是否已注入 system prompt（仅首轮注入一次，避免重复/膨胀） */
   private profileInjected: boolean = false;
   /** §S2：上次偏好提炼时间戳（频率限制，避免每条消息都烧一次 LLM） */
@@ -518,6 +526,10 @@ export class AgentLoop {
     // §18.6.1 H1: 每次运行重置取消状态并新建控制器
     this.aborted = false;
     this.abortController = new AbortController();
+    // §10.7 成本透明:每次运行（run/executePlan）重置累计，使 cost_update 反映「本次任务」消耗，
+    // 而非 AgentLoop 实例（跨任务复用时）的终身累计；配合后端增量累加得到准确的会话总成本。
+    this.costInputChars = 0;
+    this.costOutputChars = 0;
 
     // 首次调用时初始化（run() 与 executePlan() 共用，见 ensureInitialized）：
     // system prompt + 项目规则 + MCP/RAG 工具 + 历史注入
@@ -698,6 +710,15 @@ export class AgentLoop {
           }
         }
         yield this.buildCostUpdate();
+        // P1 任务自检（结构级，零额外 LLM 成本）：用户请求明显是「要做事」但全程未产生任何成功的工具/文件改动，
+        // 可能并未真正完成操作 → 以 non-fatal 的 stuck_warning 提示用户核对，不阻断流程。
+        if (!this.didProduceAction && this.looksLikeActionRequest(this.lastUserMessage)) {
+          yield {
+            type: "stuck_warning",
+            stuckSeconds: 0,
+            hint: "自检提醒：本次对话未检测到任何工具执行或文件改动，可能未实际完成您要求的操作，请核对结果。",
+          } as AgentEvent;
+        }
         yield { type: "done" };
         // §S2：对话完成后 best-effort 提炼并沉淀用户偏好（后台进行，不阻塞主流程）
         void this.digestProfile();
@@ -992,6 +1013,11 @@ export class AgentLoop {
     return { ...this.state };
   }
 
+  /** 返回当前使用的模型标识（供用量统计按模型聚合，P0 / §10.7） */
+  getModel(): string {
+    return this.model;
+  }
+
   /**
    * 生成短随机 id（用于 interruptId 等），避免引入额外依赖。
    */
@@ -1013,6 +1039,17 @@ export class AgentLoop {
     toolName: string,
     params: Record<string, unknown>,
   ): Promise<ToolResult> {
+    // P1 电路breaker：工具已熔断且在冷却期内 → 直接返回失败，避免反复踩同一个坏工具（如 API Key 错误导致每个 bash 都 401）。
+    const trippedAt = this.circuitTrippedAt.get(toolName);
+    if (trippedAt != null && Date.now() - trippedAt < this.circuitCooldownMs) {
+      return Promise.resolve({
+        success: false,
+        output: "",
+        error: `电路breaker 已熔断：工具「${toolName}」连续失败 ${this.circuitThreshold} 次，已暂时停用（冷却 ${Math.round(
+          this.circuitCooldownMs / 1000,
+        )}s）。请检查该工具配置（如 API Key / 网络连通性）或换用其他工具完成需求。`,
+      } as ToolResult);
+    }
     // §10.7 停滞告警:工具执行看门狗——超阈值(120s)无结果 → 发 stuck_warning（仅一次）
     if (this.stuckTimer) clearTimeout(this.stuckTimer);
     const STUCK_MS = 120_000;
@@ -1023,7 +1060,7 @@ export class AgentLoop {
         hint: `工具「${toolName}」已执行超过 120 秒无进展，可能卡死或阻塞。是否停止任务？`,
       };
     }, STUCK_MS);
-    return Promise.race([
+    const execPromise = Promise.race([
       this.toolRegistry.execute(toolName, params, {
         workspacePath: this.workspacePath,
         sessionId: this.sessionId,
@@ -1039,12 +1076,48 @@ export class AgentLoop {
           this.toolTimeout,
         ),
       ),
-    ]).finally(() => {
-      if (this.stuckTimer) {
-        clearTimeout(this.stuckTimer);
-        this.stuckTimer = null;
-      }
-    });
+    ]);
+    return execPromise
+      .then(
+        (result) => {
+          // 成功 → 清零该工具失败计数并解除熔断；失败 → 累加并达阈值则熔断
+          if (result && result.success === false) {
+            this.registerToolFailure(toolName);
+          } else {
+            this.circuitFailures.set(toolName, 0);
+            this.circuitTrippedAt.delete(toolName);
+            this.didProduceAction = true;
+          }
+          return result;
+        },
+        (err) => {
+          this.registerToolFailure(toolName);
+          throw err;
+        },
+      )
+      .finally(() => {
+        if (this.stuckTimer) {
+          clearTimeout(this.stuckTimer);
+          this.stuckTimer = null;
+        }
+      });
+  }
+
+  /** P1 电路breaker：记录一次工具失败，连续失败达阈值则熔断（冷却期内直接拒绝）。 */
+  private registerToolFailure(toolName: string): void {
+    const n = (this.circuitFailures.get(toolName) || 0) + 1;
+    this.circuitFailures.set(toolName, n);
+    if (n >= this.circuitThreshold) {
+      this.circuitTrippedAt.set(toolName, Date.now());
+    }
+  }
+
+  /** P1 任务自检：粗略判断用户请求是否为「要做事」（写/改/创建/运行/修复等），用于 done 时结构自检。 */
+  private looksLikeActionRequest(text: string): boolean {
+    if (!text) return false;
+    return /(写|改|创建|新建|删除|移除|运行|执行|修复|添加|实现|生成|修改|更新|配置|安装|重命名|移动|替换|重构|搭建|初始化|初始化项目)/.test(
+      text,
+    );
   }
 
   /**
@@ -1463,6 +1536,10 @@ export class AgentLoop {
     // §18.6.1 H1: 每次运行重置取消状态
     this.aborted = false;
     this.abortController = new AbortController();
+    // §10.7 成本透明:每次运行（run/executePlan）重置累计，使 cost_update 反映「本次任务」消耗，
+    // 而非 AgentLoop 实例（跨任务复用时）的终身累计；配合后端增量累加得到准确的会话总成本。
+    this.costInputChars = 0;
+    this.costOutputChars = 0;
 
     const maxStepTurns = 8;
     const maxRetries = 3;
