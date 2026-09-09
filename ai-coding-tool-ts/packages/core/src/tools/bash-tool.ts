@@ -15,6 +15,7 @@
 
 import { spawn } from "child_process";
 import type { Tool, ToolContext, ToolResult } from "../types";
+import { evaluateBashSandbox, loadSandboxConfig } from "./sandbox";
 
 /**
  * 危险命令黑名单。
@@ -232,6 +233,18 @@ export const bashTool: Tool = {
       }
     }
 
+    // P3 沙箱裁决：cwd 收监 + 网络出口白名单（静态危险模式已由上方 BLOCKED_PATTERNS 兜底）。
+    // 命中沙箱约束直接拒绝，不执行命令。
+    const cfg = loadSandboxConfig();
+    const verdict = evaluateBashSandbox(command, context.workspacePath, cfg);
+    if (verdict.blocked) {
+      return {
+        success: false,
+        output: "",
+        error: verdict.blockReason || "命令被沙箱策略拒绝",
+      };
+    }
+
     // 注：危险命令的用户确认已由 agent-loop 的 HITL 工具门（gateToolExecution）在 execute 前统一拦截，
     // 此处不再单独请求批准，避免双份审批逻辑（§4.6/§4.8）。
 
@@ -239,6 +252,7 @@ export const bashTool: Tool = {
       let output = "";
       let errorOutput = "";
       let timedOut = false;
+      const maxOutputBytes = verdict.maxOutputBytes;
 
       /*
        * 使用 child_process.spawn 执行命令。
@@ -251,7 +265,7 @@ export const bashTool: Tool = {
        */
       const child = spawn(command, {
         shell: true, // 通过 shell 执行（支持管道、重定向等）
-        cwd: context.workspacePath, // 在项目目录中执行
+        cwd: verdict.effectiveCwd, // 在项目目录中执行（已被沙箱收监到工作目录根）
         env: process.env, // 继承当前环境变量
         timeout: timeoutSec * 1000, // 超时（毫秒）
       });
@@ -259,10 +273,10 @@ export const bashTool: Tool = {
       // 收集标准输出
       child.stdout.on("data", (data: Buffer) => {
         output += data.toString();
-        // 输出截断：超过 50000 字符时截断
+        // 输出截断：超过 maxOutputBytes 字符时截断
         // 防止超长输出占用太多 token
-        if (output.length > 50000) {
-          output = output.substring(0, 50000) + "\n... (输出已截断，共 50000 字符)";
+        if (output.length > maxOutputBytes) {
+          output = output.substring(0, maxOutputBytes) + `\n... (输出已截断，共 ${maxOutputBytes} 字符)`;
           child.kill(); // 超长输出时终止进程
         }
       });
