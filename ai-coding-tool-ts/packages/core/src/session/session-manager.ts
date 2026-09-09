@@ -132,6 +132,25 @@ export class SessionManager {
    * 旧库迁移用 try-catch 包裹 ALTER（SQLite 不支持 ADD COLUMN IF NOT EXISTS），列已存在则静默忽略。
    */
   private initSchema(): void {
+    // —— 迁移框架（P4）：用 schema_migrations 表记录已应用的迁移版本，保证幂等与可追踪 ——
+    const applied = new Set<number>();
+    try {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`);
+      const rows = this.db.prepare(`SELECT version FROM schema_migrations`).all() as { version: number }[];
+      rows.forEach((r) => applied.add(r.version));
+    } catch { /* ignore */ }
+    const hasColumn = (table: string, col: string): boolean => {
+      const info = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+      return info.some((c) => c.name === col);
+    };
+    /** 幂等迁移：列不存在才 ALTER，且无论是否已应用都登记版本（便于追溯，不再靠 try-catch 吞错） */
+    const migrate = (version: number, table: string, col: string, sql: string): void => {
+      if (applied.has(version)) return;
+      if (!hasColumn(table, col)) this.db.exec(sql);
+      this.db.prepare(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)`)
+        .run(version, new Date().toISOString());
+    };
+
     // 核心会话表：conversations（会话元数据）+ messages（对话消息）。
     // conversations 为父表，messages 通过 ON DELETE CASCADE 随会话删除而清理。
     this.db.exec(`
@@ -163,37 +182,12 @@ export class SessionManager {
       CREATE INDEX IF NOT EXISTS idx_messages_plan ON messages(plan_id);
     `);
 
-    // 迁移旧表：增加 tool_results 列（SQLite 不支持 IF NOT EXISTS，用 try-catch）
-    try {
-      this.db.exec(`ALTER TABLE messages ADD COLUMN tool_results TEXT`);
-    } catch {
-      /* 列已存在 */
-    }
-
-    // 迁移：两层目录模型 + agent 绑定（§2.3，2026-07-25）
-    // workspace_dir = 任务隔离子目录（层2）；agent_id/agent_type = 目录级 agent 绑定（B 预留）
-    try {
-      this.db.exec(`ALTER TABLE conversations ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''`);
-    } catch {
-      /* 列已存在 */
-    }
-    try {
-      this.db.exec(`ALTER TABLE conversations ADD COLUMN agent_id TEXT`);
-    } catch {
-      /* 列已存在 */
-    }
-    try {
-      this.db.exec(`ALTER TABLE conversations ADD COLUMN agent_type TEXT`);
-    } catch {
-      /* 列已存在 */
-    }
-
-    // 迁移旧表：增加 plan_id 列（软关联到 task_plans.id，可空；用于回放时联动"某条回复由哪个 Plan 产出"）
-    try {
-      this.db.exec(`ALTER TABLE messages ADD COLUMN plan_id TEXT`);
-    } catch {
-      /* 列已存在 */
-    }
+    // 迁移旧表：用统一 migrate() 幂等补齐历史列（版本化、可追踪，不再靠 try-catch 吞错）
+    migrate(1, "messages", "tool_results", `ALTER TABLE messages ADD COLUMN tool_results TEXT`);
+    migrate(2, "conversations", "workspace_dir", `ALTER TABLE conversations ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''`);
+    migrate(3, "conversations", "agent_id", `ALTER TABLE conversations ADD COLUMN agent_id TEXT`);
+    migrate(4, "conversations", "agent_type", `ALTER TABLE conversations ADD COLUMN agent_type TEXT`);
+    migrate(5, "messages", "plan_id", `ALTER TABLE messages ADD COLUMN plan_id TEXT`);
     // 旧库可能缺该索引，补建（幂等）
     try {
       this.db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_plan ON messages(plan_id)`);
@@ -339,38 +333,50 @@ export class SessionManager {
       );
       CREATE INDEX IF NOT EXISTS idx_good_thoughts_session
         ON good_thoughts(session_id, created_at);
+
+      -- P0 用量统计（§10.7 持久化）：按 (会话, 模型) 聚合 token 与估算成本，供 /api/stats 查询。
+      -- 采用 (session_id, model) 主键 + 增量累加（addUsage 走 ON CONFLICT DO UPDATE 累加），
+      -- 使多次运行的消耗能准确累计，不重复覆盖。
+      CREATE TABLE IF NOT EXISTS usage_stats (
+        session_id TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, model)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_usage_stats_session
+        ON usage_stats(session_id, updated_at);
     `);
 
-    // 迁移: 为已有表添加嵌套步骤字段（如果不存在）
+    // 嵌套步骤 + 深度思考/总结 + 二次确认字段（版本化幂等迁移）
+    migrate(6, "task_steps", "parent_step_id", `ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`);
+    migrate(7, "task_steps", "depth", `ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`);
+    migrate(8, "task_steps", "path", `ALTER TABLE task_steps ADD COLUMN path TEXT NOT NULL DEFAULT ''`);
+    migrate(9, "task_plans", "planner_thinking", `ALTER TABLE task_plans ADD COLUMN planner_thinking TEXT NOT NULL DEFAULT ''`);
+    migrate(10, "task_plans", "summary_text", `ALTER TABLE task_plans ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''`);
+    migrate(11, "task_steps", "thinking", `ALTER TABLE task_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`);
+    migrate(12, "task_steps", "requires_confirm", `ALTER TABLE task_steps ADD COLUMN requires_confirm INTEGER NOT NULL DEFAULT 0`);
+    migrate(13, "task_steps", "confirm_status", `ALTER TABLE task_steps ADD COLUMN confirm_status TEXT NOT NULL DEFAULT ''`);
+    migrate(14, "task_steps", "confirm_message", `ALTER TABLE task_steps ADD COLUMN confirm_message TEXT NOT NULL DEFAULT ''`);
+    // 记忆 pin（P4）：好思考可置顶常驻上下文
+    migrate(15, "good_thoughts", "pinned", `ALTER TABLE good_thoughts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
+
+    // 用户偏好沉淀表（P4）：显式、持久化的用户偏好，供 agent 读取/写入（偏好沉淀）
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS user_preferences (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'general',
+        updated_at TEXT NOT NULL
+      );
+    `);
     try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`);
-    } catch {}
-    try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`);
-    } catch {}
-    try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN path TEXT NOT NULL DEFAULT ''`);
-    } catch {}
-    // 深度思考 + 总结持久化（G1 / G4 补充字段，2026-07-21）
-    try {
-      this.db.exec(`ALTER TABLE task_plans ADD COLUMN planner_thinking TEXT NOT NULL DEFAULT ''`);
-    } catch {}
-    try {
-      this.db.exec(`ALTER TABLE task_plans ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''`);
-    } catch {}
-    try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`);
-    } catch {}
-    // 二次确认持久化（G6 补充字段，2026-07-21）
-    try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN requires_confirm INTEGER NOT NULL DEFAULT 0`);
-    } catch {}
-    try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_status TEXT NOT NULL DEFAULT ''`);
-    } catch {}
-    try {
-      this.db.exec(`ALTER TABLE task_steps ADD COLUMN confirm_message TEXT NOT NULL DEFAULT ''`);
-    } catch {}
+      this.db.exec(`CREATE INDEX IF NOT EXISTS idx_user_preferences_cat ON user_preferences(category)`);
+    } catch { /* ignore */ }
   }
 
   /**
@@ -511,20 +517,33 @@ export class SessionManager {
         )
         .run(id, name, projectPath ?? "", wsDir, aId, aType, model ?? "", createdAt, now);
 
-      // 删除旧消息并重新插入
-      this.db.prepare("DELETE FROM messages WHERE conversation_id = ?").run(id);
-
-      const insertMsg = this.db.prepare(`
+      // F6 消息增量持久化：将「DELETE 全量 + INSERT」改为按消息 id 的 upsert。
+      // 旧实现先 DELETE 再全量 INSERT，若同一会话的两个写路径（如主线程 addMessage 与
+      // 工具回调 updateMessage）各持一份 messages 并发调用 saveSession，后者的 DELETE 会
+      // 抹掉前者刚 INSERT 的行，造成「丢消息」。改为逐条 INSERT OR REPLACE（messages 为叶子表，
+      // 无级联子表依赖），每条消息独立落库、互不覆盖；随后清理「入参集合外、DB 仍残留」的行，
+      // 既保留全量替换语义，又消除并发互相覆盖的竞态。
+      const upsertMsg = this.db.prepare(`
         INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, plan_id, tokens, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          role = excluded.role,
+          content = excluded.content,
+          tool_calls = excluded.tool_calls,
+          tool_results = excluded.tool_results,
+          plan_id = excluded.plan_id,
+          tokens = excluded.tokens,
+          created_at = excluded.created_at
       `);
 
+      const incomingIds: string[] = [];
       for (const m of messages) {
         const msgId = ((m as unknown as Record<string, unknown>).id as string) ?? randomUUID();
+        incomingIds.push(msgId);
         const msgTimestamp = (m as unknown as Record<string, unknown>).timestamp
           ? new Date((m as unknown as Record<string, unknown>).timestamp as number).toISOString()
           : now;
-        insertMsg.run(
+        upsertMsg.run(
           msgId,
           id,
           m.role,
@@ -539,6 +558,17 @@ export class SessionManager {
           ),
           msgTimestamp,
         );
+      }
+
+      // 清理调用方已从会话中移除、但 DB 仍残留的消息（保证全量语义），
+      // 同时规避旧实现「整表 DELETE」带来的并发竞态。
+      if (incomingIds.length > 0) {
+        const placeholders = incomingIds.map(() => "?").join(",");
+        this.db
+          .prepare(`DELETE FROM messages WHERE conversation_id = ? AND id NOT IN (${placeholders})`)
+          .run(id, ...incomingIds);
+      } else {
+        this.db.prepare("DELETE FROM messages WHERE conversation_id = ?").run(id);
       }
     });
 
@@ -1430,20 +1460,21 @@ export class SessionManager {
     }
   }
 
-  /** 读取会话的思考标注 */
+  /** 读取会话的思考标注（pinned 置顶，便于常驻上下文的记忆 pin） */
   getThoughts(
     sessionId: string,
-  ): Array<{ id: string; content: string; category: string; hidden: number; createdAt: string }> {
+  ): Array<{ id: string; content: string; category: string; hidden: number; pinned: number; createdAt: string }> {
     try {
       const rows = this.db
         .prepare(
-          `SELECT id, content, category, hidden, created_at FROM good_thoughts WHERE session_id = ? ORDER BY created_at ASC`,
+          `SELECT id, content, category, hidden, pinned, created_at FROM good_thoughts WHERE session_id = ? ORDER BY pinned DESC, created_at ASC`,
         )
         .all(sessionId) as Array<{
         id: string;
         content: string;
         category: string;
         hidden: number;
+        pinned: number;
         created_at: string;
       }>;
       return rows.map((r) => ({
@@ -1451,6 +1482,7 @@ export class SessionManager {
         content: r.content,
         category: r.category,
         hidden: r.hidden,
+        pinned: r.pinned,
         createdAt: r.created_at,
       }));
     } catch {
@@ -1464,6 +1496,155 @@ export class SessionManager {
       this.db.prepare(`UPDATE good_thoughts SET hidden = ? WHERE id = ?`).run(hidden ? 1 : 0, id);
     } catch {
       /* 非关键 */
+    }
+  }
+
+  /** 记忆 pin：将一条好思考置顶/取消置顶（P4，常驻上下文） */
+  setThoughtPinned(id: string, pinned: boolean): void {
+    try {
+      this.db.prepare(`UPDATE good_thoughts SET pinned = ? WHERE id = ?`).run(pinned ? 1 : 0, id);
+    } catch {
+      /* 非关键 */
+    }
+  }
+
+  /**
+   * 偏好沉淀（P4）：写入一条用户偏好（UPSERT，按 key 覆盖）。
+   * @param key 偏好键（如 "language"、"editor"、"no_git_push"）
+   * @param value 偏好值（字符串）
+   * @param category 分类（默认 general）
+   */
+  setUserPreference(key: string, value: string, category = "general"): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO user_preferences (key, value, category, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, category = excluded.category, updated_at = excluded.updated_at`,
+        )
+        .run(key, value, category, new Date().toISOString());
+    } catch {
+      /* 非关键 */
+    }
+  }
+
+  /** 读取全部用户偏好（按分类、更新时间倒序） */
+  getUserPreferences(): Array<{ key: string; value: string; category: string; updatedAt: string }> {
+    try {
+      const rows = this.db
+        .prepare(`SELECT key, value, category, updated_at FROM user_preferences ORDER BY category ASC, updated_at DESC`)
+        .all() as Array<{ key: string; value: string; category: string; updated_at: string }>;
+      return rows.map((r) => ({ key: r.key, value: r.value, category: r.category, updatedAt: r.updated_at }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** 读取单条用户偏好（无则返回 undefined） */
+  getUserPreference(key: string): string | undefined {
+    try {
+      const row = this.db.prepare(`SELECT value FROM user_preferences WHERE key = ?`).get(key) as
+        | { value: string }
+        | undefined;
+      return row?.value;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // ============================================================
+  // 用量统计（P0 / §10.7）：token 与成本持久化 + 聚合查询
+  // ============================================================
+
+  /**
+   * 累加某会话在某模型下的 token 与成本消耗（增量写入）。
+   *
+   * 由 AgentService 在收到 `cost_update` 事件时，按相邻事件的增量调用，
+   * 因此即使 AgentLoop 实例跨任务复用（累计值只增不减），也能正确累计每次运行的成本。
+   * 主键 (session_id, model) 冲突时累加各列，不覆盖历史。
+   *
+   * @param sessionId 会话 ID
+   * @param model 模型标识
+   * @param inTokens 本次增量输入 token
+   * @param outTokens 本次增量输出 token
+   * @param costUsd 本次增量估算成本（美元）
+   */
+  addUsage(
+    sessionId: string,
+    model: string,
+    inTokens: number,
+    outTokens: number,
+    costUsd: number,
+  ): void {
+    try {
+      this.db
+        .prepare(
+          `
+        INSERT INTO usage_stats (session_id, model, prompt_tokens, completion_tokens, total_tokens, cost_usd, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, model) DO UPDATE SET
+          prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+          completion_tokens = completion_tokens + excluded.completion_tokens,
+          total_tokens = total_tokens + excluded.total_tokens,
+          cost_usd = cost_usd + excluded.cost_usd,
+          updated_at = excluded.updated_at
+      `,
+        )
+        .run(
+          sessionId,
+          model || "unknown",
+          inTokens || 0,
+          outTokens || 0,
+          (inTokens || 0) + (outTokens || 0),
+          costUsd || 0,
+          new Date().toISOString(),
+        );
+    } catch {
+      /* 用量统计失败不致命，不影响主流程 */
+    }
+  }
+
+  /**
+   * 查询用量统计。
+   *
+   * @param sessionId 指定会话则返回该会话按模型的明细行；不指定则返回全部会话明细行。
+   * @returns 每行含 session_id / model / prompt_tokens / completion_tokens / total_tokens / cost_usd / updated_at
+   */
+  getUsageStats(
+    sessionId?: string,
+  ): Array<{
+    sessionId: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    updatedAt: string;
+  }> {
+    try {
+      const rows = sessionId
+        ? (this.db
+            .prepare(
+              `SELECT session_id, model, prompt_tokens, completion_tokens, total_tokens, cost_usd, updated_at
+               FROM usage_stats WHERE session_id = ? ORDER BY updated_at DESC`,
+            )
+            .all(sessionId) as any[])
+        : (this.db
+            .prepare(
+              `SELECT session_id, model, prompt_tokens, completion_tokens, total_tokens, cost_usd, updated_at
+               FROM usage_stats ORDER BY updated_at DESC`,
+            )
+            .all() as any[]);
+      return rows.map((r) => ({
+        sessionId: r.session_id,
+        model: r.model,
+        promptTokens: r.prompt_tokens,
+        completionTokens: r.completion_tokens,
+        totalTokens: r.total_tokens,
+        costUsd: r.cost_usd,
+        updatedAt: r.updated_at,
+      }));
+    } catch {
+      return [];
     }
   }
 }

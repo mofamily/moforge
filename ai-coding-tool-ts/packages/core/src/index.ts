@@ -41,6 +41,7 @@ export { createEnvCheckTool, previewTool } from "./tools/utility-tools";
 export { createCodeGenTools } from "./tools/code-gen-tools";
 export { createBrowserTools } from "./tools/browser-tools";
 export { createImageTools } from "./tools/image-tools";
+export { createPreferenceTool } from "./tools/preference-tool";
 export { AgentLoop } from "./agent/agent-loop";
 export type { AgentLoopConfig } from "./agent/agent-loop";
 // ---- 权限裁决策略（§4.8）：四档预设 + supervision + 硬底线的唯一判定入口 ----
