@@ -17,8 +17,25 @@
         @focus="isFocused = true"
         @blur="isFocused = false"
         @keydown="handleKeydown"
-        @input="autoResize"
+        @input="onInput"
       />
+      <!-- P2 @文件提及下拉：输入 @ 唤起，选中后把相对路径插入消息，发送时由 useAgent 解析为文件内容 -->
+      <div v-if="mentionOpen" class="mention-pop">
+        <div v-if="mentionFiles.length" class="mention-list">
+          <div
+            v-for="(f, i) in mentionFiles"
+            :key="f.path"
+            class="mention-item"
+            :class="{ active: i === mentionIndex }"
+            @mousedown.prevent="selectMention(f)"
+            @mouseenter="mentionIndex = i"
+          >
+            <span class="mention-name">{{ f.name }}</span>
+            <span class="mention-path">{{ f.rel }}</span>
+          </div>
+        </div>
+        <div v-else class="mention-empty">无匹配文件</div>
+      </div>
     </div>
     <div class="card-toolbar">
       <div class="toolbar-left">
@@ -30,6 +47,14 @@
         </button>
         <button class="toolbar-btn" title="调用技能" @click="$emit('skill')">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        </button>
+        <!-- P2 执行模式切换：直接 / 计划 -->
+        <button
+          class="toolbar-btn mode-btn"
+          :title="mode === 'plan' ? '当前：计划模式（先出计划再执行，适合复杂任务）' : '当前：直接模式（立即执行，适合简单任务）'"
+          @click="toggleMode"
+        >
+          {{ mode === 'plan' ? '📋 计划' : '⚡ 直接' }}
         </button>
         <!-- 问题10/§4.10：图片上传按钮 -->
         <button class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
@@ -55,9 +80,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick } from "vue";
+import { ref, computed, nextTick } from "vue";
 import ModelSelector from "./ModelSelector.vue";
 import WorkspaceIndicator from "./WorkspaceIndicator.vue";
+import { useProjectStore } from "../stores/project";
+import { useSettingsStore } from "../stores/settings";
+import type { ProjectFile } from "../types/project";
 
 /** 模型选项 */
 interface ModelOption { id: string; name: string; }
@@ -93,6 +121,44 @@ const content = ref("");
 const isFocused = ref(false);
 const editorRef = ref<HTMLTextAreaElement>();
 const fileInputRef = ref<HTMLInputElement>();
+
+// P2 执行模式（直接/计划）：从设置 store 读取并切换时持久化
+const settingsStore = useSettingsStore();
+const mode = computed(() => settingsStore.settings.execution.mode);
+function toggleMode() {
+  const next = mode.value === "plan" ? "direct" : "plan";
+  settingsStore.updateSettings({ execution: { ...settingsStore.settings.execution, mode: next } });
+  settingsStore.saveToServer();
+}
+
+// P2 @文件提及：下拉状态与文件树扁平化
+const projectStore = useProjectStore();
+const mentionOpen = ref(false);
+const mentionQuery = ref("");
+const mentionIndex = ref(0);
+const mentionAt = ref(-1); // 当前 @ 在文本中的索引（用于替换）
+const mentionFiles = computed(() => {
+  const all = flattenFiles(projectStore.files);
+  const q = mentionQuery.value.toLowerCase();
+  const filtered = q
+    ? all.filter((f) => f.rel.toLowerCase().includes(q) || f.name.toLowerCase().includes(q))
+    : all;
+  return filtered.slice(0, 8);
+});
+
+/** 把嵌套文件树扁平化为 {绝对路径, 文件名, 相对路径} 列表（相对路径用于 @提及 token） */
+function flattenFiles(items: ProjectFile[], prefix = ""): { path: string; name: string; rel: string }[] {
+  const out: { path: string; name: string; rel: string }[] = [];
+  const walk = (list: ProjectFile[], pre: string) => {
+    for (const it of list) {
+      const rel = pre ? `${pre}/${it.name}` : it.name;
+      if (it.type === "file") out.push({ path: it.path, name: it.name, rel });
+      if (it.children && it.children.length) walk(it.children, rel);
+    }
+  };
+  walk(items, prefix);
+  return out;
+}
 
 // 问题10/§4.10：待上传图片列表
 const pendingImages = ref<{ dataUrl: string }[]>([]);
@@ -137,8 +203,95 @@ function autoResize() {
   });
 }
 
+/** @input 总入口：先增高，再检测 @提及触发 */
+function onInput() {
+  autoResize();
+  detectMention();
+}
+
+/** 检测光标前的 @query，命中则展开文件下拉 */
+function detectMention() {
+  const el = editorRef.value;
+  if (!el) return;
+  const caret = el.selectionStart ?? content.value.length;
+  const head = content.value.slice(0, caret);
+  const at = head.lastIndexOf("@");
+  if (at === -1) {
+    closeMention();
+    return;
+  }
+  const prev = at === 0 ? " " : head[at - 1];
+  if (at !== 0 && !/\s/.test(prev)) {
+    closeMention();
+    return;
+  }
+  const query = head.slice(at + 1);
+  if (/\s/.test(query)) {
+    closeMention();
+    return;
+  }
+  mentionAt.value = at;
+  mentionQuery.value = query;
+  mentionIndex.value = 0;
+  mentionOpen.value = true;
+}
+
+/** 选中一个文件：用相对路径替换 @query 并保持光标 */
+function selectMention(f: { path: string; name: string; rel: string }) {
+  const el = editorRef.value;
+  const caret = el?.selectionStart ?? content.value.length;
+  const at = mentionAt.value;
+  if (at < 0) {
+    closeMention();
+    return;
+  }
+  const before = content.value.slice(0, at);
+  const after = content.value.slice(caret);
+  content.value = `${before}@${f.rel} ${after}`;
+  closeMention();
+  nextTick(() => {
+    if (el) {
+      const pos = before.length + f.rel.length + 2;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    }
+    autoResize();
+  });
+}
+
+/** 关闭 @提及下拉 */
+function closeMention() {
+  mentionOpen.value = false;
+  mentionAt.value = -1;
+  mentionQuery.value = "";
+}
+
 // Enter 发送并清空（Shift+Enter 换行）；发送后复位高度 + 清空图片
 function handleKeydown(e: KeyboardEvent) {
+  // @提及下拉打开时，方向键/回车/Esc 用于选择，不触发发送
+  if (mentionOpen.value) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      mentionIndex.value = Math.min(mentionIndex.value + 1, mentionFiles.value.length - 1);
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      mentionIndex.value = Math.max(mentionIndex.value - 1, 0);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const f = mentionFiles.value[mentionIndex.value];
+      if (f) selectMention(f);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMention();
+      return;
+    }
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     if (content.value.trim()) {
@@ -211,6 +364,74 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
 
 .card-editor {
   margin-bottom: 8px;
+  position: relative;
+}
+
+/* P2 执行模式切换按钮 */
+.mode-btn {
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 8px;
+  width: auto;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.mode-btn:hover {
+  color: var(--accent);
+  background: rgba(166, 227, 161, 0.12);
+}
+
+/* P2 @文件提及下拉 */
+.mention-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.mention-list {
+  display: flex;
+  flex-direction: column;
+}
+.mention-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  border-bottom: 1px solid rgba(205, 214, 244, 0.05);
+}
+.mention-item:last-child {
+  border-bottom: none;
+}
+.mention-item.active,
+.mention-item:hover {
+  background: rgba(166, 227, 161, 0.12);
+}
+.mention-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+.mention-path {
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .card-textarea {

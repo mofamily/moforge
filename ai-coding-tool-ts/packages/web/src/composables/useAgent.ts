@@ -13,8 +13,11 @@ import { useProjectStore } from "../stores/project";
 import { useTaskStore } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 import { createChatWS } from "../api/chat";
+import { getAuthHeaders } from "../api/auth";
 import type { WSMessage, ChatInputImage, VisionContent, InterruptResponse, TimelineStepItem, TrustGrant } from "../types";
+import type { ProjectFile } from "../types/project";
 import type { ToolResult } from "@ai-tool/core";
+import { pushServerLog } from "../composables/logStore";
 
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
@@ -139,7 +142,7 @@ export function useAgent() {
     try {
       const initRes = await fetch("/api/project/init", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
         body: JSON.stringify({ path: wsPath, workspaceId: sessionId }),
       });
       if (initRes.ok) {
@@ -167,6 +170,16 @@ export function useAgent() {
       return;
     }
 
+    // P2 斜杠命令：以 / 开头且不在运行中时，走本地命令处理（不发给 LLM）
+    if (content.trim().startsWith("/")) {
+      await handleSlashCommand(content.trim());
+      return;
+    }
+
+    // P2 @文件提及注入：把消息中的 @相对路径 解析为文件内容并追加为代码块。
+    // 用户气泡仍展示原始 @引用（literal），只有下发模型的 payload 携带文件正文。
+    const outgoing = await resolveMentions(content);
+
     const provider = settingsStore.activeProvider;
     if (!provider) {
       error.value = "请先在设置中配置模型";
@@ -183,13 +196,13 @@ export function useAgent() {
 
     const messageContent: string | VisionContent[] = images && images.length > 0
       ? [
-          { type: "text" as const, text: content },
+          { type: "text" as const, text: outgoing },
           ...images.map((img): VisionContent => ({
             type: "image_url",
             image_url: { url: img.dataUrl, detail: "auto" },
           })),
         ]
-      : content;
+      : outgoing;
 
     const sessionId = await ensureSessionId();
 
@@ -601,6 +614,10 @@ export function useAgent() {
           // §10.7 停滞告警
           taskStore.setStuckWarning(msg.message || "任务可能卡死");
           break;
+        case "server_log":
+          // P0 实时日志流：后端运行时日志转发到 LogPanel
+          pushServerLog(msg.level || "info", msg.message || "", msg.timestamp);
+          break;
         case "trust_list":
           // 信任管理面板数据回传（§4.8.2）
           sharedTrustGrants.value = Array.isArray(msg.grants) ? msg.grants : [];
@@ -652,7 +669,7 @@ export function useAgent() {
 
       const res = await fetch("/api/chat/send", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
         body: JSON.stringify({
           sessionId,
           message: messageContent,
@@ -697,7 +714,7 @@ export function useAgent() {
       try {
         await fetch("/api/chat/cancel", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...getAuthHeaders() },
           body: JSON.stringify({ sessionId: targetSessionId }),
         });
       } catch { /* ignore */ }
@@ -970,6 +987,9 @@ export function useAgent() {
         case "stuck_warning":
           taskStore.setStuckWarning(msg.message || "任务可能卡死");
           break;
+        case "server_log":
+          pushServerLog(msg.level || "info", msg.message || "", msg.timestamp);
+          break;
         case "interrupt":
           if (msg.interruptId) {
             // 复用闭包已捕获的 taskStore（resumeWS 是定义在 useAgent 内的闭包，可直接访问）；
@@ -1001,6 +1021,210 @@ export function useAgent() {
     chatStore.setStreaming(true);
     chatStore.updateMessage(assistantId, { streaming: true });
     await withTimeout(currentWS.whenReady(), 15000, "WebSocket 连接");
+  }
+
+  /**
+   * P2 斜杠命令分发：解析 /cmd args 并本地处理（不发给 LLM）。
+   * 支持的命令：/clear /model /session /help /rules。
+   */
+  async function handleSlashCommand(raw: string) {
+    const parts = raw.slice(1).split(/\s+/).filter(Boolean);
+    const cmd = (parts[0] || "").toLowerCase();
+    const args = parts.slice(1);
+    const reply = (text: string) => chatStore.addMessage({ role: "system", content: text });
+
+    switch (cmd) {
+      case "clear":
+        chatStore.clearMessages();
+        taskStore.clear();
+        reply("🧹 已清空当前会话的对话与任务面板。");
+        break;
+      case "model":
+        await handleModelCommand(args, reply);
+        break;
+      case "session":
+        await handleSessionCommand(args, reply);
+        break;
+      case "rules":
+        await handleRulesCommand(reply);
+        break;
+      case "help":
+        reply(
+          "可用命令：\n" +
+          "  /clear            清空当前会话的对话与任务面板\n" +
+          "  /model            切换/设置模型（/model 列出并循环切换，/model <id> 指定）\n" +
+          "  /session          查看会话列表（/session new 新建，/session <序号或id> 切换）\n" +
+          "  /rules            读取当前工作目录下的项目规则文件\n" +
+          "  /help             显示本帮助\n" +
+          "提示：在输入框输入 @ 可唤起文件选择，把文件内容注入到消息中。",
+        );
+        break;
+      default:
+        reply(`未知命令：/${cmd}\n输入 /help 查看可用命令。`);
+    }
+  }
+
+  /** /model：列出并切换或指定当前厂商模型 */
+  async function handleModelCommand(args: string[], reply: (t: string) => void) {
+    const provider = settingsStore.activeProvider;
+    if (!provider) {
+      reply("未配置模型提供商，请先在设置中选择一个厂商。");
+      return;
+    }
+    const models = provider.models && provider.models.length
+      ? provider.models
+      : [{ id: provider.model, name: provider.model }];
+    if (args.length === 0) {
+      const idx = models.findIndex((m) => m.id === provider.model);
+      const next = models[(idx + 1) % models.length] || models[0];
+      settingsStore.setActiveModel(next.id);
+      await settingsStore.saveToServer();
+      reply(`🔁 已切换到模型：${next.name}（${next.id}）\n可用模型：${models.map((m) => m.name).join("、")}`);
+      return;
+    }
+    const target = args.join(" ");
+    const found = models.find((m) => m.id === target || m.name === target);
+    if (found) {
+      settingsStore.setActiveModel(found.id);
+      await settingsStore.saveToServer();
+      reply(`✅ 已设置模型：${found.name}（${found.id}）`);
+    } else {
+      reply(`未找到模型「${target}」。可用模型：${models.map((m) => `${m.name}(${m.id})`).join("、")}`);
+    }
+  }
+
+  /** /session：列出 / 新建 / 切换会话 */
+  async function handleSessionCommand(args: string[], reply: (t: string) => void) {
+    if (args.length === 0 || args[0] === "list") {
+      const list = sessionStore.sessions
+        .map((s, i) => `${i + 1}. ${s.name}${s.id === sessionStore.activeSessionId ? " (当前)" : ""}`)
+        .join("\n");
+      reply(`会话列表：\n${list || "（暂无会话）"}\n使用 /session new 新建，/session <序号或id> 切换。`);
+      return;
+    }
+    if (args[0] === "new") {
+      const name = args.slice(1).join(" ") || `会话 ${(sessionStore.sessions.length || 0) + 1}`;
+      const ws = projectStore.rootPath || (await projectStore.fetchDefaultWorkspace());
+      const session = await sessionStore.createSession(name, ws, settingsStore.activeProvider?.model || "unknown");
+      await sessionStore.switchSession(session.id);
+      reply(`✅ 已新建并切换到会话：${session.name}`);
+      return;
+    }
+    const key = args[0];
+    let target = sessionStore.sessions.find((s) => s.id === key);
+    if (!target) {
+      const idx = parseInt(key, 10);
+      if (!Number.isNaN(idx) && idx >= 1 && idx <= sessionStore.sessions.length) {
+        target = sessionStore.sessions[idx - 1];
+      }
+    }
+    if (target) {
+      await sessionStore.switchSession(target.id);
+      reply(`✅ 已切换到会话：${target.name}`);
+    } else {
+      reply(`未找到会话「${key}」。使用 /session list 查看全部会话。`);
+    }
+  }
+
+  /** /rules：读取当前工作目录下的项目规则文件 */
+  async function handleRulesCommand(reply: (t: string) => void) {
+    const root = projectStore.rootPath;
+    if (!root) {
+      reply("尚未设置工作目录，无法读取项目规则。请先在右上角选择工作目录。");
+      return;
+    }
+    const candidates = [
+      ".aitool/rules.md", ".aitoolrc", ".cursorrules",
+      ".windsurfrules", "CLAUDE.md", "AGENTS.md", "README.md",
+    ];
+    for (const rel of candidates) {
+      const path = `${root}/${rel}`;
+      try {
+        const res = await fetch(`/api/project/file?path=${encodeURIComponent(path)}${sessionQuery()}`, {
+          headers: { ...getAuthHeaders() },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data.content === "string" && data.content.trim()) {
+            reply(`📋 项目规则（${rel}）：\n\n${data.content.slice(0, 4000)}`);
+            return;
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    reply("未在当前工作目录找到项目规则文件（已尝试 .aitool/rules.md / .aitoolrc / .cursorrules / .windsurfrules / CLAUDE.md / AGENTS.md / README.md）。");
+  }
+
+  /** 返回当前会话 id 的 query 串（供 /api/project/file 做越界保护） */
+  function sessionQuery(): string {
+    const id = sessionStore.activeSessionId;
+    return id ? `&workspaceId=${encodeURIComponent(id)}` : "";
+  }
+
+  /**
+   * P2 @文件提及：扫描 outgoing 文本中的 @相对路径 引用，解析为工作区内的真实文件，
+   * 拉取内容并追加为 fenced 代码块。无法解析的 @引用保持原样（不当作文件）。
+   */
+  async function resolveMentions(text: string): Promise<string> {
+    if (!sessionStore.activeSessionId) return text;
+    const re = /(^|\s)@([^\s@]+)/g;
+    const matches = [...text.matchAll(re)];
+    if (!matches.length) return text;
+
+    const injected: string[] = [];
+    const seen = new Set<string>();
+    for (const m of matches) {
+      const token = m[2];
+      const abs = resolveFilePath(token);
+      if (!abs || seen.has(abs)) continue;
+      seen.add(abs);
+      try {
+        const res = await fetch(`/api/project/file?path=${encodeURIComponent(abs)}${sessionQuery()}`, {
+          headers: { ...getAuthHeaders() },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data.content === "string" && data.content.length > 0) {
+            const lang = langFromPath(abs);
+            injected.push(`--- 引用文件：${token} ---\n\`\`\`${lang}\n${data.content}\n\`\`\``);
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (injected.length === 0) return text;
+    return `${text}\n\n${injected.join("\n\n")}`;
+  }
+
+  /** 在文件树中按相对路径/文件名解析出绝对路径 */
+  function resolveFilePath(token: string): string | null {
+    const norm = token.replace(/\\/g, "/");
+    const find = (items: ProjectFile[]): string | null => {
+      for (const it of items) {
+        if (it.type === "file") {
+          const p = it.path.replace(/\\/g, "/");
+          if (p === norm || p.endsWith("/" + norm) || it.name === norm) return p;
+        }
+        if (it.children && it.children.length) {
+          const r = find(it.children);
+          if (r) return r;
+        }
+      }
+      return null;
+    };
+    return find(projectStore.files);
+  }
+
+  /** 由扩展名推断 markdown 代码块语言提示 */
+  function langFromPath(abs: string): string {
+    const ext = abs.split(".").pop()?.toLowerCase() || "";
+    const map: Record<string, string> = {
+      ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript", cjs: "javascript",
+      vue: "vue", json: "json", md: "markdown", py: "python", java: "java", go: "go", rs: "rust",
+      c: "c", cpp: "cpp", h: "c", hpp: "cpp", html: "html", css: "css", scss: "scss", less: "less",
+      sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "toml", xml: "xml", sql: "sql",
+      txt: "text", md: "markdown",
+    };
+    return map[ext] || "";
   }
 
   return {

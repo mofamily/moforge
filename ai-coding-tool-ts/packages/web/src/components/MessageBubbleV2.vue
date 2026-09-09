@@ -112,13 +112,12 @@ function getToolSummary(tc: { function: { name: string; arguments: string } }) {
   return raw.length > 40 ? raw.slice(0, 40) + "..." : raw;
 }
 
-/** 从 msg.toolResults 里取对应工具名的结果，返回输出或错误信息。 */
+/** 从 msg.toolResults 里取对应工具名的结果，返回结构化 { success, output, error }（供 ToolCallCardV2 着色/折叠/复制）。 */
 function getToolResult(toolName: string) {
   if (!props.msg.toolResults) return undefined;
   const tr = props.msg.toolResults.find((r) => r.name === toolName);
   if (!tr) return undefined;
-  if (tr.result.success) return tr.result.output || "Success";
-  return tr.result.error || "Failed";
+  return { success: tr.result.success, output: tr.result.output, error: tr.result.error };
 }
 </script>
 

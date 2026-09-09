@@ -16,15 +16,24 @@
         <pre><code>{{ toolArgs }}</code></pre>
       </div>
       <div v-if="toolResult" class="tool-section">
-        <div class="tool-section-title">Result</div>
-        <pre><code>{{ toolResult }}</code></pre>
+        <div class="tool-section-title">
+          Result
+          <span v-if="isResultObj" class="tool-result-badge" :class="resultSuccess ? 'ok' : 'bad'">
+            {{ resultSuccess ? '成功' : '失败' }}
+          </span>
+          <button class="tool-copy" @click="copyResult" title="复制结果">复制</button>
+        </div>
+        <pre><code>{{ shouldCollapse && !expanded ? collapsedText : resultText }}</code></pre>
+        <button v-if="shouldCollapse" class="tool-toggle" @click="expanded = !expanded">
+          {{ expanded ? '收起' : '展开全部' }}
+        </button>
       </div>
     </div>
   </details>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 
 /**
  * 工具调用卡片（V2）— 用原生 <details> 折叠展示单次工具调用，含状态图标、
@@ -35,7 +44,7 @@ import { computed } from "vue";
  * - status: "pending" | "running" | "done" | "error" 状态。
  * - summary?: string 顶部一行摘要。
  * - toolArgs?: string 入参文本（通常已 JSON 字符串化）。
- * - toolResult?: string 结果文本。
+ * - toolResult?: string | { success: boolean; output?: string; error?: string } 结果文本或结构化结果。
  * - defaultOpen?: boolean 是否默认展开。
  * 本组件无 emits。
  */
@@ -44,7 +53,7 @@ const props = defineProps<{
   status: "pending" | "running" | "done" | "error";
   summary?: string;
   toolArgs?: string;
-  toolResult?: string;
+  toolResult?: string | { success: boolean; output?: string; error?: string };
   defaultOpen?: boolean;
 }>();
 
@@ -52,6 +61,37 @@ const props = defineProps<{
 const isOpen = computed(() => props.defaultOpen ?? props.status === "running");
 
 const statusClass = computed(() => `status-${props.status}`);
+
+/** 结果是否为结构化对象（含成功/失败标记） */
+const isResultObj = computed(() => typeof props.toolResult === "object" && props.toolResult !== null);
+
+/** 结果统一为字符串文本（供复制与展示） */
+const resultText = computed(() => {
+  const r = props.toolResult;
+  if (!r) return "";
+  if (typeof r === "string") return r;
+  if (r.success) return r.output || "Success";
+  return r.error || r.output || "Failed";
+});
+
+/** 结构化结果是否成功（字符串结果默认视为成功） */
+const resultSuccess = computed(() => {
+  const r = props.toolResult;
+  if (typeof r === "string" || !r) return true;
+  return r.success;
+});
+
+/** 超长结果自动折叠，提供「展开全部」 */
+const expanded = ref(false);
+const shouldCollapse = computed(() => resultText.value.length > 1200);
+const collapsedText = computed(() => resultText.value.slice(0, 1200) + "\n…（已截断，点击展开全部）");
+
+/** 复制结果到剪贴板 */
+function copyResult() {
+  try {
+    navigator.clipboard?.writeText(resultText.value);
+  } catch { /* ignore */ }
+}
 </script>
 
 <style scoped>
@@ -130,7 +170,7 @@ const statusClass = computed(() => `status-${props.status}`);
   padding: var(--space-md);
   background: var(--bg-primary);
   border-top: 1px solid var(--border);
-  max-height: 240px;
+  max-height: 320px;
   overflow: auto;
 }
 
@@ -143,11 +183,59 @@ const statusClass = computed(() => `status-${props.status}`);
 }
 
 .tool-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
   margin-bottom: 4px;
+}
+
+.tool-result-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  text-transform: none;
+}
+.tool-result-badge.ok {
+  color: var(--success);
+  background: rgba(166, 227, 161, 0.18);
+}
+.tool-result-badge.bad {
+  color: var(--danger);
+  background: rgba(243, 139, 168, 0.18);
+}
+
+.tool-copy {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.tool-copy:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.tool-toggle {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.tool-toggle:hover {
+  color: var(--accent);
 }
 
 .tool-detail pre {
