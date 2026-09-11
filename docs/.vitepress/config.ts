@@ -16,6 +16,8 @@ export default defineConfig({
       { text: '项目总览', link: '/项目总览' },
       { text: '设计文档', link: '/design/' },
       { text: '学习文档', link: '/learn/' },
+      { text: 'Python 后端', link: '/python/' },
+      { text: 'Spring AI 调研', link: '/spring-ai/' },
       { text: '开发汇总', link: '/dev/' },
     ],
     sidebar: {
@@ -137,6 +139,28 @@ export default defineConfig({
         },
       ],
       '/dev/': [{ text: '开发汇总', items: [{ text: '概览', link: '/dev/' }] }],
+      '/spring-ai/': [
+        {
+          text: 'Spring AI 技术栈调研',
+          collapsed: false,
+          items: [
+            { text: '调研总览', link: '/spring-ai/' },
+            { text: 'Java Spring AI Alibaba 后端', link: '/spring-ai/java-backend' },
+          ],
+        },
+      ],
+      '/python/': [
+        {
+          text: 'deepagent 后端（Python）',
+          collapsed: false,
+          items: [
+            { text: '总览', link: '/python/' },
+            { text: '架构与前端契约', link: '/python/架构与前端契约' },
+            { text: '任务规划实现', link: '/python/任务规划实现' },
+            { text: '运行与部署', link: '/python/运行与部署' },
+          ],
+        },
+      ],
     },
   },
 })

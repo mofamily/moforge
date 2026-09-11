@@ -15,6 +15,10 @@
 | [学习指南](/learn/learning-guide) | 技术科普：ReAct、Function Calling、Token、流式响应，以及和你已有 Java/Web 知识的映射 |
 | [架构总览](/learn/architecture-overview) | 全局图：monorepo 结构、一次消息的端到端数据流、关键概念地图 |
 
+> 🐍 另有一份 **Python 后端（deepagent）** 用 `deepagents` 引擎驱动同一套前端：见左侧「Python 后端」导航（[总览](/python/) / [架构与前端契约](/python/架构与前端契约) / [任务规划实现](/python/任务规划实现) / [运行与部署](/python/运行与部署)）。其任务规划语义与本页 [任务规划](/learn/task-planning) 一一对应，仅引擎不同。
+>
+> 🌱 想看外部技术栈怎么演进、与本项目有何对照，见左侧「Spring AI 调研」导航（[调研总览](/spring-ai/) / [Java Spring AI Alibaba 后端](/spring-ai/java-backend)）——梳理了 Spring AI 1.x GA、Spring AI Alibaba（Java 版 LangGraph）、JManus/Lynxe 生态，以及五种 Agent Workflow Patterns 与本项目的对照启示；并用 Spring AI Alibaba 实际落地了一份零改动驱动前端的 Java 后端（含 Skills 子系统与 MCP 客户端）。
+
 ### 第 2 步：看懂 Agent 怎么写
 
 | 文档 | 讲什么 |
