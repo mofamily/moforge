@@ -80,18 +80,18 @@
  * 并托管设置面板。本组件无 props/emits，仅作为页面装配根，交互通过各 store 串联。
  */
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
-import SidebarV2 from "./components/SidebarV2.vue";
-import ChatPanelV2 from "./components/ChatPanelV2.vue";
-import RightPanelV2 from "./components/RightPanelV2.vue";
-import CodeEditor from "./components/CodeEditor.vue";
-import SettingsPanel from "./components/SettingsPanel.vue";
-import StatusBar from "./components/StatusBar.vue";
-import SessionList from "./components/SessionList.vue";
-import { useChatStore } from "./stores/chat";
-import { useSettingsStore } from "./stores/settings";
-import { useProjectStore } from "./stores/project";
-import { useTaskMetaStore, type TaskMeta } from "./stores/taskMeta";
-import { useAgent } from "./composables/useAgent";
+import SidebarV2 from "@/components/SidebarV2.vue";
+import ChatPanelV2 from "@/components/ChatPanelV2.vue";
+import RightPanelV2 from "@/components/RightPanelV2.vue";
+import CodeEditor from "@/components/CodeEditor.vue";
+import SettingsPanel from "@/components/SettingsPanel.vue";
+import StatusBar from "@/components/StatusBar.vue";
+import SessionList from "@/components/SessionList.vue";
+import { useChatStore } from "@/stores/chat";
+import { useSettingsStore } from "@/stores/settings";
+import { useProjectStore } from "@/stores/project";
+import { useTaskMetaStore, type TaskMeta } from "@/stores/taskMeta";
+import { useAgent } from "@/composables/useAgent";
 
 interface TaskGroup {
   key: string;

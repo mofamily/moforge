@@ -105,17 +105,17 @@
  * 本组件无 props/emits，仅作为页面装配根。
  */
 import { ref, watch, onMounted, onUnmounted, computed } from "vue";
-import ChatPanel from "./components/ChatPanel.vue";
-import FileTree from "./components/FileTree.vue";
-import WorkspaceList from "./components/WorkspaceList.vue";
-import CodeEditor from "./components/CodeEditor.vue";
-import SettingsPanel from "./components/SettingsPanel.vue";
-import StatusBar from "./components/StatusBar.vue";
-import TaskPanel from "./components/TaskPanel.vue";
-import AppV2 from "./AppV2.vue";
-import { useSettingsStore } from "./stores/settings";
-import { useProjectStore } from "./stores/project";
-import { useShortcuts } from "./composables/useShortcuts";
+import ChatPanel from "@/components/ChatPanel.vue";
+import FileTree from "@/components/FileTree.vue";
+import WorkspaceList from "@/components/WorkspaceList.vue";
+import CodeEditor from "@/components/CodeEditor.vue";
+import SettingsPanel from "@/components/SettingsPanel.vue";
+import StatusBar from "@/components/StatusBar.vue";
+import TaskPanel from "@/components/TaskPanel.vue";
+import AppV2 from "@/versions/v2/AppV2.vue";
+import { useSettingsStore } from "@/stores/settings";
+import { useProjectStore } from "@/stores/project";
+import { useShortcuts } from "@/composables/useShortcuts";
 
 // 全局快捷键（§10.6）：Esc 取消 / Ctrl+. 折叠 / Ctrl+R 重放 / Ctrl+Enter 标注
 useShortcuts();
