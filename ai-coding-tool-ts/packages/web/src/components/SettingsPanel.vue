@@ -1,24 +1,31 @@
 <template>
   <div class="settings-overlay" @click.self="$emit('close')">
-    <div class="settings-panel">
+    <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <header class="sp-header">
-        <h3>设置</h3>
-        <button class="sp-close" @click="$emit('close')" aria-label="关闭">×</button>
+        <h3 id="settings-title">设置</h3>
+        <button class="sp-close" @click="$emit('close')" aria-label="关闭">
+          <el-icon><Close /></el-icon>
+        </button>
       </header>
 
       <div class="sp-body">
-        <!-- 左侧分类菜单 -->
-        <nav class="sp-nav">
-          <button
-            v-for="tab in tabs"
-            :key="tab.id"
-            class="sp-nav-item"
-            :class="{ active: activeTab === tab.id }"
-            @click="activeTab = tab.id"
-          >
-            <span class="sp-nav-icon">{{ tab.icon }}</span>
-            <span>{{ tab.label }}</span>
-          </button>
+        <!-- 左侧分类菜单（分组） -->
+        <nav class="sp-nav" aria-label="设置分类">
+          <div v-for="group in groups" :key="group.id" class="sp-nav-group">
+            <div class="sp-nav-group-label">{{ group.label }}</div>
+            <button
+              v-for="tab in group.tabs"
+              :key="tab.id"
+              class="sp-nav-item"
+              :class="{ active: activeTab === tab.id }"
+              @click="activeTab = tab.id"
+            >
+              <span class="sp-nav-icon">
+                <component :is="tab.icon" />
+              </span>
+              <span class="sp-nav-label">{{ tab.label }}</span>
+            </button>
+          </div>
         </nav>
 
         <!-- 右侧内容区 -->
@@ -28,10 +35,17 @@
       </div>
 
       <footer class="sp-footer">
-        <span v-if="saveStatus === 'success'" class="sp-save-status success">设置已保存</span>
-        <span v-if="saveStatus === 'error'" class="sp-save-status error">保存失败，请重试</span>
-        <button class="sp-save-btn" @click="handleSave" :disabled="saving">
-          {{ saving ? '保存中...' : '保存设置' }}
+        <div class="sp-footer-left">
+          <span v-if="saveStatus === 'success'" class="sp-save-status success">
+            <el-icon><Check /></el-icon> 设置已保存
+          </span>
+          <span v-if="saveStatus === 'error'" class="sp-save-status error">
+            <el-icon><Warning /></el-icon> 保存失败，请重试
+          </span>
+        </div>
+        <button class="sp-save-btn" :disabled="saving" @click="handleSave">
+          <span v-if="saving" class="sp-save-spin"><el-icon class="is-loading"><Loading /></el-icon></span>
+          {{ saving ? '保存中…' : '保存设置' }}
         </button>
       </footer>
     </div>
@@ -39,7 +53,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, shallowRef, markRaw } from "vue";
+import {
+  Close,
+  Check,
+  Warning,
+  Loading,
+  Cpu,
+  Brush,
+  Key,
+  Connection,
+  Monitor,
+  Cloudy,
+  MagicStick,
+  InfoFilled,
+} from "@element-plus/icons-vue";
 import { useSettingsStore } from "../stores/settings";
 
 import SettingsModelTab from "./SettingsModelTab.vue";
@@ -52,28 +80,43 @@ import SettingsShortcutsTab from "./SettingsShortcutsTab.vue";
 import SettingsAboutTab from "./SettingsAboutTab.vue";
 
 /**
- * SettingsPanel —— 设置主壳（左侧 220px 分类菜单 + 右侧动态内容）。
- * 参考 WorkBuddy 设计：8 个分类 tab，每个分类单独子组件，避免之前 5 段堆一列
- * 又窄又长的问题。
+ * SettingsPanel —— 设置主壳（左侧分组导航 + 右侧动态内容）。
+ * 参考 WorkBuddy / 现代桌面应用：左侧菜单分组，右侧卡片式表单。
  */
 const emit = defineEmits<{ close: [] }>();
 
 const settingsStore = useSettingsStore();
 
-/** 分类菜单：图标 + 标签 + 对应子组件 */
 const tabs = [
-  { id: 'model',       icon: '🤖', label: '模型',     component: SettingsModelTab },
-  { id: 'agent',       icon: '🧠', label: 'Agent',   component: SettingsAgentTab },
-  { id: 'permission',  icon: '🔐', label: '权限',     component: SettingsPermissionTab },
-  { id: 'appearance',  icon: '🎨', label: '外观',     component: SettingsAppearanceTab },
-  { id: 'memory',      icon: '💾', label: '记忆',     component: SettingsMemoryTab },
-  { id: 'data',        icon: '📦', label: '数据',     component: SettingsDataTab },
-  { id: 'shortcuts',   icon: '⌨',  label: '快捷键',  component: SettingsShortcutsTab },
-  { id: 'about',       icon: 'ℹ️', label: '关于',     component: SettingsAboutTab },
+  { id: 'model',       icon: markRaw(Cpu),        label: '模型' },
+  { id: 'appearance',  icon: markRaw(Brush),      label: '外观' },
+  { id: 'shortcuts',   icon: markRaw(MagicStick), label: '快捷键' },
+  { id: 'agent',       icon: markRaw(Connection), label: 'Agent' },
+  { id: 'permission',  icon: markRaw(Key),         label: '权限' },
+  { id: 'memory',      icon: markRaw(Cloudy),     label: '记忆' },
+  { id: 'data',        icon: markRaw(Monitor),    label: '数据' },
+  { id: 'about',       icon: markRaw(InfoFilled),  label: '关于' },
+] as const;
+
+const groups = [
+  { id: 'general', label: '通用', tabs: tabs.filter((t) => ['model', 'appearance', 'shortcuts'].includes(t.id)) },
+  { id: 'agent',   label: 'Agent', tabs: tabs.filter((t) => ['agent', 'permission', 'memory'].includes(t.id)) },
+  { id: 'system',  label: '系统', tabs: tabs.filter((t) => ['data', 'about'].includes(t.id)) },
 ];
 
-const activeTab = ref<'model' | 'agent' | 'permission' | 'appearance' | 'memory' | 'data' | 'shortcuts' | 'about'>('model');
-const activeComponent = computed(() => tabs.find((t) => t.id === activeTab.value)?.component);
+const components: Record<string, any> = {
+  model: markRaw(SettingsModelTab),
+  agent: markRaw(SettingsAgentTab),
+  permission: markRaw(SettingsPermissionTab),
+  appearance: markRaw(SettingsAppearanceTab),
+  memory: markRaw(SettingsMemoryTab),
+  data: markRaw(SettingsDataTab),
+  shortcuts: markRaw(SettingsShortcutsTab),
+  about: markRaw(SettingsAboutTab),
+};
+
+const activeTab = ref<typeof tabs[number]['id']>('model');
+const activeComponent = computed(() => components[activeTab.value]);
 
 const saving = ref(false);
 const saveStatus = ref<"" | "success" | "error">("");
@@ -108,47 +151,49 @@ async function handleSave() {
   align-items: center;
   justify-content: center;
   z-index: 100;
+  backdrop-filter: blur(2px);
 }
 
 .settings-panel {
-  /* 跟截图 3 那样：宽 720-820，中等高；不让弹窗上下铺满 */
-  width: min(820px, 86vw);
-  height: min(640px, 80vh);
+  width: min(860px, 90vw);
+  height: min(680px, 84vh);
   background: var(--bg-primary);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 16px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
 
 .sp-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 20px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  background: var(--bg-secondary);
 }
 .sp-header h3 {
   font-size: 16px;
   font-weight: 600;
   margin: 0;
+  color: var(--text-primary);
 }
 .sp-close {
-  background: none;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 18px;
-  line-height: 1;
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background 0.15s, color 0.15s;
 }
 .sp-close:hover {
   color: var(--text-primary);
@@ -161,72 +206,111 @@ async function handleSave() {
   min-height: 0;
 }
 
-/* 左侧菜单 */
+/* 左侧分组菜单 */
 .sp-nav {
   width: 200px;
   flex-shrink: 0;
-  padding: 12px 10px;
+  padding: 16px 12px;
   border-right: 1px solid var(--border);
-  background: var(--bg-secondary, var(--bg-primary));
+  background: var(--bg-secondary);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 18px;
+}
+.sp-nav-group-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+  padding: 0 10px;
+  margin-bottom: 6px;
 }
 .sp-nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
-  border-radius: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
   background: transparent;
   border: none;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
   transition: background 0.15s, color 0.15s;
+  width: 100%;
 }
-.sp-nav-item:hover { background: var(--bg-input); color: var(--text-primary); }
+.sp-nav-item:hover {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
 .sp-nav-item.active {
-  background: rgba(64, 158, 255, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 600;
 }
-.sp-nav-icon { width: 18px; text-align: center; font-size: 15px; }
+.sp-nav-icon {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+.sp-nav-label { line-height: 1; }
 
 /* 右侧内容 */
 .sp-content {
   flex: 1;
-  padding: 20px 24px;
+  padding: 24px;
   overflow-y: auto;
   min-width: 0;
+  background: var(--bg-primary);
 }
 
 /* footer */
 .sp-footer {
-  padding: 12px 20px;
+  padding: 14px 20px;
   border-top: 1px solid var(--border);
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
+  background: var(--bg-secondary);
 }
-.sp-save-status { font-size: 13px; font-weight: 500; }
+.sp-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sp-save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 500;
+}
 .sp-save-status.success { color: var(--success); }
 .sp-save-status.error { color: var(--danger); }
 .sp-save-btn {
   background: var(--accent);
-  color: var(--bg-tertiary);
+  color: #ffffff;
   border: none;
-  padding: 8px 24px;
-  border-radius: var(--radius);
+  padding: 8px 22px;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  transition: background var(--transition);
+  transition: background 0.15s, transform 0.1s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .sp-save-btn:hover:not(:disabled) { background: var(--accent-hover); }
-.sp-save-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.sp-save-btn:active:not(:disabled) { transform: translateY(1px); }
+.sp-save-btn:disabled { opacity: 0.65; cursor: not-allowed; }
+.sp-save-spin { display: inline-flex; align-items: center; }
 </style>

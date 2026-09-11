@@ -75,10 +75,11 @@
       <!-- 步骤树（递归，复用 TaskStepNode；含行内工具命令 + Response 预览） -->
       <div class="tc-steps">
         <TaskStepNode
-          v-for="step in rootSteps"
+          v-for="(step, si) in rootSteps"
           :key="step.id"
           :step="step"
           :depth="0"
+          :is-last="si === rootSteps.length - 1"
         />
       </div>
     </div>

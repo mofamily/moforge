@@ -2,11 +2,12 @@
   <div class="tcg">
     <template v-for="(group, gi) in groups" :key="gi">
       <!-- 折叠组：连续 ≥ threshold 个同名工具 → 一行「name ×N: 关键词」 -->
-      <div v-if="group.collapsed" class="tcg-group">
+      <div v-if="group.collapsed" class="tcg-group" :class="groupStatusClass(group)">
         <div class="tcg-group-head" @click="toggleGroup(gi)">
           <span class="tcg-caret">{{ expandedGroups.has(gi) ? '▾' : '▸' }}</span>
           <span class="tcg-group-icon">{{ group.allSuccess ? '✓' : group.hasError ? '✗' : '●' }}</span>
-          <span class="tcg-group-title">{{ group.name }} ×{{ group.items.length }}</span>
+          <span class="tcg-group-title">{{ group.name }}</span>
+          <span class="tcg-group-count">×{{ group.items.length }}</span>
           <span class="tcg-group-keys">{{ group.keywords }}</span>
         </div>
         <div v-if="expandedGroups.has(gi)" class="tcg-group-body">
@@ -43,6 +44,13 @@ function toggleGroup(gi: number) {
   if (next.has(gi)) next.delete(gi);
   else next.add(gi);
   expandedGroups.value = next;
+}
+
+/** 折叠组整体状态色（成功绿 / 失败红 / 进行中蓝） */
+function groupStatusClass(group: { allSuccess: boolean; hasError: boolean }): string {
+  if (group.hasError) return "g-error";
+  if (group.allSuccess) return "g-success";
+  return "g-running";
 }
 
 /** 从单条工具入参提取关键词（路径/命令/匹配词），用于折叠组的「词A/词B」摘要 */
@@ -117,21 +125,26 @@ const groups = computed<Group[]>(() => {
 }
 .tcg-group {
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
   background: var(--bg-input);
   overflow: hidden;
 }
+.tcg-group.g-success { border-left-color: var(--success); }
+.tcg-group.g-error { border-left-color: var(--danger); }
+.tcg-group.g-running { border-left-color: var(--accent); }
 .tcg-group-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 7px;
+  padding: 6px 10px;
   cursor: pointer;
   user-select: none;
   font-size: 12px;
+  transition: background var(--transition);
 }
 .tcg-group-head:hover {
-  background: rgba(0, 0, 0, 0.03);
+  background: rgba(var(--text-muted), 0.06);
 }
 .tcg-caret {
   font-size: 10px;
@@ -144,12 +157,23 @@ const groups = computed<Group[]>(() => {
   width: 14px;
   text-align: center;
   flex-shrink: 0;
-  color: var(--success, #16a34a);
+  color: var(--success);
 }
+.g-error .tcg-group-icon { color: var(--danger); }
+.g-running .tcg-group-icon { color: var(--accent); }
 .tcg-group-title {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
   font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+.tcg-group-count {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: rgba(var(--text-muted), 0.12);
+  border-radius: 999px;
+  padding: 0 6px;
   flex-shrink: 0;
 }
 .tcg-group-keys {
@@ -164,7 +188,7 @@ const groups = computed<Group[]>(() => {
 }
 .tcg-group-body {
   border-top: 1px solid var(--border);
-  padding: 6px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;

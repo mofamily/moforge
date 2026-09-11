@@ -79,16 +79,13 @@ async function setWorkspace() {
 
 onMounted(async () => {
   const sid = sessionStore.activeSessionId;
-  // 进入时先加载项目信息。
-  // - 已有工作目录 → 展示文件树
-  // - 没有工作目录 → 通知父组件弹 WorkspacePicker 强制选择（不再自动兜底 /workspace 这种本机不存在的占位符）
-  const info = await projectStore.loadProjectInfo(sid || undefined);
-  if (!projectStore.rootPath) {
-    emit('request-picker');
-    return;
+  // 加载项目信息：有工作目录就展示文件树；没有则保持空态，由用户手动点击「选择工作目录…」触发，
+  // 不再在挂载时自动弹 WorkspacePicker（避免页面一打开就弹窗）。
+  await projectStore.loadProjectInfo(sid || undefined);
+  if (projectStore.rootPath) {
+    workspaceInput.value = projectStore.rootPath;
+    await projectStore.loadFileTree();
   }
-  workspaceInput.value = projectStore.rootPath;
-  await projectStore.loadFileTree();
 });
 </script>
 

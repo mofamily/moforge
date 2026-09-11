@@ -1,18 +1,25 @@
 <template>
-  <section class="stab-body">
-    <h4 class="stab-title">用户记忆</h4>
-    <p class="stab-desc">让 Agent 记住你常用的偏好、约定与个人信息，下次直接复用。</p>
-
-    <MemoryPanel />
-  </section>
+  <div class="memory-tab">
+    <SettingCard title="用户记忆" desc="让 Agent 记住你常用的偏好、约定与个人信息，下次直接复用">
+      <div class="memory-body">
+        <MemoryPanel />
+      </div>
+    </SettingCard>
+  </div>
 </template>
 
 <script setup lang="ts">
 import MemoryPanel from "./MemoryPanel.vue";
+import SettingCard from "./SettingCard.vue";
 </script>
 
 <style scoped>
-.stab-body { display: flex; flex-direction: column; gap: 14px; }
-.stab-title { font-size: 16px; font-weight: 600; margin: 0; }
-.stab-desc { font-size: 13px; color: var(--text-muted); margin: 0; line-height: 1.6; }
+.memory-tab { display: flex; flex-direction: column; gap: 20px; }
+.memory-body {
+  padding: 16px 20px;
+}
+/* MemoryPanel 内部元素在卡片内统一边距 */
+.memory-body :deep(.mp-root) {
+  margin: 0;
+}
 </style>

@@ -1,44 +1,45 @@
 <template>
-  <section class="stab-body">
-    <h4 class="stab-title">数据</h4>
-    <p class="stab-desc">工作目录、缓存位置与会话存档位置都在这里。</p>
+  <div class="data-tab">
+    <SettingCard title="存储位置" desc="工作目录与本地缓存位置">
+      <SettingRow title="当前工作目录" desc="在左侧「项目文件」区可随时切换">
+        <input
+          class="path-input"
+          :value="projectStore.rootPath"
+          readonly
+          placeholder="未选择工作目录"
+        />
+      </SettingRow>
 
-    <div class="stab-field">
-      <label>当前工作目录</label>
-      <input :value="projectStore.rootPath" readonly placeholder="未选择工作目录" />
-      <p class="stab-hint-inline">在左侧「项目文件」区可随时切换工作目录，或在 FileTree 顶部重新输入路径。</p>
-    </div>
+      <SettingRow title="本地存储路径" desc="包含配置、消息历史、Agent 任务快照与变更日志，不上云">
+        <input class="path-input" value="~/.ai-coding-tool" readonly />
+      </SettingRow>
+    </SettingCard>
 
-    <div class="stab-field">
-      <label>本地存储路径（~/.ai-coding-tool）</label>
-      <input value="~/.ai-coding-tool" readonly />
-      <p class="stab-hint-inline">包含配置、消息历史、Agent 任务快照与变更日志。本地优先，不上云。</p>
-    </div>
-
-    <div class="stab-field">
-      <label>提供商概览</label>
-      <ul class="stab-providers">
-        <li v-for="p in settingsStore.settings.providers" :key="p.id">
-          <span class="stab-p-name">{{ p.name }}</span>
-          <span class="stab-p-url">{{ p.baseURL }}</span>
-          <span class="stab-p-key" :class="{ ready: !!p.apiKey }">
+    <SettingCard title="提供商概览" desc="已配置的模型服务及其 Key 状态">
+      <div class="provider-list">
+        <div v-for="p in settingsStore.settings.providers" :key="p.id" class="provider-item">
+          <span class="provider-name">{{ p.name }}</span>
+          <span class="provider-url">{{ p.baseURL }}</span>
+          <span class="provider-key" :class="{ ready: !!p.apiKey }">
             {{ p.apiKey ? '已配置 Key' : '待配置 Key' }}
           </span>
-        </li>
-      </ul>
-    </div>
+        </div>
+      </div>
+    </SettingCard>
 
-    <div class="stab-danger">
-      <p class="stab-danger-title">危险操作</p>
-      <button class="stab-danger-btn" @click="handleClearLocalStorage">清空本地缓存</button>
-      <p class="stab-danger-hint">清空后所有 localStorage 配置会重置（后端配置不动）。一般用于排查 UI bug。</p>
-    </div>
-  </section>
+    <SettingCard title="危险操作" desc="请谨慎执行以下操作">
+      <SettingRow title="清空本地缓存" desc="清空后所有 localStorage 配置会重置（后端 config.json 不受影响），用于排查 UI bug">
+        <button class="danger-btn" @click="handleClearLocalStorage">清空缓存</button>
+      </SettingRow>
+    </SettingCard>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { useProjectStore } from "../stores/project";
 import { useSettingsStore } from "../stores/settings";
+import SettingCard from "./SettingCard.vue";
+import SettingRow from "./SettingRow.vue";
 
 const projectStore = useProjectStore();
 const settingsStore = useSettingsStore();
@@ -54,54 +55,72 @@ function handleClearLocalStorage() {
 </script>
 
 <style scoped>
-.stab-body { display: flex; flex-direction: column; gap: 18px; }
-.stab-title { font-size: 16px; font-weight: 600; margin: 0; }
-.stab-desc { font-size: 13px; color: var(--text-muted); margin: 0; line-height: 1.6; }
-.stab-field { display: flex; flex-direction: column; gap: 6px; }
-.stab-field label { font-size: 13px; color: var(--text-secondary); font-weight: 500; }
-.stab-field input {
-  padding: 8px 12px;
+.data-tab { display: flex; flex-direction: column; gap: 20px; }
+
+.path-input {
+  width: 260px;
+  height: 36px;
+  padding: 0 12px;
   background: var(--bg-input);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 8px;
   color: var(--text-primary);
   font-size: 13px;
   font-family: var(--font-mono, monospace);
   outline: none;
 }
-.stab-hint-inline { font-size: 12px; color: var(--text-muted); margin: 0; }
-.stab-providers { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-.stab-providers li {
+
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 20px 16px;
+}
+.provider-item {
   display: grid;
-  grid-template-columns: 1fr 2fr auto;
-  gap: 10px;
+  grid-template-columns: 120px 1fr auto;
+  gap: 12px;
   align-items: center;
-  padding: 8px 12px;
+  padding: 10px 12px;
   background: var(--bg-input);
-  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-radius: 8px;
   font-size: 13px;
 }
-.stab-p-name { font-weight: 600; }
-.stab-p-url { font-family: var(--font-mono, monospace); font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stab-p-key { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-secondary); color: var(--text-muted); }
-.stab-p-key.ready { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
-
-.stab-danger {
-  margin-top: 12px;
-  padding: 12px 14px;
-  border: 1px dashed #d97706;
-  border-radius: var(--radius);
+.provider-name { font-weight: 600; color: var(--text-primary); }
+.provider-url {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.stab-danger-title { font-size: 13px; font-weight: 600; color: #d97706; margin: 0 0 8px; }
-.stab-danger-btn {
+.provider-key {
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+}
+.provider-key.ready {
+  background: rgba(var(--success-rgb, 47, 168, 79), 0.12);
+  color: var(--success);
+}
+
+.danger-btn {
+  height: 34px;
+  padding: 0 16px;
   background: transparent;
-  color: #d97706;
-  border: 1px solid #d97706;
-  padding: 6px 14px;
-  border-radius: var(--radius);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: 8px;
   cursor: pointer;
   font-size: 13px;
+  font-weight: 500;
+  transition: all 0.15s;
 }
-.stab-danger-btn:hover { background: rgba(217, 119, 6, 0.08); }
-.stab-danger-hint { font-size: 12px; color: var(--text-muted); margin: 8px 0 0; }
+.danger-btn:hover {
+  background: rgba(var(--danger-rgb, 224, 68, 94), 0.08);
+}
 </style>

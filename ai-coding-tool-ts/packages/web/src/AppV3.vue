@@ -276,18 +276,10 @@ onMounted(async () => {
   settingsStore.initTheme();
   await settingsStore.loadFromServer();
   await sessionStore.loadSessions();
-  // 启动若无激活会话，自动切到最近更新的一个，避免刷新后对话区空白（用户反馈：会话记录不展示）
-  if (!sessionStore.activeSessionId && sessionStore.sessions.length) {
-    await sessionStore.switchSession(sessionStore.sessions[0].id);
-  }
-  // 强制定位工作目录：loadProjectInfo 完成后若 rootPath 仍空，弹 WorkspacePicker 让用户必选
-  // （避免 /workspace 这种后端容器占位符被自动绑定到本机导致所有文件读取打空）
-  // 先拿到本机真实默认目录作为选择器默认值，提升可用性
+  // V3 初始化页：启动时不自动切换到首个会话，也不自动弹工作目录选择器。
+  // 默认显示中部初始化/欢迎页；用户点击现有会话、新建任务或发送消息时再做选择。
+  // 仅预加载本机真实默认目录作为后续选择器的默认值。
   await projectStore.fetchDefaultWorkspace();
-  await projectStore.loadProjectInfo(sessionStore.activeSessionId || undefined);
-  if (!projectStore.rootPath) {
-    workspacePickerOpen.value = true;
-  }
   // 清理刷新后残留的无效任务（D3 / D17）
   cleanupInvalidTasks();
 });

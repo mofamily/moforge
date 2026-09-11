@@ -5,7 +5,7 @@
       <span class="tc-status-icon">{{ statusIcon }}</span>
       <span class="tc-name">{{ toolCall.toolName }}</span>
       <span class="tc-summary" :title="fullSummary">{{ summary }}</span>
-      <span class="tc-status-label">{{ statusLabel }}</span>
+      <span class="tc-status-pill" :class="`sp-${toolCall.status}`">{{ statusLabel }}</span>
       <button
         v-if="canRerun"
         class="tc-rerun"
@@ -37,7 +37,7 @@ import { useSessionStore } from "../stores/session";
 
 /**
  * ToolCommandRow —— 子命令行级工具调用展示（§6.6 / §4.1 行内命令）。
- * 单条工具调用渲染为一行「命令」：状态图标 + 工具名 + 一行摘要；
+ * 单条工具调用渲染为一行「命令卡」：状态色左侧条 + 状态图标 + 工具名 + 一行摘要 + 状态胶囊；
  * 可展开查看入参与 Response 预览（默认前 20 行，超出可「展开全部」）。
  * 运行中（running）默认展开，便于实时观察。
  */
@@ -140,21 +140,28 @@ const previewText = computed(() =>
 <style scoped>
 .tc-row {
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
   background: var(--bg-input);
   overflow: hidden;
+  transition: border-color var(--transition), background var(--transition);
 }
+.tc-row.st-success { border-left-color: var(--success); }
+.tc-row.st-error { border-left-color: var(--danger); }
+.tc-row.st-running {
+  border-left-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.05);
+}
+.tc-row:hover { border-color: var(--text-muted); }
+
 .tc-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 7px;
+  padding: 6px 10px;
   cursor: pointer;
   user-select: none;
   font-size: 12px;
-}
-.tc-head:hover {
-  background: rgba(0, 0, 0, 0.03);
 }
 .tc-caret {
   font-size: 10px;
@@ -168,11 +175,11 @@ const previewText = computed(() =>
   text-align: center;
   flex-shrink: 0;
 }
-.st-success .tc-status-icon { color: var(--success, #16a34a); }
-.st-error .tc-status-icon { color: var(--danger, #dc2626); }
-.st-running .tc-status-icon { color: var(--accent, #3b82f6); animation: tc-pulse 1.2s infinite; }
+.st-success .tc-status-icon { color: var(--success); }
+.st-error .tc-status-icon { color: var(--danger); }
+.st-running .tc-status-icon { color: var(--accent); animation: tc-pulse 1.2s infinite; }
 .tc-name {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
   font-family: var(--font-mono);
   flex-shrink: 0;
@@ -187,73 +194,81 @@ const previewText = computed(() =>
   font-family: var(--font-mono);
   font-size: 11px;
 }
-.tc-status-label {
+.tc-status-pill {
   font-size: 10px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
   flex-shrink: 0;
-  color: var(--text-muted);
+  white-space: nowrap;
 }
-.st-success .tc-status-label { color: var(--success, #16a34a); }
-.st-error .tc-status-label { color: var(--danger, #dc2626); }
-.st-running .tc-status-label { color: var(--accent, #3b82f6); }
+.sp-success { background: rgba(var(--success-rgb), 0.14); color: var(--success); }
+.sp-error { background: rgba(var(--danger-rgb), 0.14); color: var(--danger); }
+.sp-running { background: rgba(var(--accent-rgb), 0.14); color: var(--accent); }
 .tc-rerun {
   flex-shrink: 0;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text-muted);
-  border-radius: 4px;
-  width: 20px;
-  height: 20px;
+  border-radius: 5px;
+  width: 22px;
+  height: 22px;
   line-height: 1;
   font-size: 12px;
   cursor: pointer;
   padding: 0;
 }
 .tc-rerun:hover:not(:disabled) {
-  color: var(--accent, #3b82f6);
-  border-color: var(--accent, #3b82f6);
+  color: var(--accent);
+  border-color: var(--accent);
 }
 .tc-rerun:disabled { opacity: 0.5; cursor: default; animation: tc-spin 1s linear infinite; }
 @keyframes tc-spin { to { transform: rotate(360deg); } }
+
 .tc-detail {
   border-top: 1px solid var(--border);
-  padding: 6px 8px;
+  padding: 8px 10px;
   background: var(--bg-primary);
 }
 .tc-section {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .tc-section:last-child {
   margin-bottom: 0;
 }
 .tc-section-title {
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   color: var(--text-muted);
   text-transform: uppercase;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
 }
 .tc-io {
   margin: 0;
-  padding: 5px 7px;
+  padding: 7px 9px;
   font-family: var(--font-mono);
   font-size: 11px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-secondary);
   background: var(--bg-input);
-  border-radius: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 220px;
+  max-height: 240px;
   overflow: auto;
 }
 .tc-io.is-error {
-  color: var(--danger, #dc2626);
+  color: var(--danger);
+  border-color: rgba(var(--danger-rgb), 0.35);
+  background: rgba(var(--danger-rgb), 0.06);
 }
 .tc-expand {
-  margin-top: 4px;
+  margin-top: 5px;
   border: none;
   background: none;
-  color: var(--accent, #3b82f6);
+  color: var(--accent);
   font-size: 11px;
   cursor: pointer;
   padding: 0;

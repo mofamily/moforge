@@ -114,8 +114,13 @@ function handleModelChange(e: Event) {
 // === UI 版本 / 主题 ===
 const currentUiVersion = ref(settingsStore.uiVersion);
 
-const themeBtnIcon = computed(() => settingsStore.settings.theme === "dark" ? "\u2600" : "\u263D");
-const themeBtnTitle = computed(() => settingsStore.settings.theme === "dark" ? "切换亮色主题" : "切换暗色主题");
+/** 实际生效主题（system 时按系统偏好解析） */
+const effectiveTheme = computed(() => {
+  if (settingsStore.settings.theme !== "system") return settingsStore.settings.theme;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+});
+const themeBtnIcon = computed(() => effectiveTheme.value === "dark" ? "\u2600" : "\u263D");
+const themeBtnTitle = computed(() => effectiveTheme.value === "dark" ? "切换亮色主题" : "切换暗色主题");
 
 watch(() => settingsStore.uiVersion, (v) => {
   currentUiVersion.value = v;

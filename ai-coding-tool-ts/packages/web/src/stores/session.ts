@@ -142,8 +142,13 @@ export const useSessionStore = defineStore("session", () => {
             snapshot.simpleTaskDone ?? false
           );
         } else {
+          // 无 plan 的会话：不依据后端快照恢复「简单任务·已完成」。
+          // 后端 session-manager.getLatestTaskSnapshot 仅凭「会话含 >=1 条助手消息」
+          // 误判 simpleTaskDone（session-manager.ts:1391），导致纯问答会话也错误显示
+          // 「已完成」（用户诉求：无任务应显示空态「暂无任务」）。
+          // 直接模式任务实时完成态由 useAgent 在运行结束时本地 setSimpleTaskDone(true) 维护，
+          // 切会话后展示空态符合预期，不在此处恢复误判标记。
           taskStore.clear();
-          if (snapshot.simpleTaskDone) taskStore.setSimpleTaskDone(true);
         }
         // §18.7 N1：切回后若任务仍在后台运行，启动快照轮询 + WS 重订阅（resume 完整版）。
         // §S1/L1：run() 直接模式（无 plan）的 HITL 中断切回后也需重建 WS → replayPendingInterrupt 恢复卡片。

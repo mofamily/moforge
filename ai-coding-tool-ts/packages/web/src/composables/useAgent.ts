@@ -4,7 +4,7 @@
  * 通过 HTTP POST /api/chat/send 发起 Agent 请求，
  * 通过 WebSocket /ws/chat 接收实时事件流。
  */
-import { ref, readonly } from "vue";
+import { ref, readonly, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
@@ -112,6 +112,17 @@ export function useAgent() {
   function initialize() {
     isReady.value = true;
   }
+
+  /**
+   * 问题6 修复：运行态结束时统一清除「规划占位」(正在分析需求/正在思考)。
+   * 此前仅在 text 事件清除 planningStatus，若规划期就出错/暂停/取消，该状态会残留，
+   * 导致「对话都结束了但正在分析需求还在」的观感（用户反馈的 bug）。
+   * 所有终态分支（error/task_done/task_pause/task_simple/done/close/cancel/cleanupWS）
+   * 都会把 isRunning 置 false，故只需在此 watch 一次性兜底，无需逐个分支改。
+   */
+  watch(isRunning, (running) => {
+    if (!running) sharedPlanningStatus.value = "";
+  });
 
   /**
    * 确保存在一个有效会话 id：若无激活会话则新建，并始终用该 session
@@ -273,10 +284,11 @@ export function useAgent() {
           sharedReconnectAttempt.value = (msg.attempt as number) || 0;
           break;
         case "progress":
-          // 问题1/§4.1：规划阶段进度占位（分析需求/规划步骤），以系统行填入对话区「思考线」，避免长时间空白。
+          // 问题1/§4.1：规划阶段进度占位（分析需求/规划步骤）。
+          // 仅写入共享规划状态，由对话区内联「规划指示器」渲染（见 ChatPanelV3）；
+          // 不再写入永久 system 消息——否则对话结束后「正在分析需求」会残留（用户反馈的 bug）。
           if (msg.message) {
             sharedPlanningStatus.value = msg.message;
-            chatStore.addMessage({ role: "system", content: msg.message });
           }
           break;
         case "heartbeat":
@@ -1222,7 +1234,7 @@ export function useAgent() {
       vue: "vue", json: "json", md: "markdown", py: "python", java: "java", go: "go", rs: "rust",
       c: "c", cpp: "cpp", h: "c", hpp: "cpp", html: "html", css: "css", scss: "scss", less: "less",
       sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "toml", xml: "xml", sql: "sql",
-      txt: "text", md: "markdown",
+      txt: "text",
     };
     return map[ext] || "";
   }

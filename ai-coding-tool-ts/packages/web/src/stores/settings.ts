@@ -46,8 +46,8 @@ export interface AppSettings {
   activeProvider: string;
   /** 全部提供商列表 */
   providers: ProviderConfig[];
-  /** 界面主题 */
-  theme: "dark" | "light";
+  /** 界面主题：dark / light / system（跟随系统） */
+  theme: "dark" | "light" | "system";
   /** UI 字体大小（像素） */
   fontSize: number;
   /** 单次任务最大对话轮数 */
@@ -219,32 +219,41 @@ export const useSettingsStore = defineStore("settings", () => {
    * 将当前主题写入 <html data-theme>，并桥接 Element Plus 暗色主题所需的
    * <html class="dark">（Element Plus 暗色依赖 .dark 类而非 data-theme 属性）。
    * 持久化到 localStorage，供下次启动 initTheme 还原。
+   * 新增 system 选项：根据系统偏好自动映射为 dark/light。
    */
   function applyTheme() {
-    const theme = settings.value.theme;
-    document.documentElement.setAttribute("data-theme", theme);
-    if (theme === "dark") {
+    const storedTheme = settings.value.theme;
+    const effectiveTheme =
+      storedTheme === "system"
+        ? window.matchMedia?.("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light"
+        : storedTheme;
+    document.documentElement.setAttribute("data-theme", effectiveTheme);
+    if (effectiveTheme === "dark") {
       document.documentElement.classList.add("dark");
     } else {
       document.documentElement.classList.remove("dark");
     }
-    localStorage.setItem("ai-tool-theme", theme);
+    localStorage.setItem("ai-tool-theme", storedTheme);
   }
 
-  /** 在 dark/light 主题间切换，并立即生效与保存 */
+  /** 在 dark → light → system 之间循环切换，并立即生效与保存 */
   function toggleTheme() {
-    settings.value.theme = settings.value.theme === "dark" ? "light" : "dark";
+    const order: Array<"dark" | "light" | "system"> = ["dark", "light", "system"];
+    const idx = order.indexOf(settings.value.theme);
+    settings.value.theme = order[(idx + 1) % order.length];
     applyTheme();
     saveToServer();
   }
 
-  /** 应用初始化主题：优先使用已保存值，否则跟随系统偏好 */
+  /** 应用初始化主题：优先使用已保存值，否则默认 system（跟随系统偏好） */
   function initTheme() {
-    const stored = localStorage.getItem("ai-tool-theme") as "dark" | "light" | null;
+    const stored = localStorage.getItem("ai-tool-theme") as "dark" | "light" | "system" | null;
     if (stored) {
       settings.value.theme = stored;
-    } else if (window.matchMedia?.("(prefers-color-scheme: light)").matches) {
-      settings.value.theme = "light";
+    } else {
+      settings.value.theme = "system";
     }
     applyTheme();
   }

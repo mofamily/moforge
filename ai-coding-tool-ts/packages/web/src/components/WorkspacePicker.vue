@@ -7,14 +7,9 @@
           <button class="wsp-close" @click="close">X</button>
         </div>
         <div class="wsp-input-row">
-          <input
-            v-model="path"
-            class="wsp-input"
-            placeholder="输入本机目录的完整路径，例如 G:\\my-project"
-            @keyup.enter="confirm"
-          />
+          <DirectoryBrowser v-model="path" @confirm="confirm" />
         </div>
-        <div class="wsp-default" @click="useDefault">
+        <div v-if="defaultPath" class="wsp-default" @click="useDefault">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
@@ -31,6 +26,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from "vue";
+import DirectoryBrowser from "./DirectoryBrowser.vue";
 
 /**
  * WorkspacePicker —— 工作目录选择弹窗。
@@ -96,7 +92,7 @@ function useDefault() {
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg, 12px);
-  width: 480px;
+  width: 520px;
   max-width: 90vw;
   box-shadow: var(--shadow-card, 0 4px 24px rgba(0, 0, 0, 0.4));
 }

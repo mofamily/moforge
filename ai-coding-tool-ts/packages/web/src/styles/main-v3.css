@@ -22,8 +22,10 @@
   --accent-hover: #8ab0f8;
   --accent-rgb: 122, 162, 247;
   --success: #9ece6a;
+  --success-rgb: 158, 206, 106;
   --warning: #e0af68;
   --danger: #f7768e;
+  --danger-rgb: 247, 118, 142;
   --border: #2a2e42;
   --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
   --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
@@ -54,8 +56,11 @@
   --accent-hover: #2f5fe0;
   --accent-rgb: 59, 110, 245;
   --success: #2fa84f;
+  --success-rgb: 47, 168, 79;
   --warning: #c98a1b;
+  --warning-rgb: 201, 138, 27;
   --danger: #e0445e;
+  --danger-rgb: 224, 68, 94;
   --border: #dde1ea;
 }
 

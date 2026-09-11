@@ -1,18 +1,20 @@
 <template>
-  <div class="task-node">
-    <div
-      class="task-row"
-      :class="`status-${step.status}`"
-      :style="{ paddingLeft: `${12 + depth * 16}px` }"
-      @click="toggle"
-    >
+  <div class="task-node" :class="nodeClasses">
+    <!-- 时间线节点标记：状态色圆点 + 序号 / 状态图标 -->
+    <span class="tn-marker" :class="`mk-${step.status}`">
+      <span class="tn-marker-text">{{ markerText }}</span>
+    </span>
+
+    <!-- 步骤行：标题 + 状态标签 + 重试徽标 -->
+    <div class="task-row" @click="toggle">
       <span v-if="hasChildren" class="expand-arrow">{{ expanded ? '▾' : '▸' }}</span>
       <span v-else class="expand-arrow-spacer"></span>
-      <span class="step-index">{{ step.path || (depth + 1) }}</span>
-      <span class="task-icon" :class="`icon-${step.status}`">{{ statusIcon(step.status) }}</span>
       <div class="task-body">
-        <span class="task-title">{{ step.title }}</span>
-        <span class="task-status-label">{{ statusLabel(step.status) }}</span>
+        <div class="task-title-row">
+          <span class="task-title">{{ step.title }}</span>
+          <span class="task-status-pill" :class="`sp-${step.status}`">{{ statusLabel(step.status) }}</span>
+        </div>
+        <div v-if="step.description" class="task-desc">{{ step.description }}</div>
       </div>
       <span v-if="typeof step.retryCount === 'number' && step.retryCount > 0" class="retry-badge">重试 {{ step.retryCount }}</span>
     </div>
@@ -46,10 +48,11 @@
     <!-- 递归渲染子步骤（P2-2 嵌套拆分） -->
     <div v-if="hasChildren && showDetail" class="task-children">
       <TaskStepNode
-        v-for="child in children"
+        v-for="(child, ci) in children"
         :key="child.id"
         :step="child"
         :depth="depth + 1"
+        :is-last="ci === children.length - 1"
       />
     </div>
   </div>
@@ -69,18 +72,17 @@ import ToolCallGroup from "./ToolCallGroup.vue";
 const hitlInlineInChat = inject<boolean>("hitlInlineInChat", false);
 
 /**
- * TaskStepNode —— 计划步骤的递归渲染节点（P2-2）。
- * 根据 step.parentStepId 从 taskStore.steps 中查询自己的子步骤并递归渲染，
- * 形成可折叠的嵌套树。组件自引用实现递归，无需预组装树结构。
+ * TaskStepNode —— 计划步骤的递归渲染节点（P2-2），升级为现代时间线样式。
+ * 每个节点 = 左侧状态色圆点（含序号/图标）+ 纵向连接轨 + 步骤行（标题/状态标签/重试）
+ * + 可折叠展开区（推理 / 工具调用 / 中断卡）。节点自引用递归，无需预组装树结构。
  *
  * 增强（V3）：
- *  - 自动折叠：running 自动展开，completed/failed/skipped 自动折叠为一行（§4.4 G3）；
- *    初始全部展开以展示完整计划，用户仍可手动 toggle。
+ *  - 自动折叠：running 自动展开，completed/failed/skipped 自动折叠为一行（§4.4 G3）。
  *  - 内联执行明细：展开区按 step.id 聚合工具调用（读文件/命令/输出）（§4.4 G2）。
  *  - 步骤推理：若 taskStore.thinkings[step.id] 存在，标题下显示可折叠推理小字（§4.4 G1）。
  *  - 中断卡挂载：若本步骤命中 taskStore.pendingInterrupt，渲染 InterruptCard（§4.6）。
  */
-const props = defineProps<{ step: TaskStepItem; depth?: number }>();
+const props = defineProps<{ step: TaskStepItem; depth?: number; isLast?: boolean }>();
 
 const taskStore = useTaskStore();
 const timelineStore = useTimelineStore();
@@ -110,6 +112,23 @@ const pendingInterruptForStep = computed(() => {
 // 中断卡需强制可见，即使步骤处于折叠态
 const showDetail = computed(() => expanded.value || !!pendingInterruptForStep.value);
 
+// 时间线节点类名：状态色 + 末节点去尾轨
+const nodeClasses = computed(() => ({
+  [`status-${props.step.status}`]: true,
+  "is-last": !!props.isLast && !hasChildren.value,
+}));
+
+// 节点标记内容：运行中转圈 / 完成✓ / 失败✗ / 跳过→ / 其余显示序号
+const markerText = computed(() => {
+  switch (props.step.status) {
+    case "running": return "⟳";
+    case "completed": return "✓";
+    case "failed": return "✗";
+    case "skipped": return "→";
+    default: return props.step.path || String(depth.value + 1);
+  }
+});
+
 // 自动折叠：运行态展开，终态折叠为一行（可手动回看）
 watch(
   () => props.step.status,
@@ -122,17 +141,6 @@ watch(
 function toggle() {
   if (hasChildren.value || pendingInterruptForStep.value) {
     expanded.value = !expanded.value;
-  }
-}
-
-function statusIcon(status: string): string {
-  switch (status) {
-    case "pending": return "○";
-    case "running": return "⟳";
-    case "completed": return "✓";
-    case "failed": return "✗";
-    case "skipped": return "→";
-    default: return "?";
   }
 }
 
@@ -150,7 +158,71 @@ function statusLabel(status: string): string {
 
 <style scoped>
 .task-node {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  position: relative;
+  padding-left: 34px;
+}
+/* 纵向连接轨：从本节点顶部贯通到底部，形成时间线脊柱 */
+.task-node::before {
+  content: "";
+  position: absolute;
+  left: 16px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--border);
+  z-index: 0;
+}
+/* 运行中的节点，导轨高亮为 accent，体现进度 */
+.task-node.status-running::before {
+  background: rgba(var(--accent-rgb), 0.5);
+}
+/* 末节点（且无子节点）去掉尾部悬空轨 */
+.task-node.is-last::before {
+  display: none;
+}
+
+/* 状态色圆点标记 */
+.tn-marker {
+  position: absolute;
+  left: 6px;
+  top: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  border: 2px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-muted);
+  z-index: 1;
+}
+.mk-pending { border-color: var(--border); color: var(--text-muted); }
+.mk-running {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.12);
+}
+.mk-running .tn-marker-text {
+  display: inline-block;
+  animation: ts-spin 1.2s linear infinite;
+}
+.mk-completed {
+  border-color: var(--success);
+  color: var(--success);
+  background: rgba(var(--success-rgb), 0.14);
+}
+.mk-failed {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: rgba(var(--danger-rgb), 0.14);
+}
+.mk-skipped {
+  border-color: var(--text-muted);
+  color: var(--text-muted);
+  background: rgba(130, 140, 170, 0.12);
 }
 
 .task-row {
@@ -158,7 +230,12 @@ function statusLabel(status: string): string {
   align-items: flex-start;
   gap: 8px;
   cursor: pointer;
-  padding: 6px 14px 6px 12px;
+  padding: 4px 12px 4px 0;
+  border-radius: 6px;
+  transition: background var(--transition);
+}
+.task-row:hover {
+  background: rgba(var(--text-muted), 0.06);
 }
 
 .expand-arrow,
@@ -167,35 +244,8 @@ function statusLabel(status: string): string {
   flex-shrink: 0;
   font-size: 10px;
   color: var(--text-muted);
-  margin-top: 2px;
+  margin-top: 3px;
   text-align: center;
-}
-
-.task-row:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.step-index {
-  width: 18px;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text-muted);
-  background: var(--bg-primary);
-  border-radius: 4px;
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-
-.task-icon {
-  font-size: 13px;
-  flex-shrink: 0;
-  width: 16px;
-  text-align: center;
-  margin-top: 1px;
 }
 
 .task-body {
@@ -205,53 +255,60 @@ function statusLabel(status: string): string {
   flex-direction: column;
   gap: 2px;
 }
-
+.task-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .task-title {
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--text-primary);
   line-height: 1.4;
   word-break: break-word;
 }
-
-.task-status-label {
+.task-desc {
   font-size: 11px;
   color: var(--text-muted);
+  line-height: 1.45;
+  word-break: break-word;
 }
+.task-status-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.sp-running { background: rgba(var(--accent-rgb), 0.14); color: var(--accent); }
+.sp-completed { background: rgba(var(--success-rgb), 0.14); color: var(--success); }
+.sp-failed { background: rgba(var(--danger-rgb), 0.14); color: var(--danger); }
+.sp-skipped,
+.sp-pending { background: rgba(130, 140, 170, 0.16); color: var(--text-muted); }
 
 .retry-badge {
   font-size: 10px;
   color: var(--warning);
-  background: rgba(249, 226, 175, 0.12);
-  border: 1px solid rgba(249, 226, 175, 0.25);
+  background: rgba(var(--warning-rgb), 0.14);
+  border: 1px solid rgba(var(--warning-rgb), 0.3);
   border-radius: 999px;
-  padding: 2px 6px;
+  padding: 1px 6px;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
-.icon-pending { color: var(--text-muted); }
-.icon-running { color: var(--accent); animation: spin 1.2s linear infinite; }
-.icon-completed { color: var(--success); }
-.icon-failed { color: var(--danger); }
-.icon-skipped { color: var(--text-muted); }
-
-.status-running {
-  background: rgba(99, 102, 241, 0.04);
-}
-
-.status-failed {
-  background: rgba(239, 68, 68, 0.04);
-}
-
-/* 展开区：推理 / 工具明细 / 中断卡 */
+/* 展开区：推理 / 工具明细 / 中断卡，缩进到导轨右侧 */
 .task-detail {
-  padding: 4px 14px 8px 40px;
-  border-left: 2px solid rgba(99, 102, 241, 0.18);
-  margin-left: 18px;
+  margin: 2px 10px 10px 4px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
 }
 
 .step-reasoning {
   margin-bottom: 6px;
 }
-
 .reasoning-head {
   display: inline-flex;
   align-items: center;
@@ -260,22 +317,19 @@ function statusLabel(status: string): string {
   font-size: 11px;
   color: var(--text-muted);
 }
-
 .reasoning-head:hover {
   color: var(--text-primary);
 }
-
 .reasoning-caret {
   font-size: 9px;
 }
-
 .reasoning-text {
   margin: 4px 0 0;
   padding: 6px 8px;
   font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--bg-input);
   border-radius: 6px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -289,7 +343,7 @@ function statusLabel(status: string): string {
   gap: 6px;
 }
 
-@keyframes spin {
+@keyframes ts-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }

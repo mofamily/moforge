@@ -16,18 +16,32 @@
 
     <div class="cp-body">
       <div class="cp-messages" ref="scrollRef" @scroll="onScroll" @keydown="onKeydown" tabindex="0">
-        <!-- 问题6：浮动进度条（仅运行时出现）— 不挤占消息流，位置贴右下，不打断翻看历史 -->
-        <transition name="cp-fade">
-          <div v-if="agent.isRunning.value" class="cp-running-hint" :title="agent.error?.value || 'Agent 正在执行任务'">
-            <el-icon class="is-loading"><Loading /></el-icon>
-            <span>{{ agent.error?.value ? '执行出错' : 'Agent 正在执行…' }}</span>
-          </div>
-        </transition>
 
         <div v-if="!chatStore.messages.length && !agent.isRunning.value" class="cp-empty">
-          <el-icon :size="40"><ChatDotRound /></el-icon>
-          <p>开始与 WorkBuddy 对话吧</p>
-          <span>输入需求，Agent 会自动规划任务、调用工具并完成编码。</span>
+          <div class="cp-empty-logo">
+            <svg width="56" height="56" viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="28" fill="var(--bg-input)" />
+              <rect x="16" y="20" width="32" height="28" rx="5" fill="var(--accent)" />
+              <circle cx="44" cy="28" r="5" fill="#16161e" />
+              <circle cx="44" cy="39" r="5" fill="#16161e" />
+            </svg>
+          </div>
+          <h2 class="cp-empty-title">开始与 WorkBuddy 对话</h2>
+          <p class="cp-empty-sub">描述你的需求，Agent 会自动规划任务、调用工具并完成编码。</p>
+
+          <div class="cp-empty-suggestions">
+            <button
+              v-for="(s, i) in suggestions"
+              :key="i"
+              class="cp-suggestion"
+              @click="onSend(s)"
+            >
+              <el-icon><MagicStick /></el-icon>
+              <span>{{ s }}</span>
+            </button>
+          </div>
+
+          <p class="cp-empty-hint">提示：底部输入框按 Enter 发送，Shift + Enter 换行</p>
         </div>
 
         <!-- §4.1 重构：有任务时，承载 STEP/SUMMARY 标记的"脏"assistant 气泡由下方 TaskCard + 最终总结气泡替代，
@@ -83,6 +97,20 @@
           class="cp-interrupt-inline"
         />
 
+        <!-- 问题6：规划/执行状态指示器（替换原右上角浮动条）—
+             贴对话流最底部：规划期展示「正在分析需求…」，其下方紧跟「Agent 正在执行…」，
+             对话结束后随 isRunning 置 false 自动消失，不再残留。 -->
+        <div v-if="agent.isRunning.value" class="cp-planning-block">
+          <div v-if="agent.planningStatus.value" class="cp-planning-line">
+            <el-icon class="is-loading"><Loading /></el-icon>
+            <span>{{ agent.planningStatus.value }}</span>
+          </div>
+          <div class="cp-running-line">
+            <el-icon class="is-loading"><Loading /></el-icon>
+            <span :class="{ 'is-error': agent.error?.value }">{{ agent.error?.value ? '执行出错' : 'Agent 正在执行…' }}</span>
+          </div>
+        </div>
+
         <!-- 问题13/§4.13：浮动跳顶/跳底按钮（仅需要时出现，smooth scroll） -->
         <transition name="cp-fade">
           <div v-if="showJumpTop" class="cp-jump-btn cp-jump-top" @click="jumpToTop" title="跳到顶部 (Ctrl+Home)">
@@ -110,7 +138,7 @@
         :model-id="settingsStore.activeProvider?.model || ''"
         :models="modelOptions"
         :workspace-path="projectStore.rootPath"
-        workspace-readonly
+        :workspace-readonly="!!projectStore.rootPath"
         :running="agent.isRunning.value"
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
         @send="(c: string, imgs?: { dataUrl: string }[]) => onSend(c, imgs)"
@@ -127,7 +155,7 @@
     <WorkspacePicker
       :visible="workspacePickerVisible"
       :default-path="projectStore.defaultWorkspace || projectStore.rootPath"
-      @close="workspacePickerVisible = false"
+      @close="onWorkspacePickerClose"
       @confirm="(p: string) => onPickWorkspace(p)"
       @use-default="onUseDefaultWorkspace"
     />
@@ -138,7 +166,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted } from "vue";
 import { ElMessage } from "element-plus";
-import { ChatDotRound, Clock, Download, Loading, Top, Bottom } from "@element-plus/icons-vue";
+import { ChatDotRound, Clock, Download, Loading, Top, Bottom, MagicStick } from "@element-plus/icons-vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import MessageActionMenu from "./MessageActionMenu.vue";
 import ChatHistoryPanel from "./ChatHistoryPanel.vue";
@@ -170,10 +198,21 @@ const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
 const agent = useAgent();
 
+/** 首屏欢迎页的示例提示，点击直接发送 */
+const suggestions = [
+  "帮我在当前项目里新建一个用户登录模块",
+  "审查这段代码并给出优化建议",
+  "解释一下 Vue 3 的响应式原理",
+  "把这个 Python 脚本改成 TypeScript",
+];
+
 const scrollRef = ref<HTMLElement>();
 const historyOpen = ref(false);
 const workspacePickerVisible = ref(false);
 const exportOpen = ref(false);
+
+// 用户未选择工作目录就发送消息时，先把内容挂起，等 WorkspacePicker 确认后再发
+const pendingSend = ref<{ content: string; images?: { dataUrl: string }[] } | null>(null);
 
 // 问题13/§4.13：智能贴底 — 用户在底部时新消息自动滚底，翻看历史时不打断
 const isPinnedToBottom = ref(true);
@@ -289,6 +328,12 @@ watch(
 
 /** 发送用户消息（V3 复用 useAgent.sendMessage，问题10/§4.10 支持图片） */
 async function onSend(content: string, images?: { dataUrl: string }[]) {
+  // 若当前没有会话/工作目录，先挂起消息并弹出工作目录选择器，选完再发
+  if (!sessionStore.activeSessionId || !projectStore.rootPath) {
+    pendingSend.value = { content, images };
+    workspacePickerVisible.value = true;
+    return;
+  }
   await agent.sendMessage(content, images);
 }
 
@@ -313,6 +358,12 @@ function onCancel() {
 async function onPickWorkspace(path: string) {
   workspacePickerVisible.value = false;
   await projectStore.setWorkspace(path);
+  // 若本次弹窗是由发送消息触发，目录选定后自动把挂起的消息发出去
+  if (pendingSend.value) {
+    const { content, images } = pendingSend.value;
+    pendingSend.value = null;
+    await agent.sendMessage(content, images);
+  }
 }
 
 /** 使用默认工作目录（本机真实默认目录，替代不存在的 /workspace） */
@@ -320,6 +371,18 @@ async function onUseDefaultWorkspace() {
   workspacePickerVisible.value = false;
   const def = projectStore.defaultWorkspace || (await projectStore.fetchDefaultWorkspace());
   if (def) await projectStore.setWorkspace(def);
+  // 若本次弹窗是由发送消息触发，目录选定后自动把挂起的消息发出去
+  if (pendingSend.value) {
+    const { content, images } = pendingSend.value;
+    pendingSend.value = null;
+    await agent.sendMessage(content, images);
+  }
+}
+
+/** 选择器关闭时清理挂起状态，避免用户取消后残留 */
+function onWorkspacePickerClose() {
+  workspacePickerVisible.value = false;
+  pendingSend.value = null;
 }
 
 /** 输入卡暂未实现的辅助按钮（M2，§18.6.7）：保留 stub，文案改为「即将支持」避免误导用户以为已可用 */
@@ -375,12 +438,16 @@ function scrollToMessage(messageId: string) {
   overflow-y: auto;
   padding: 20px 20px 16px;
   min-width: 0;
-  /* 问题3：让消息流贴底 — 没有特殊占位元素时，靠 justify-content 把现有消息
-     压到 cp-input 上方。空态时 .cp-empty 自己 flex:1 + justify-content:center
-     居中显示引导文案，两种状态互不干扰。 */
+  /* 问题3：让消息流贴底 — 旧实现用 justify-content: flex-end，但 flex 滚动容器
+     在内容超高时会把顶部溢出挤到容器之上、滚动条无法上滚（经典 flex overflow 坑）。
+     改用「首个子元素 margin-top:auto」等价技巧：内容少时把首元素推到底部（同样贴底），
+     内容多时 auto 边距归零、从顶部正常滚动，彻底规避该 bug。 */
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+}
+/* 贴底技巧：首个在流子元素吃掉顶部剩余空间；溢出时归零 → 可正常上滚 */
+.cp-messages > :first-child:not(.cp-jump-btn) {
+  margin-top: auto;
 }
 .cp-empty {
   /* 问题2：撑满剩余 msgs 高度并居中内容 — 让输入框贴底的同时，引导文案视觉上居中而非贴顶。
@@ -390,21 +457,67 @@ function scrollToMessage(messageId: string) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   color: var(--text-muted);
   text-align: center;
-  max-width: 420px;
+  max-width: 560px;
   margin: 0 auto;
+  padding: 24px 16px;
 }
-.cp-empty p {
-  font-size: 16px;
+.cp-empty-logo {
+  margin-bottom: 4px;
+  filter: drop-shadow(0 4px 12px rgba(var(--accent-rgb), 0.25));
+}
+.cp-empty-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+  letter-spacing: -0.5px;
+}
+.cp-empty-sub {
+  font-size: 14px;
   color: var(--text-secondary);
-  margin: 4px 0 0;
+  margin: 0;
+  line-height: 1.6;
+  max-width: 420px;
 }
-.cp-empty span {
+.cp-empty-suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin: 16px 0 4px;
+  width: 100%;
+  max-width: 520px;
+}
+.cp-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  background: var(--bg-card, var(--bg-secondary));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-secondary);
   font-size: 13px;
-  max-width: 320px;
-  line-height: 1.5;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.18s ease;
+}
+.cp-suggestion:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.06);
+  transform: translateY(-1px);
+}
+.cp-suggestion .el-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.cp-empty-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 8px 0 0;
 }
 .cp-msg {
   margin-bottom: 18px;
@@ -449,23 +562,33 @@ function scrollToMessage(messageId: string) {
   padding: 6px 10px;
   border-radius: 4px;
 }
-.cp-running-hint {
-  /* 问题6：浮动进度条 — 贴 cp-messages 右上角，不挤占消息流。点击可跳转到底部。 */
-  position: sticky;
-  top: 0;
-  align-self: flex-end;
+.cp-planning-block {
+  /* 问题6：规划/执行状态指示器 — 内联于对话流底部，紧贴消息，不浮动到右上角。 */
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 2px;
+  padding: 8px 12px;
+  background: var(--bg-secondary, #f5f7fa);
+  border: 1px solid var(--border, #e4e7ed);
+  border-radius: 8px;
+  align-self: flex-start;
+  max-width: 90%;
+}
+.cp-planning-line,
+.cp-running-line {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--accent);
-  background: var(--bg-input);
-  border: 1px solid var(--accent);
-  padding: 4px 10px;
-  border-radius: 999px;
-  margin: -8px 0 8px auto;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-  z-index: 5;
+  color: var(--text-secondary, #909399);
+}
+.cp-running-line {
+  color: var(--accent, #409eff);
+}
+.cp-running-line .is-error {
+  color: #f56c6c;
+  font-weight: 600;
 }
 .cp-input {
   flex-shrink: 0;

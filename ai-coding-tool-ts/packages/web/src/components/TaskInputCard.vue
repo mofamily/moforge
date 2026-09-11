@@ -38,42 +38,47 @@
       </div>
     </div>
     <div class="card-toolbar">
-      <div class="toolbar-left">
-        <button class="toolbar-btn" title="添加附件" @click="$emit('attach')">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
-        <button class="toolbar-btn" title="引用文件" @click="$emit('reference')">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-        </button>
-        <button class="toolbar-btn" title="调用技能" @click="$emit('skill')">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-        </button>
-        <!-- P2 执行模式切换：直接 / 计划 -->
-        <button
-          class="toolbar-btn mode-btn"
-          :title="mode === 'plan' ? '当前：计划模式（先出计划再执行，适合复杂任务）' : '当前：直接模式（立即执行，适合简单任务）'"
-          @click="toggleMode"
-        >
-          {{ mode === 'plan' ? '📋 计划' : '⚡ 直接' }}
-        </button>
-        <!-- 问题10/§4.10：图片上传按钮 -->
-        <button class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-        </button>
-        <input ref="fileInputRef" type="file" accept="image/*" multiple style="display:none" @change="onImageSelect" />
+      <!-- 第一行（底部）：左侧功能按钮 + 右侧模型选择/发送 -->
+      <div class="toolbar-row toolbar-bottom">
+        <div class="toolbar-left">
+          <button class="toolbar-btn" title="添加附件" @click="$emit('attach')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="toolbar-btn" title="引用文件" @click="$emit('reference')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+          </button>
+          <button class="toolbar-btn" title="调用技能" @click="$emit('skill')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </button>
+          <!-- P2 执行模式切换：直接 / 计划 -->
+          <button
+            class="toolbar-btn mode-btn"
+            :title="mode === 'plan' ? '当前：计划模式（先出计划再执行，适合复杂任务）' : '当前：直接模式（立即执行，适合简单任务）'"
+            @click="toggleMode"
+          >
+            {{ mode === 'plan' ? '📋 计划' : '⚡ 直接' }}
+          </button>
+          <!-- 问题10/§4.10：图片上传按钮 -->
+          <button class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          </button>
+          <input ref="fileInputRef" type="file" accept="image/*" multiple style="display:none" @change="onImageSelect" />
+        </div>
+        <div class="toolbar-right">
+          <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
+          <button
+            class="send-btn"
+            :class="{ ready: content.trim() || running }"
+            :disabled="!content.trim() && !running"
+            @click="running ? $emit('stop') : emit('send', content, pendingImages.length > 0 ? [...pendingImages] : undefined)"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+          </button>
+        </div>
       </div>
-      <div class="toolbar-right">
-        <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
-        <div class="toolbar-divider" />
+      <!-- 第二行：工作区路径（左对齐，可点击切换） -->
+      <div class="toolbar-row toolbar-top">
         <WorkspaceIndicator :path="workspacePath" :clickable="!workspaceReadonly" @click="workspaceReadonly ? undefined : $emit('pickWorkspace')" />
-        <button
-          class="send-btn"
-          :class="{ ready: content.trim() || running }"
-          :disabled="!content.trim() && !running"
-          @click="running ? $emit('stop') : emit('send', content, pendingImages.length > 0 ? [...pendingImages] : undefined)"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
-        </button>
       </div>
     </div>
   </div>
@@ -314,7 +319,9 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
   border-radius: 14px;
   padding: 16px 18px 8px;
   width: 100%;
-  max-width: 680px;
+  /* 去掉 680px 硬上限，让输入卡跟随对话区同宽（之前被 max-width 卡住、两侧留白） */
+  max-width: 1100px;
+  margin: 0 auto;
   transition: border-color 0.25s, box-shadow 0.25s;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
@@ -455,10 +462,35 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
 
 .card-toolbar {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding-top: 6px;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
   border-top: 1px solid rgba(205, 214, 244, 0.06);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 第二行：工作区路径，左对齐，允许占满剩余宽度并截断显示 */
+.toolbar-top {
+  justify-content: flex-start;
+  order: -1;
+}
+.toolbar-top :deep(.workspace-indicator) {
+  max-width: 100%;
+  flex: 1;
+  justify-content: flex-start;
+}
+.toolbar-top :deep(.workspace-label) {
+  max-width: none;
+}
+
+/* 第一行（底部）：左侧功能按钮 + 右侧模型/发送 */
+.toolbar-bottom {
+  justify-content: space-between;
 }
 
 .toolbar-left,
@@ -466,9 +498,11 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
   display: flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
 }
 
 .toolbar-btn {
+  max-width: 80px;
   width: 30px;
   height: 30px;
   border-radius: 7px;
@@ -485,13 +519,6 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
 .toolbar-btn:hover {
   background: rgba(205, 214, 244, 0.06);
   color: var(--text-primary);
-}
-
-.toolbar-divider {
-  width: 1px;
-  height: 18px;
-  background: var(--border);
-  margin: 0 6px;
 }
 
 .send-btn {
