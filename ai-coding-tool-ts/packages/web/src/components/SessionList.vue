@@ -34,8 +34,9 @@
             </div>
           </div>
           <!-- 两层目录展示（§2.5）：层1 = projectPath（agent 绑定目录）；层2 = workspaceDir（任务隔离子目录） -->
-          <div class="sl-item-meta" :title="session.projectPath || ''">
-            {{ session.projectPath || '未绑定目录' }} · {{ session.messageCount }} 条消息
+          <div class="sl-item-meta">
+            <span class="sl-item-path" :title="session.projectPath || '未绑定目录'">{{ session.projectPath || '未绑定目录' }}</span>
+            <span class="sl-item-count">{{ session.messageCount }} 条消息</span>
           </div>
           <div
             v-if="session.workspaceDir && session.workspaceDir !== session.projectPath"
@@ -314,12 +315,25 @@ function finishRename(id: string) {
 }
 
 .sl-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+}
+.sl-item-path {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.sl-item-count {
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: auto;
+  color: var(--text-secondary);
 }
 
 .sl-item.active .sl-item-meta {

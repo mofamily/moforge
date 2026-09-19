@@ -36,22 +36,30 @@
       正在语义检索…
     </div>
 
-    <div class="chp-list">
-      <button
-        v-for="item in filtered"
-        :key="item.id"
-        class="chp-item"
-        :class="`role-${item.role}`"
-        :title="item.content"
-        @click="$emit('jump', item.id)"
-      >
-        <span class="chp-role">{{ roleLabel(item.role) }}</span>
-        <span class="chp-text">{{ item.preview }}</span>
-        <span class="chp-time">{{ item.time }}</span>
-      </button>
-      <div v-if="filtered.length === 0" class="chp-empty">
-        {{ query.trim() ? "无匹配记录" : "暂无聊天记录" }}
+    <div class="chp-list-wrap">
+      <div ref="listRef" class="chp-list" @scroll="onListScroll">
+        <button
+          v-for="item in filtered"
+          :key="item.id"
+          class="chp-item"
+          :class="`role-${item.role}`"
+          :title="item.content"
+          @click="$emit('jump', item.id)"
+        >
+          <span class="chp-role">{{ roleLabel(item.role) }}</span>
+          <span class="chp-text">{{ item.preview }}</span>
+          <span class="chp-time">{{ item.time }}</span>
+        </button>
+        <div v-if="filtered.length === 0" class="chp-empty">
+          {{ query.trim() ? "无匹配记录" : "暂无聊天记录" }}
+        </div>
       </div>
+      <transition name="chp-fade">
+        <div v-if="showListTop" class="chp-jump chp-jump-top" @click="listJumpTop" title="记录顶部">▲</div>
+      </transition>
+      <transition name="chp-fade">
+        <div v-if="showListBottom" class="chp-jump chp-jump-bottom" @click="listJumpBottom" title="记录底部">▼</div>
+      </transition>
     </div>
   </aside>
 </template>
@@ -66,7 +74,7 @@
  * 关键 props：messages（完整消息列表）、collapsed（是否收起，由父控制）。
  * 关键 emits：toggle（请求收起）、jump（点击某条，携带消息 id 供父滚动定位）。
  */
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
 import type { ChatMessage } from "../types/chat";
 import { useSessionStore } from "../stores/session";
 
@@ -154,7 +162,7 @@ const rawItems = computed(() => {
   const allowed = props.roleFilter === "all" || !props.roleFilter
     ? null
     : new Set(props.roleFilter);
-  return props.messages
+  return props.messages.slice().reverse()
     .map((m) => {
       const clean = cleanContent(m.content);
       if (!clean) return null;
@@ -191,6 +199,40 @@ const filtered = computed(() => {
   if (!q) return rawItems.value;
   return rawItems.value.filter((it) => it.content.toLowerCase().includes(q));
 });
+
+/** 聊天记录自身的跳顶/跳底（独立于对话区）：控制 .chp-list 滚动并显隐按钮 */
+const listRef = ref<HTMLElement | null>(null);
+const showListTop = ref(false);
+const showListBottom = ref(false);
+/** #40：重算按钮显隐（抽成函数，除 @scroll 外还需在挂载/内容变化/尺寸变化时调用） */
+function updateListJumpState() {
+  const el = listRef.value;
+  if (!el) return;
+  const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+  showListTop.value = el.scrollTop > 80;
+  showListBottom.value = dist > 80;
+}
+function onListScroll() {
+  updateListJumpState();
+}
+
+// #40：首屏 / 内容（消息或筛选结果）变化时重算 —— 旧实现只在 @scroll 里赋值，导致按钮初始不显示
+watch(filtered, () => nextTick(updateListJumpState));
+onMounted(() => {
+  nextTick(updateListJumpState);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => updateListJumpState());
+    if (listRef.value) ro.observe(listRef.value);
+    onBeforeUnmount(() => ro.disconnect());
+  }
+});
+function listJumpTop() {
+  listRef.value?.scrollTo({ top: 0, behavior: "smooth" });
+}
+function listJumpBottom() {
+  const el = listRef.value;
+  if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+}
 </script>
 
 <style scoped>
@@ -302,11 +344,42 @@ const filtered = computed(() => {
   border-bottom: 1px solid var(--border);
 }
 
+:root .chp-list-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
 .chp-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 6px;
 }
+.chp-jump {
+  position: absolute;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-elevated, var(--bg-input));
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: opacity 0.2s;
+  z-index: 10;
+  color: var(--text-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  font-size: 11px;
+}
+.chp-jump:hover { opacity: 1; color: var(--accent); border-color: var(--accent); }
+.chp-jump-top { top: 8px; }
+.chp-jump-bottom { bottom: 8px; }
+.chp-fade-enter-active, .chp-fade-leave-active { transition: opacity 0.2s; }
+.chp-fade-enter-from, .chp-fade-leave-to { opacity: 0; }
 
 .chp-item {
   display: flex;

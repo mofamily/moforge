@@ -9,7 +9,7 @@
         <rect x="20" y="26" width="14" height="3" rx="1.5" fill="#181825" opacity="0.3" />
         <rect x="20" y="33" width="8" height="3" rx="1.5" fill="#181825" opacity="0.3" />
       </svg>
-      <span class="brand-name">WorkBuddy</span>
+      <span class="brand-name">{{ BRAND.name }}</span>
     </div>
     <button class="new-task-btn" @click="$emit('newTask')">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -20,11 +20,13 @@
 
 <script setup lang="ts">
 /**
- * 侧边栏头部 — 展示品牌标识（WorkBuddy）与「新任务」按钮。
+ * 侧边栏头部 — 展示品牌标识与「新任务」按钮。
  *
  * 无 props。emits：
  * - newTask 用户点击「新任务」按钮时触发。
  */
+import { BRAND } from "../config/brand";
+
 defineEmits<{ newTask: [] }>();
 </script>
 

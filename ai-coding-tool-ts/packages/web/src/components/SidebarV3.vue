@@ -12,7 +12,7 @@
             <circle cx="44" cy="28" r="5" fill="#16161e" />
             <circle cx="44" cy="39" r="5" fill="#16161e" />
           </svg>
-          <span class="brand-name">WorkBuddy</span>
+          <span class="brand-name">{{ BRAND.name }}</span>
           <span class="brand-badge">V3</span>
         </div>
         <el-button class="new-task-btn" size="small" type="primary" @click="$emit('newTask')">
@@ -61,6 +61,7 @@ import { Plus, ChatDotRound, Folder, ArrowDown } from "@element-plus/icons-vue";
 import SessionList from "./SessionList.vue";
 import FileTree from "./FileTree.vue";
 import { useSessionStore } from "../stores/session";
+import { BRAND } from "../config/brand";
 
 /**
  * SidebarV3 —— V3 左侧侧边栏（终态：会话列表 + 项目文件，上下可折叠/可拖动）。
@@ -143,7 +144,8 @@ function startHResize(e: MouseEvent) {
   function onMove(ev: MouseEvent) {
     const delta = ev.clientY - startY;
     const ratioDelta = delta / availableHeight;
-    let newRatio = startRatio + ratioDelta;
+    // 拖动方向修正（2026-09-16）：分隔条向下拖 -> 上方(会话)变大、下方(文件)变小，符合直觉
+    let newRatio = startRatio - ratioDelta;
     const minRatio = MIN_FILE_HEIGHT / availableHeight;
     const maxRatio = MAX_FILE_RATIO;
     newRatio = Math.max(minRatio, Math.min(maxRatio, newRatio));

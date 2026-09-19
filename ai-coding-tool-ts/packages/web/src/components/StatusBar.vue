@@ -1,6 +1,13 @@
 <template>
   <div class="status-bar">
     <div class="sb-left">
+      <!-- 面板收起/展开：置于状态栏最左端，控制左侧栏（仅 V3 传入 showPanelToggles 时渲染） -->
+      <button
+        v-if="showPanelToggles"
+        class="sb-btn sb-panel-toggle"
+        :title="sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'"
+        @click="$emit('toggle-sidebar')"
+      >{{ sidebarCollapsed ? '»' : '«' }}</button>
       <!-- 问题3：Agent 三态 — 就绪（绿）/ 运行中（蓝转圈）/ 错误（红 tooltip 详情） -->
       <span class="sb-item sb-status" :class="`status-${status}`" :title="statusTitle">
         <span class="sb-dot">
@@ -16,20 +23,13 @@
           <option value="v3">V3 终态</option>
         </select>
       </span>
-      <!-- 对话区状态栏：厂商为只读展示（厂商选择在「设置」中完成），此处仅可切换「当前厂商下的模型」 -->
-      <span class="sb-item sb-model-group">
-        <span class="sb-provider-name" :title="`当前厂商：${activeProviderName}`">{{ activeProviderName }}</span>
+      <!-- 模型状态：只读展示「厂商 · 模型」。模型切换统一在底部输入卡完成（唯一可操作入口），
+           此处不再放下拉，避免两处可改同一个值造成重复/困惑。 -->
+      <span class="sb-item sb-model-group" title="当前厂商 · 模型（在底部输入框切换模型）">
+        <span class="sb-provider-name">{{ activeProviderName }}</span>
         <span class="sb-sep">·</span>
-        <select
-          :value="currentModel"
-          class="model-select model-select-wide"
-          :disabled="modelLoading"
-          @change="handleModelChange"
-          :title="modelLoading ? '正在实时拉取模型列表…' : '选择模型（Model）'"
-        >
-          <option v-for="m in currentProviderModels" :key="m.id" :value="m.id">{{ m.name }}</option>
-        </select>
-        <el-icon v-if="modelLoading" class="sb-model-loading"><Loading /></el-icon>
+        <span class="sb-model-name">{{ currentModel || "未选择模型" }}</span>
+        <el-icon v-if="modelLoading" class="sb-model-loading" title="正在拉取模型列表…"><Loading /></el-icon>
       </span>
     </div>
     <div class="sb-right">
@@ -40,6 +40,13 @@
         #
       </button>
       <span class="sb-item">v0.1.0</span>
+      <!-- 面板收起/展开：置于状态栏最右端，控制右侧栏（仅 V3 传入 showPanelToggles 时渲染） -->
+      <button
+        v-if="showPanelToggles"
+        class="sb-btn sb-panel-toggle"
+        :title="rightCollapsed ? '展开右侧栏' : '收起右侧栏'"
+        @click="$emit('toggle-right')"
+      >{{ rightCollapsed ? '«' : '»' }}</button>
     </div>
   </div>
 </template>
@@ -51,11 +58,28 @@ import { useAgent } from "../composables/useAgent";
 import { Loading } from "@element-plus/icons-vue";
 
 /**
- * 顶部状态栏 — 展示 Agent 状态、UI 版本切换、模型二级选择（厂商→模型），
- * 以及主题/设置入口。
+ * 顶部状态栏 — 展示 Agent 状态、UI 版本切换、当前厂商·模型（只读状态），
+ * 以及主题/设置入口；可选地在左右两端提供面板收起/展开按钮（V3 三栏布局用）。
+ * 模型切换统一在底部输入卡的 ModelSelector 完成（此处只读，避免两处可改同一值）。
  *
  * Agent 状态三态：error（红，hover 显示详情）/ running（蓝，转圈）/ ready（绿）。
+ *
+ * props：
+ * - showPanelToggles?: boolean 是否渲染左右面板收起/展开按钮（仅 V3 传入；V1/V2 不传则不渲染）。
+ * - sidebarCollapsed?: boolean 左侧栏是否已收起（决定箭头方向）。
+ * - rightCollapsed?: boolean 右侧栏是否已收起（决定箭头方向）。
+ * emits：toggle-sidebar（切换左侧栏）、toggle-right（切换右侧栏）。
  */
+withDefaults(
+  defineProps<{
+    showPanelToggles?: boolean;
+    sidebarCollapsed?: boolean;
+    rightCollapsed?: boolean;
+  }>(),
+  { showPanelToggles: false, sidebarCollapsed: false, rightCollapsed: false }
+);
+defineEmits<{ "toggle-sidebar": []; "toggle-right": [] }>();
+
 const settingsStore = useSettingsStore();
 const agent = useAgent();
 
@@ -86,30 +110,14 @@ const activeProviderId = computed(() => settingsStore.settings.activeProvider ||
 const activeProviderName = computed(() => settingsStore.activeProvider?.name || "");
 const currentModel = computed(() => settingsStore.activeProvider?.model || "");
 
-/** 当前厂商下的可用模型列表 — 来自「当前厂商」自身的 models 缓存（fetchModels 实时写入） */
-const currentProviderModels = computed(() => {
-  const cur = settingsStore.activeProvider;
-  if (cur?.models && cur.models.length > 0) {
-    return cur.models;
-  }
-  // 后端未拉回（如网络异常）回退到当前厂商的默认 model，构造单选项，避免下拉空白
-  return cur ? [{ id: cur.model, name: cur.model }] : [];
-});
-
-/** 当前厂商模型是否正在实时拉取（实时加载态，用于禁用下拉 + 提示） */
+/** 当前厂商模型列表是否正在实时拉取（顶部只读状态下仅作提示；模型列表供底部输入卡选择器使用） */
 const modelLoading = computed(() => settingsStore.isModelLoading(activeProviderId.value));
 
-// 监听 activeProvider（来自「设置」的切换）→ 重新拉模型列表
+// 监听 activeProvider（来自「设置」的切换）→ 重新拉模型列表（底部模型选择器依赖该缓存）
 watch(activeProviderId, async (pid) => {
   if (!pid) return;
   await settingsStore.fetchModels(pid);
 }, { immediate: true });
-
-function handleModelChange(e: Event) {
-  const v = (e.target as HTMLSelectElement).value;
-  settingsStore.setActiveModel(v);
-  settingsStore.saveToServer();
-}
 
 // === UI 版本 / 主题 ===
 const currentUiVersion = ref(settingsStore.uiVersion);
@@ -212,6 +220,19 @@ function handleUiVersionChange() {
   color: var(--text-primary);
 }
 
+/* 面板收起/展开按钮（V3 三栏）：用强调色以便与主题/设置按钮区分 */
+.sb-panel-toggle {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+.sb-panel-toggle:hover {
+  background: var(--accent);
+  color: #16161e;
+}
+
 .model-select {
   background: var(--bg-input);
   color: var(--text-primary);
@@ -256,8 +277,15 @@ function handleUiVersionChange() {
   background: var(--bg-soft, rgba(128, 128, 128, 0.12));
   white-space: nowrap;
 }
-.model-select-wide {
+.sb-model-name {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
   max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sb-model-loading {
   font-size: 12px;
