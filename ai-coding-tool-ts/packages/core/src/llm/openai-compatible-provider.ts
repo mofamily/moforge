@@ -164,6 +164,9 @@ export class OpenAICompatibleProvider implements LLMProvider {
         temperature: options.temperature,
         tools: apiTools,
         stream: true,
+        // 要求 Provider 在流式末块回传 usage（含 prompt_tokens_details.cached_tokens 缓存命中），
+        // 不兼容的本地服务（如部分 ollama 版本）会忽略未知字段，不会报错。
+        stream_options: { include_usage: true },
       },
       options.signal ? { signal: options.signal } : {},
     );
@@ -191,12 +194,31 @@ export class OpenAICompatibleProvider implements LLMProvider {
      */
     const toolCallAccumulator = new Map<number, { id: string; name: string; args: string }>();
 
+    // 累加每块的顶层 usage（OpenAI 在 stream_options.include_usage=true 时于末块返回）：
+    // 含 prompt_tokens / completion_tokens 与 prompt_tokens_details.cached_tokens（缓存命中）。
+    let lastUsage:
+      | { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number }
+      | undefined;
+    let lastFinishReason: ChatChunk["finishReason"] = null;
+
     for await (const chunk of stream) {
+      const u = chunk.usage as
+        | { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
+        | null
+        | undefined;
+      if (u) {
+        lastUsage = {
+          promptTokens: u.prompt_tokens,
+          completionTokens: u.completion_tokens,
+          cacheReadTokens: u.prompt_tokens_details?.cached_tokens,
+        };
+      }
       const choice = chunk.choices[0];
       if (!choice) continue;
 
       const delta = choice.delta;
       const finishReason = choice.finish_reason;
+      if (choice.finish_reason) lastFinishReason = choice.finish_reason as ChatChunk["finishReason"];
 
       // ---- 聚合工具调用片段 ----
       if (delta.tool_calls) {
@@ -235,6 +257,16 @@ export class OpenAICompatibleProvider implements LLMProvider {
         content: delta.content || "",
         toolCalls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls : undefined,
         finishReason: (finishReason as ChatChunk["finishReason"]) || null,
+      };
+    }
+
+    // 末块回传 usage（含缓存命中）：AgentLoop 据此填充 trace tokenUsage 与成本统计。
+    if (lastUsage) {
+      yield {
+        content: "",
+        toolCalls: undefined,
+        finishReason: lastFinishReason,
+        usage: lastUsage,
       };
     }
   }

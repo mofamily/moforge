@@ -48,6 +48,7 @@ export class IntentAnalyzer {
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
         const operations: string[] = parsed.scope?.operations || [];
+        const complexity = this.normalizeComplexity(parsed.complexity);
         return {
           goal: parsed.goal || message,
           scope: {
@@ -57,12 +58,14 @@ export class IntentAnalyzer {
           },
           constraints: parsed.constraints || [],
           missingInfo: parsed.missingInfo || [],
-          complexity: this.normalizeComplexity(parsed.complexity),
-          // LLM 明确给出 requiresPlan 则采用；否则用启发式兜底（避免 LLM 漏字段导致误判）
+          complexity,
+          // 【用户原则 2026-09-17 / #29】是否规划**以 LLM 的判断为唯一权威**（复杂→出步骤、简单→出结果）。
+          // LLM 给出 requiresPlan 就直接采用；仅当 LLM 漏了该字段时，才用归一后的复杂度/动作启发式兜底。
+          // 绝不反向用启发式覆盖 LLM 结论（那是上一版 #28 改错层级导致的问题）。
           requiresPlan:
             typeof parsed.requiresPlan === "boolean"
               ? parsed.requiresPlan
-              : this.inferRequiresPlan(operations, parsed.complexity),
+              : this.inferRequiresPlan(operations, complexity),
         };
       }
     } catch {
@@ -86,16 +89,19 @@ export class IntentAnalyzer {
   }
 
   /**
-   * 启发式推断是否需要分步计划：有明确「改变世界」的动作（写/删/运行/安装/构建/重构）
-   * 或多步复杂度时判定为需要规划；纯读取/搜索/问询类视为简单任务。
+   * 【兜底】启发式推断是否需要分步计划——**仅在 LLM 未返回 requiresPlan 字段时使用**。
+   * 是否规划以 LLM 的意图判断为唯一权威（复杂/多步 → 出步骤），本方法不参与否决 LLM 的结论。
+   * complex/moderate（几步及以上）→ true；simple（单步/问答）→ false；未给复杂度时看是否有落地动作。
    *
    * @param operations 已识别的操作类型
-   * @param complexity 复杂度（可选）
+   * @param complexity 复杂度（可选，建议传归一化后的值）
    * @returns 是否需要 plan
    */
   private inferRequiresPlan(operations: string[], complexity?: string): boolean {
     const c = (complexity || "").toLowerCase();
-    if (c === "complex") return true;
+    // #28：moderate（几步）即视为需要拆分，避免「复杂任务却一步结束、任务拆分面板空白」。
+    // 仅 simple（单步动作）才跳过规划，pure 问答（无任何动作）自然不执行。
+    if (c === "complex" || c === "moderate") return true;
     if (c === "simple") return false;
     const worldChanging = [
       "write",
@@ -158,9 +164,28 @@ export class IntentAnalyzer {
       lower.includes("创建") ||
       lower.includes("新建") ||
       lower.includes("生成") ||
+      lower.includes("搭建") ||
+      lower.includes("实现") ||
+      lower.includes("开发") ||
+      lower.includes("重构") ||
+      lower.includes("初始化") ||
+      lower.includes("配置") ||
+      lower.includes("部署") ||
+      lower.includes("接入") ||
+      lower.includes("整合") ||
+      lower.includes("改造") ||
+      lower.includes("升级") ||
+      lower.includes("脚手架") ||
+      lower.includes("安装") ||
       lower.includes("create") ||
       lower.includes("new") ||
-      lower.includes("write")
+      lower.includes("write") ||
+      lower.includes("build") ||
+      lower.includes("develop") ||
+      lower.includes("implement") ||
+      lower.includes("refactor") ||
+      lower.includes("setup") ||
+      lower.includes("scaffold")
     )
       operations.push("write");
     if (
