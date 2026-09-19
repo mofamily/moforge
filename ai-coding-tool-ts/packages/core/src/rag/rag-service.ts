@@ -301,8 +301,11 @@ export class RagService {
     topK: number = 5,
   ): Promise<MemorySearchResult[]> {
     const collectionName = `sessions_${sessionId}`;
-    // 会话集合尚未建立时直接返回空，避免无谓创建
-    if (!this.cm.listNames().includes(collectionName)) return [];
+    // 会话集合尚未建立时直接返回空，避免无谓创建。
+    // ⚠️ 必须用 cm.exists()（内存 ∨ 磁盘）判定：listNames() 仅反映「本进程已打开的集合」，
+    // 服务重启后内存缓存为空，会把磁盘上真实存在的会话集合误判为「未建立」而恒返回空
+    // → ContextComposer 的 memoryItems 恒 0 → 右侧上下文行「记忆 0」。
+    if (!this.cm.exists(collectionName)) return [];
 
     try {
       await this.cm.getOrCreate(
@@ -369,7 +372,7 @@ export class RagService {
    * 集合未建立时返回空数组。
    */
   async listUserProfile(): Promise<UserProfileEntry[]> {
-    if (!this.cm.listNames().includes("user_profile")) return [];
+    if (!this.cm.exists("user_profile")) return [];
     try {
       const docs = await this.cm.listAll("user_profile");
       return docs.map((d) => ({
@@ -428,7 +431,7 @@ export class RagService {
    * 清空全部用户画像（问题6/§4.6 记忆重置用）。
    */
   async clearUserProfile(): Promise<void> {
-    if (this.cm.listNames().includes("user_profile")) {
+    if (this.cm.exists("user_profile")) {
       await this.cm.drop("user_profile");
     }
   }
@@ -444,7 +447,9 @@ export class RagService {
    */
   async searchUserProfile(query: string, topK: number = 3): Promise<UserProfileResult[]> {
     const collectionName = "user_profile";
-    if (!this.cm.listNames().includes(collectionName)) return [];
+    // ⚠️ 用 cm.exists()（内存 ∨ 磁盘）替代 listNames()：后者只看本进程已打开的集合，
+    // 服务重启后内存为空 → 把磁盘上真实存在的集合误判为「未建立」而恒返回空。
+    if (!this.cm.exists(collectionName)) return [];
 
     try {
       await this.cm.getOrCreate(
@@ -519,7 +524,9 @@ export class RagService {
    */
   async searchTaskSteps(query: string, topK: number = 3): Promise<TaskStepSearchResult[]> {
     const collectionName = "task_steps";
-    if (!this.cm.listNames().includes(collectionName)) return [];
+    // ⚠️ 用 cm.exists()（内存 ∨ 磁盘）替代 listNames()：后者只看本进程已打开的集合，
+    // 服务重启后内存为空 → 把磁盘上真实存在的集合误判为「未建立」而恒返回空。
+    if (!this.cm.exists(collectionName)) return [];
 
     try {
       await this.cm.getOrCreate(

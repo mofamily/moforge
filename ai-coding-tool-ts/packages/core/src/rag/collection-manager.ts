@@ -10,13 +10,14 @@
 
 import {
   ZVecCreateAndOpen,
+  ZVecOpen,
   ZVecCollectionSchema,
   ZVecDataType,
   ZVecMetricType,
   ZVecIndexType,
 } from "@zvec/zvec";
 import * as path from "path";
-import { promises as fs } from "fs";
+import { promises as fs, existsSync } from "fs";
 
 interface CollectionDoc {
   /** 文档唯一 ID */
@@ -116,28 +117,39 @@ export class CollectionManager {
     }
 
     const dirPath = this.getPath(name);
-    await fs.mkdir(path.dirname(dirPath), { recursive: true });
 
-    const fieldSchemas = fields.map((f) => ({
-      name: f.name,
-      dataType: f.dataType,
-    }));
+    // ⚠️ 以磁盘为唯一真相源：集合「是否已存在」看磁盘目录，而非内存缓存
+    // （内存缓存在服务重启后即清空，不能作为存在性依据）。
+    // 磁盘已存在 → 用 ZVecOpen 打开并保留历史向量；仅当磁盘不存在时才 ZVecCreateAndOpen 新建。
+    // 若一律用 ZVecCreateAndOpen，则在「已存在集合」上的语义（抛 ZVEC_ALREADY_EXISTS / 清空重建）
+    // 都会导致重启后记忆归零 —— 这正是「记忆 0」的深层根因。ZVecOpen 与磁盘状态无关、恒成立。
+    let collection: any;
+    if (existsSync(dirPath)) {
+      collection = ZVecOpen(dirPath);
+    } else {
+      await fs.mkdir(path.dirname(dirPath), { recursive: true });
+      const fieldSchemas = fields.map((f) => ({
+        name: f.name,
+        dataType: f.dataType,
+      }));
 
-    const schema = new ZVecCollectionSchema({
-      name,
-      vectors: {
-        name: "embedding" as any,
-        dataType: ZVecDataType.VECTOR_FP32,
-        dimension,
-        indexParams: {
-          metricType: metricType as any,
-          indexType: ZVecIndexType.HNSW as any,
+      const schema = new ZVecCollectionSchema({
+        name,
+        vectors: {
+          name: "embedding" as any,
+          dataType: ZVecDataType.VECTOR_FP32,
+          dimension,
+          indexParams: {
+            metricType: metricType as any,
+            indexType: ZVecIndexType.HNSW as any,
+          } as any,
         } as any,
-      } as any,
-      fields: fieldSchemas as any,
-    });
+        fields: fieldSchemas as any,
+      });
 
-    const collection = ZVecCreateAndOpen(dirPath, schema);
+      collection = ZVecCreateAndOpen(dirPath, schema);
+    }
+
     this.collections.set(name, collection);
     return collection;
   }
@@ -234,6 +246,26 @@ export class CollectionManager {
   /** 返回当前已打开的集合名称列表 */
   listNames(): string[] {
     return Array.from(this.collections.keys());
+  }
+
+  /**
+   * 判断集合是否「已存在」：内存已打开 **或** 磁盘目录已存在。
+   *
+   * 与 listNames() 的关键区别：listNames() 只反映「本进程已打开的集合」，
+   * 服务重启后内存缓存为空，会让 RAG 检索把磁盘上真实存在的集合误判为「未建立」
+   * 而恒返回空 —— 这正是「右侧上下文行 记忆 恒 0」的根因之一。
+   * 因此存在性判定必须以磁盘为准，内存仅作快速路径。
+   *
+   * @param name 集合名
+   * @returns 集合是否存在
+   */
+  exists(name: string): boolean {
+    if (this.collections.has(name)) return true;
+    try {
+      return existsSync(this.getPath(name));
+    } catch {
+      return false;
+    }
   }
 
   /**
