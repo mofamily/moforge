@@ -1,5 +1,6 @@
 import type { RagService } from "../rag/rag-service";
 import type { UserProfileEntry, UserProfileResult } from "../rag/rag-types";
+import { getSessionManager } from "../session/session-manager";
 
 /**
  * MainAgent — 用户级主脑（问题9/§4.9 多Agent 架构）。
@@ -28,12 +29,29 @@ export class MainAgent {
    * @returns 相关画像条目（按相似度降序），失败时返回空数组
    */
   async queryUserProfile(question: string, topK: number = 3): Promise<UserProfileResult[]> {
-    if (!this.ragService) return [];
-    try {
-      return await this.ragService.searchUserProfile(question, topK);
-    } catch {
-      return [];
+    // ① 向量语义检索（增强）：embedding 可用时首选
+    let vector: UserProfileResult[] = [];
+    if (this.ragService) {
+      try {
+        vector = await this.ragService.searchUserProfile(question, topK);
+      } catch {
+        vector = [];
+      }
     }
+    if (vector.length > 0) return vector.slice(0, topK);
+    // ② 结构化兜底（记忆真相源，不依赖 embedding）：向量无结果或不可用时仍要召回记忆
+    try {
+      const mgr = getSessionManager();
+      if (mgr && typeof mgr.searchUserProfileEntries === "function") {
+        const fallback = mgr.searchUserProfileEntries(question, topK);
+        if (fallback.length > 0) {
+          return fallback.map((e) => ({ summary: e.text, score: e.score, kind: e.kind }));
+        }
+      }
+    } catch {
+      /* best-effort */
+    }
+    return [];
   }
 
   /**
@@ -47,18 +65,25 @@ export class MainAgent {
     text: string,
     sessionId?: string,
   ): Promise<void> {
-    if (!this.ragService || !text) return;
+    if (!text) return;
+    const clean = text.trim();
+    if (!clean) return;
+    const entry = { kind, text: clean, sessionId };
+    // ① 结构化落库（记忆真相源，不依赖 embedding）：始终尝试，失败必须显式暴露
     try {
-      await this.ragService.indexUserProfile([
-        {
-          kind,
-          text,
-          sessionId,
-          timestamp: Date.now(),
-        },
-      ]);
-    } catch {
-      // best-effort，不阻塞
+      getSessionManager().saveUserProfileEntry(entry);
+    } catch (err) {
+      console.error("[MainAgent] saveUserProfileEntry (structured) failed:", err);
+    }
+    // ② 向量索引（语义检索增强，best-effort）：embedding 不可用时不再让记忆整体为空
+    if (this.ragService) {
+      try {
+        await this.ragService.indexUserProfile([
+          { kind, text: clean, sessionId, timestamp: Date.now() },
+        ]);
+      } catch (err: any) {
+        console.warn("[MainAgent] indexUserProfile (vector) failed, structured copy retained:", err?.message || err);
+      }
     }
   }
 
@@ -100,7 +125,7 @@ export class MainAgent {
 
   /** Skill 注册表（后续扩展） */
   listSkills(): { name: string; description: string }[] {
-    // TODO: 后续从 ~/.workbuddy/skills/ 扫描已安装 skill
+    // TODO: 后续从 ~/.mofang/skills/ 扫描已安装 skill
     return [];
   }
 

@@ -32,7 +32,11 @@ export function buildIntentExtractPrompt(message: string, contextText: string): 
     "riskLevel": "low/medium/high"
   },
   "complexity": "simple/moderate/complex（任务复杂度，simple=单步可直接完成；moderate=几步；complex=多步需规划）",
-  "requiresPlan": true/false（是否复杂到需要先拆成多步计划再执行；单步能搞定的简单任务填 false）,
+  "requiresPlan": true/false（**由你判断该请求是「多步任务」还是「单步/问答」——这是系统决定「先拆步骤还是直接出结果」的唯一依据**：
+    - 多步任务（要真正落地、需完成多个环节才能达成目标，例："创建/搭建一个 react 项目""搭个后台管理系统""实现某功能并跑通""改造现有模块"）→ 填 true。系统会据此**先拆出具体步骤**再执行；
+    - 单步动作或纯问答（只回答概念/闲聊、只读一个文件、只查一条状态、只做一次简单操作）→ 填 false。系统会**直接给出结果**，不拆步骤。
+    判定以「用户最终想要什么」为准，不要被措辞里个别动词带偏；宁可为真正的多步任务多规划一步，也不要把简单问答过度拆解。
+    注意与 complexity 保持一致：complex / 多步 moderate → true；simple → false。）,
   "constraints": ["约束条件"],
   "missingInfo": ["缺少的信息，用户未明确提供"]
 }

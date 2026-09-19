@@ -2,7 +2,7 @@
  * project-context.ts - 项目上下文管理
  *
  * 探测当前工作区的技术栈类型（node/java/python/go/...），
- * 解析项目规则文件（.aitoolrc / .cursorrules），
+ * 解析项目规则文件（.mofangrc / .cursorrules），
  * 并构建可供模型检索的本地文件索引。
  */
 
@@ -11,7 +11,7 @@ import path from "path";
 import type { ProjectInfo, FileContext } from "../types";
 
 /**
- * .aitoolrc 结构化配置
+ * .mofangrc 结构化配置
  *
  * 格式示例:
  *   # Behavior Rules
@@ -25,7 +25,7 @@ import type { ProjectInfo, FileContext } from "../types";
  *   # Settings
  *   model: qwen-plus
  */
-export interface AitoolrcConfig {
+export interface MofangrcConfig {
   /** 行为规则文本（注入 system prompt） */
   behavior: string;
   /** 额外允许的 shell 命令 */
@@ -39,7 +39,7 @@ export interface AitoolrcConfig {
 /**
  * 简单 KV 解析器，从 # Section 格式的文本中提取结构化配置
  */
-function parseAitoolrc(content: string): AitoolrcConfig {
+function parseMofangrc(content: string): MofangrcConfig {
   const lines = content.split("\n");
   // 当前所在区块：文件开头（遇到第一个 # 标题前）的所有内容都归到 behavior 行为规则。
   let currentSection = "behavior";
@@ -75,7 +75,7 @@ function parseAitoolrc(content: string): AitoolrcConfig {
     .join("\n")
     .trim();
 
-  const config: AitoolrcConfig = { behavior };
+  const config: MofangrcConfig = { behavior };
 
   const securityLines = (sections.security || []).join("\n");
   const allowedCommands = securityLines.match(/allowed_commands\s*:\s*(.+)/i);
@@ -129,7 +129,7 @@ const PROJECT_MARKERS: Record<string, string> = {
  * 项目上下文管理器 — 探测项目类型、读取规则、构建文件索引。
  *
  * 典型流程：detectProject() 识别语言与依赖；
- * loadAitoolrc()/loadProjectRules() 读取行为与安全规则；
+ * loadMofangrc()/loadProjectRules() 读取行为与安全规则；
  * findRelevantFiles() 按关键词检索相关文件，作为上下文提供给模型。
  */
 export class ProjectContextManager {
@@ -291,12 +291,12 @@ export class ProjectContextManager {
   }
 
   /**
-   * 加载项目自定义规则文件（.cursorrules / .aitoolrc），注入到 System Prompt。
+   * 加载项目自定义规则文件（.cursorrules / .mofangrc），注入到 System Prompt。
    * 返回原始规则文本（保持现有行为兼容）。
    */
   async loadProjectRules(): Promise<string | null> {
-    const ruleFiles = [".cursorrules", ".aitoolrc", ".aitoolrules"];
-    // 按数组顺序优先返回首个「存在且非空」的规则文件（.cursorrules 优先于 .aitoolrc），保持对旧版工具链的兼容。
+    const ruleFiles = [".mofangrc", ".cursorrules", ".aitoolrc", ".aitoolrules"];
+    // 按数组顺序优先返回首个「存在且非空」的规则文件（.cursorrules 优先于 .mofangrc），保持对旧版工具链的兼容。
     for (const file of ruleFiles) {
       try {
         const content = await fs.readFile(path.join(this.rootPath, file), "utf-8");
@@ -309,17 +309,17 @@ export class ProjectContextManager {
   }
 
   /**
-   * 解析 .aitoolrc 结构化配置（含 Behavior + Security + Settings）。
+   * 解析 .mofangrc 结构化配置（含 Behavior + Security + Settings）。
    * 行为规则部分作为 system prompt 注入，安全规则交给 SecurityManager。
    */
-  async loadAitoolrc(): Promise<AitoolrcConfig | null> {
-    const ruleFiles = [".cursorrules", ".aitoolrc", ".aitoolrules"];
-    // 与 loadProjectRules 的区别：本方法把首个可读到的规则文件交给 parseAitoolrc 解析为结构化配置
+  async loadMofangrc(): Promise<MofangrcConfig | null> {
+    const ruleFiles = [".mofangrc", ".cursorrules", ".aitoolrc", ".aitoolrules"];
+    // 与 loadProjectRules 的区别：本方法把首个可读到的规则文件交给 parseMofangrc 解析为结构化配置
     // （behavior / security / settings 三段），供 SecurityManager 等消费；而 loadProjectRules 只返回原始全文。
     for (const file of ruleFiles) {
       try {
         const content = await fs.readFile(path.join(this.rootPath, file), "utf-8");
-        return parseAitoolrc(content);
+        return parseMofangrc(content);
       } catch {
         /* file not found */
       }
@@ -331,7 +331,7 @@ export class ProjectContextManager {
    * 列出当前项目规则文件的存在状态
    */
   async listRuleFiles(): Promise<{ fileName: string; exists: boolean; size: number }[]> {
-    const ruleFiles = [".cursorrules", ".aitoolrc", ".aitoolrules"];
+    const ruleFiles = [".mofangrc", ".cursorrules", ".aitoolrc", ".aitoolrules"];
     const results: { fileName: string; exists: boolean; size: number }[] = [];
     for (const file of ruleFiles) {
       try {

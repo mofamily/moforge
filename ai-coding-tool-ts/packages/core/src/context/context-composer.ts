@@ -105,6 +105,9 @@ export class ContextComposer {
       recentMessages: 0,
       currentMessage: 0,
       total: 0,
+      // 记忆条数（本轮注入上下文的历史参考消息数）：与 memoryTurns（token 数）区分口径。
+      // 刻意放在 try 之外 —— 原写法在 countTokens 抛错时不会赋值，会回退成 memoryTurns=0（记忆恒 0 复发）。
+      memoryItems: memory.messages.length,
     };
     try {
       totalTokens = await this.provider.countTokens(assembled, "");

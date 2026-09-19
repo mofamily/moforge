@@ -32,6 +32,7 @@ import type {
   LLMProvider,
   AgentState,
   AgentEvent,
+  TaskSummary,
   ToolCall,
   ToolResult,
   ExecutionPlan,
@@ -39,12 +40,13 @@ import type {
   Supervision,
   PermissionPreset,
   InterruptResponse,
+  InterruptKind,
 } from "../types";
 import type { ToolRegistry } from "../tools/tool-registry";
 import { buildSystemPrompt } from "../prompts/system-prompt";
 import { buildPreferenceExtractPrompt } from "../prompts/agent-prompt";
 import { DEFAULT_CONFIG } from "../config/default-config";
-import { ProjectContextManager, type AitoolrcConfig } from "../context/project-context";
+import { ProjectContextManager, type MofangrcConfig } from "../context/project-context";
 import { logOperation, addAllowedCommand, addAllowedPath } from "../security/security-manager";
 import { McpManager } from "../mcp/mcp-manager";
 import { AutoConfirmGate } from "../planning/auto-confirm-gate";
@@ -111,6 +113,8 @@ export interface AgentLoopConfig {
    * 决定工具级门禁松紧与"信任渐进"是否开启；硬底线（dangerous）不受其影响。
    */
   permissionPreset?: PermissionPreset;
+  /** 各命令细项覆盖（§4.8「各命令细项开关」）：工具名 → allow/deny/ask，最具体、优先于档位 */
+  toolOverrides?: Record<string, "allow" | "deny" | "ask">;
   /**
    * §3.6 预留（B 架构扩展位）：agent 角色（如 coder / reviewer / profile-sync）。
    * 当前**不填、不使用**，未来总 agent 聚合（§3.3）按角色路由画像增量同步。
@@ -142,11 +146,11 @@ export class AgentLoop {
   private messages: Message[] = [];
   /** 运行状态（轮次计数、最大轮次、status） */
   private state: AgentState = { turns: 0, maxTurns: 30, status: "idle" };
-  /** 从 .aitoolrc 解析出的行为规则文本 */
+  /** 从 .mofangrc 解析出的行为规则文本 */
   private projectRules: string | null = null;
-  /** .aitoolrc 完整配置（allowedCommands/allowedPaths/behavior 等） */
-  private aitoolrc: AitoolrcConfig | null = null;
-  /** 项目上下文管理器（探测项目类型、加载 .aitoolrc） */
+  /** .mofangrc 完整配置（allowedCommands/allowedPaths/behavior 等） */
+  private mofangrc: MofangrcConfig | null = null;
+  /** 项目上下文管理器（探测项目类型、加载 .mofangrc） */
   private projectContext: ProjectContextManager;
   /** MCP 管理器（懒加载，首次 run 时连接已配置服务器） */
   private mcpManager: McpManager | null = null;
@@ -156,6 +160,8 @@ export class AgentLoop {
   private sessionId: string = "default";
   /** 最近一次用户输入文本，用于手动指令检测与记忆索引 */
   private lastUserMessage: string = "";
+  /** 本轮用户提问原文（问题1/问题2：随轨迹下发供前端组头展示；轮末 summarizeRound 用作总结输入） */
+  private currentUserQuestion: string = "";
   /** 上下文编排器（可选） */
   private contextComposer: ContextComposer | null = null;
   /** 后置处理器（可选） */
@@ -164,6 +170,8 @@ export class AgentLoop {
   private supervision: Supervision = DEFAULT_SUPERVISION;
   /** 权限预设档位（§4.8.1）：控制工具级门禁松紧与信任渐进；默认 'balanced' */
   private permissionPreset: PermissionPreset = DEFAULT_PERMISSION_PRESET;
+  /** 各命令细项覆盖（§4.8「各命令细项开关」）：工具名 → allow/deny/ask，最具体、优先于档位（硬底线仍绝对优先） */
+  private toolOverrides: Record<string, "allow" | "deny" | "ask"> = {};
   /** 挂起的中断等待表：interruptId -> { resolve, stepId }（HITL 中断-恢复，决策①，§4.6） */
   private pendingInterrupts = new Map<
     string,
@@ -193,6 +201,8 @@ export class AgentLoop {
   private aborted = false;
   /** §18.6.1 H1: 取消控制器,信号透传给底层 LLM/工具调用,使其可被中断 */
   private abortController: AbortController | null = null;
+  /** #24 实时注入队列：运行中用户「指定发送」的补充信息，主循环每轮开始处并入上下文（场景1：补充/纠错） */
+  private pendingInjections: string[] = [];
   /** §6.3/§6.10:文件工具写/改/删后暂存改动，待 tool_end 后统一 yield file_changed（executeWithTimeout 非 generator，无法直接 yield） */
   private pendingFileChanges: Array<{
     path: string;
@@ -210,6 +220,10 @@ export class AgentLoop {
     null;
   /** §10.7 当前步骤 id（executePlan 模式设置，用于 stuck_warning 锚定；run() 直接模式为 undefined） */
   private currentStepId?: string;
+  /** 能力 B 轨迹：会话内全局单调轮次（trace.turn 字段，直接模式与计划模式子循环共用同一序列，§4.4） */
+  private traceTurnSeq = 0;
+  /** 能力 B 轨迹：最近一次 context_info 的 tokenBreakdown，供 context 类 trace 复用（TS 不复算 token，§6.1） */
+  private lastContextBreakdown?: Record<string, number>;
 
   /**
    * 过滤 LLM 输出中可能泄密凭据的文本。
@@ -246,6 +260,7 @@ export class AgentLoop {
     this.postProcessor = config.postProcessor || null;
     this.supervision = normalizeSupervision(config.supervision);
     this.permissionPreset = normalizePermissionPreset(config.permissionPreset);
+    this.toolOverrides = config.toolOverrides ? { ...config.toolOverrides } : {};
   }
 
   /**
@@ -256,16 +271,38 @@ export class AgentLoop {
    *
    * @param preset 权限档位（undefined 表示保持不变）
    * @param supervision 监督粒度（undefined 表示保持不变）
+   * @param toolOverrides 各命令细项覆盖（undefined 表示保持不变）
    */
-  setPermissionPolicy(preset?: PermissionPreset, supervision?: Supervision): void {
+  setPermissionPolicy(
+    preset?: PermissionPreset,
+    supervision?: Supervision,
+    toolOverrides?: Record<string, "allow" | "deny" | "ask">,
+  ): void {
     if (preset !== undefined) this.permissionPreset = normalizePermissionPreset(preset);
     if (supervision !== undefined) this.supervision = normalizeSupervision(supervision);
+    if (toolOverrides !== undefined) this.toolOverrides = { ...toolOverrides };
   }
 
   /** 读取当前生效的权限策略（供调试面板/日志展示） */
-  getPermissionPolicy(): { preset: PermissionPreset; supervision: Supervision } {
-    return { preset: this.permissionPreset, supervision: this.supervision };
+  getPermissionPolicy(): {
+    preset: PermissionPreset;
+    supervision: Supervision;
+    toolOverrides: Record<string, "allow" | "deny" | "ask">;
+  } {
+    return {
+      preset: this.permissionPreset,
+      supervision: this.supervision,
+      toolOverrides: { ...this.toolOverrides },
+    };
   }
+
+  /**
+   * 会话级轮次计数：key=sessionId，value=该会话已发生的用户回合数。
+   * 解决 `turnCounter` 是实例级、且 AgentLoop 按目录跨会话复用导致 round 跨会话累积的问题（设计文档 Issue A）。
+   */
+  private sessionTurns = new Map<string, number>();
+  /** 当前 run 对应的会话级轮次（buildTrace 取用，避免直接读实例级 turnCounter） */
+  private currentSessionTurn = 0;
 
   /**
    * 加载历史对话消息到内部上下文（用于会话恢复）
@@ -274,11 +311,46 @@ export class AgentLoop {
   loadHistory(messages: Message[]): void {
     this.historyMessages = messages.filter((m) => m.role !== "system");
     this.turnCounter = Math.floor(this.historyMessages.length / 2);
+    // 历史轮次作为本会话起点：让首轮 run 的 round 接续历史，而非从 0 重数
+    this.sessionTurns.set(this.sessionId, this.turnCounter);
+    this.currentSessionTurn = this.turnCounter > 0 ? this.turnCounter : 0;
+  }
+
+  /** 读取当前绑定的会话 id（供后端在跨会话复用同目录 agent 时判断是否需要重新锚定身份）。 */
+  getSessionId(): string {
+    return this.sessionId;
+  }
+
+  /**
+   * 将 agent 实例的身份锚定到「当前会话」（Issue A + 隐藏问题 1）。
+   * 同一目录的 agent 被跨会话复用时，内部 `sessionId` 仍是旧会话 → `round` 以旧会话计数累积
+   * （用户反馈 #61/#60），且上一会话的 `messages` 仍残留在内存中（跨会话消息污染，隐藏问题 1）。
+   * 每次运行前由后端调用本方法把身份切到当前会话：
+   *  - 清空 `messages`/`historyMessages`，使 `ensureInitialized()` 的 `messages.length>0` 早返回守卫失效，
+   *    从而在下一次 run()/executePlan() 时重新装配 system prompt 并注入「当前会话」历史（loadHistory 暂存于 historyMessages），
+   *    彻底消除上一会话污染新会话；
+   *  - 重置会话级轮次（隐藏问题 3：清理旧会话计数，避免 sessionTurns 随复用无限增长）。
+   */
+  setSessionId(id: string): void {
+    if (this.sessionId === id) return;
+    const prev = this.sessionId;
+    this.sessionId = id;
+    // 清空上一会话对话上下文（含 system prompt）。置空而非保留 system prompt，是为了让
+    // ensureInitialized() 的 `messages.length>0` 早返回守卫失效，下次运行重新装配并注入本会话历史。
+    this.messages = [];
+    this.historyMessages = [];
+    // 隐藏问题 3：清理上一会话的轮次计数，避免 sessionTurns 随复用无限增长；
+    // 新会话 round 从 0 起算，loadHistory 会按本会话历史修正（无历史则首轮为 1）。
+    this.sessionTurns.delete(prev);
+    this.sessionTurns.set(id, 0);
+    this.currentSessionTurn = 0;
+    // 问题2：清空上一会话提问，避免跨会话污染轨迹组头
+    this.currentUserQuestion = "";
   }
 
   /**
    * 首次运行的一次性初始化（run() 与 executePlan() 共用，消除两处复制粘贴，§6 去重）：
-   *  1. 载入 .aitoolrc 行为规则，并将其 allowedCommands/allowedPaths 注入安全白名单；
+   *  1. 载入 .mofangrc 行为规则，并将其 allowedCommands/allowedPaths 注入安全白名单；
    *  2. 发现并连接 MCP 服务器，注册其代理工具（tools 暴露给 LLM）；
    *  3. 注册 RAG 检索 / 索引工具（若配置了 ragService）；
    *  4. 探测项目类型、构建 system prompt、注入 loadHistory 预加载的历史对话。
@@ -289,19 +361,19 @@ export class AgentLoop {
 
     if (this.projectRules === null) {
       try {
-        this.aitoolrc = await this.projectContext.loadAitoolrc();
-        this.projectRules = this.aitoolrc?.behavior || null;
+        this.mofangrc = await this.projectContext.loadMofangrc();
+        this.projectRules = this.mofangrc?.behavior || null;
       } catch {
-        /* .aitoolrc 缺失非致命 */
+        /* .mofangrc 缺失非致命 */
       }
     }
-    // 安全规则自定义：从 .aitoolrc 注入额外允许的命令和路径
-    if (this.aitoolrc) {
-      if (this.aitoolrc.allowedCommands) {
-        for (const cmd of this.aitoolrc.allowedCommands) addAllowedCommand(cmd);
+    // 安全规则自定义：从 .mofangrc 注入额外允许的命令和路径
+    if (this.mofangrc) {
+      if (this.mofangrc.allowedCommands) {
+        for (const cmd of this.mofangrc.allowedCommands) addAllowedCommand(cmd);
       }
-      if (this.aitoolrc.allowedPaths) {
-        for (const p of this.aitoolrc.allowedPaths) addAllowedPath(p);
+      if (this.mofangrc.allowedPaths) {
+        for (const p of this.mofangrc.allowedPaths) addAllowedPath(p);
       }
     }
 
@@ -540,6 +612,7 @@ export class AgentLoop {
         ? userMessage
         : userMessage.find((b) => b.type === "text")?.text || "";
     this.lastUserMessage = userText;
+    this.currentUserQuestion = userText;
 
     // §S2：查询增强——首轮把跨会话用户画像注入 system prompt（所有路径共享、不被裁剪、不重复注入）
     if (!this.profileInjected) {
@@ -561,6 +634,10 @@ export class AgentLoop {
 
     // 会话记忆检索：在首次对话时注入相关历史轮次
     this.turnCounter++;
+    // 设计文档 Issue A：round 改为会话级轮次——同一目录 agent 跨会话复用时不再累积
+    const sessionTurn = (this.sessionTurns.get(this.sessionId) ?? 0) + 1;
+    this.sessionTurns.set(this.sessionId, sessionTurn);
+    this.currentSessionTurn = sessionTurn;
 
     let activeMessages: Message[];
 
@@ -581,6 +658,10 @@ export class AgentLoop {
           type: "context_info",
           metadata: assembly.metadata,
         } as AgentEvent;
+        // 能力 B 轨迹：缓存 token 拆解供后续 context 类 trace 复用（TS 不复算 token，§6.1）
+        if (assembly.metadata?.tokenBreakdown) {
+          this.lastContextBreakdown = assembly.metadata.tokenBreakdown as Record<string, number>;
+        }
       } catch {
         this.messages.push({ role: "user" as const, content: userMessage });
         activeMessages = [...this.messages];
@@ -604,6 +685,21 @@ export class AgentLoop {
     for (let turn = 0; turn < this.maxTurns; turn++) {
       this.state = { ...this.state, turns: turn + 1, status: "thinking" };
 
+      // #24 实时注入：把运行中用户补充的信息并入当前上下文，令 LLM 重新推理（场景1 补充/纠错）。
+      // 每轮开始处消费 pendingInjections，同步 this.messages 与 activeMessages 双数组，并下发 injection 事件。
+      if (this.pendingInjections.length > 0) {
+        const injections = this.pendingInjections;
+        this.pendingInjections = [];
+        for (const inj of injections) {
+          const userMsg: Message = { role: "user", content: `[用户中途补充] ${inj}` };
+          this.messages.push(userMsg);
+          if (activeMessages !== this.messages) {
+            activeMessages.push(userMsg);
+          }
+          yield { type: "injection", content: inj } as AgentEvent;
+        }
+      }
+
       // Token 检查与裁剪：超出限制时保留最新消息
       const estimated = await this.provider.countTokens(activeMessages, this.model);
       if (estimated > this.maxContextTokens * 0.85) {
@@ -618,6 +714,39 @@ export class AgentLoop {
       const tools = this.toolRegistry.getDefinitions();
       let fullContent = "";
       let finalToolCalls: ToolCall[] = [];
+
+      // ===== 能力 B 轨迹埋点：context + llm_request（每轮一次，脱敏后下发，§6.1）=====
+      this.traceTurnSeq++;
+      const traceTurn = this.traceTurnSeq;
+      const sysPrompt = typeof this.messages[0]?.content === "string" ? this.messages[0].content : "";
+      const recentMsgs = activeMessages.filter((m) => m.role !== "system");
+      yield this.buildTrace({
+        turn: traceTurn,
+        stepId: null,
+        kind: "context",
+        systemPromptPreview: this.filterCredentials(sysPrompt.slice(0, 2000)),
+        memoryCount: this.lastContextBreakdown ? (this.lastContextBreakdown.memoryItems ?? this.lastContextBreakdown.memoryTurns ?? 0) : 0,
+        recentCount: recentMsgs.length,
+        tokenBreakdown: this.lastContextBreakdown
+          ? {
+              recentMessages: this.lastContextBreakdown.recentMessages ?? 0,
+              memoryTurns: this.lastContextBreakdown.memoryTurns ?? 0,
+              systemPrompt: this.lastContextBreakdown.systemPrompt ?? 0,
+              topicSummaries: this.lastContextBreakdown.topicSummaries ?? 0,
+              currentMessage: this.lastContextBreakdown.currentMessage ?? 0,
+              total: this.lastContextBreakdown.total ?? 0,
+            }
+          : undefined,
+      });
+      yield this.buildTrace({
+        turn: traceTurn,
+        stepId: null,
+        kind: "llm_request",
+        model: this.model,
+        toolsCount: tools.length,
+        promptPreview: this.filterCredentials(JSON.stringify(activeMessages).slice(0, 2000)),
+      });
+      let turnUsage: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number } | undefined;
 
       try {
         for await (const chunk of this.retryChat(
@@ -642,6 +771,7 @@ export class AgentLoop {
           }
           // §10.7 成本透明:若 Provider 返回真实用量则采用（优先于估算）
           if (chunk.usage) {
+            turnUsage = chunk.usage;
             this.costInputChars = Math.max(
               this.costInputChars,
               (chunk.usage.promptTokens ?? 0) * 4,
@@ -660,13 +790,44 @@ export class AgentLoop {
           if (this.aborted) break;
         }
 
+        // ===== 能力 B 轨迹埋点：llm_response（含单次 tokenUsage，层1，§6.1）=====
+        const finishReason =
+          finalToolCalls.length > 0 ? "tool_calls" : fullContent ? "stop" : "length";
+        yield this.buildTrace({
+          turn: traceTurn,
+          stepId: null,
+          kind: "llm_response",
+          finishReason,
+          toolCallsCount: finalToolCalls.length,
+          completionPreview: this.buildResponsePreview(fullContent, finalToolCalls),
+          tokenUsage: turnUsage
+            ? {
+                prompt: turnUsage.promptTokens ?? 0,
+                completion: turnUsage.completionTokens ?? 0,
+                total: (turnUsage.promptTokens ?? 0) + (turnUsage.completionTokens ?? 0),
+                cache: turnUsage.cacheReadTokens ?? 0,
+              }
+            : this.estimateTokenUsage(activeMessages, fullContent),
+        });
+
         // §18.6.1 H1: 取消后提前收尾
         if (this.aborted) {
+          // 记忆补漏：取消也必须索引本轮（否则该轮永久不可召回 → 记忆恒 0）
+          await this.indexTurnMemory(fullContent || "");
           yield { type: "done", cancelled: true } as AgentEvent;
           return;
         }
       } catch (error: unknown) {
         const errMsg = error instanceof Error ? error.message : String(error);
+        // 能力 B 轨迹：LLM 调用失败时仍补一条 llm_response(error) 轨迹，
+        // 否则右栏该轮只剩 context + llm_request、缺响应，用户会看到「缺少了一个」（如 API 访问被拒绝→任务暂停场景）。
+        yield this.buildTrace({
+          turn: traceTurn,
+          stepId: null,
+          kind: "llm_response",
+          finishReason: "error",
+          error: this.filterCredentials(errMsg),
+        });
         yield { type: "error", message: `LLM 调用失败: ${errMsg}` };
         this.state = { ...this.state, status: "error" };
         return;
@@ -748,6 +909,8 @@ export class AgentLoop {
         for (const tc of finalToolCalls) {
           // §18.6.1 H1: 工具执行前若已取消,直接收尾
           if (this.aborted) {
+            // 记忆补漏：取消也必须索引本轮（否则该轮永久不可召回 → 记忆恒 0）
+            await this.indexTurnMemory(fullContent || "");
             yield { type: "done", cancelled: true } as AgentEvent;
             return;
           }
@@ -757,6 +920,25 @@ export class AgentLoop {
             params = JSON.parse(tc.function.arguments);
           } catch {
             params = {};
+          }
+
+          // #33 ask_user：模型主动向用户提问（choice/input）→ 等待回答，回答作为工具结果回灌，不经权限门
+          if (toolName === "ask_user") {
+            const askResult = yield* this.handleAskUser(
+              params,
+              undefined,
+              undefined,
+              this.contextComposer ? activeMessages : undefined,
+            );
+            yield { type: "tool_end", toolCallId: tc.id, toolName, result: askResult };
+            const askMsg: Message = {
+              role: "tool",
+              tool_call_id: tc.id,
+              content: askResult.success ? (askResult.output || "") : `错误: ${askResult.error}`,
+            };
+            this.messages.push(askMsg);
+            if (this.contextComposer) activeMessages.push(askMsg);
+            continue;
           }
 
           const tool = this.toolRegistry.get(toolName);
@@ -788,10 +970,13 @@ export class AgentLoop {
           if (!proceed) continue;
 
           // 工具执行超时保护：复用 executeWithTimeout（与 runStepReAct 共用）
+          const toolStart = Date.now();
           try {
             const result = await this.executeWithTimeout(toolName, params);
 
             yield { type: "tool_end", toolCallId: tc.id, toolName, result };
+            // 能力 B 轨迹埋点：tool（脱敏 + 耗时）
+            yield* this.yieldToolTrace(traceTurn, null, toolName, params, result, Date.now() - toolStart);
 
             // §6.3/§6.10:文件改动 → 下发 file_changed（带 unified diff，供 Inline Diff 逐条 accept/reject）
             if (this.pendingFileChanges.length) {
@@ -848,6 +1033,8 @@ export class AgentLoop {
               error: timeoutMsg,
             };
             yield { type: "tool_end", toolCallId: tc.id, toolName, result: timeoutResult };
+            // 能力 B 轨迹埋点：tool（超时失败，脱敏 + 耗时）
+            yield* this.yieldToolTrace(traceTurn, null, toolName, params, timeoutResult, Date.now() - toolStart);
 
             logOperation({
               timestamp: new Date().toISOString(),
@@ -878,12 +1065,17 @@ export class AgentLoop {
       }
 
       // ---- 情况 3: 空回复（异常情况）----
+      // 记忆补漏：异常空回复同样索引本轮提问
+      await this.indexTurnMemory(fullContent || "");
       yield { type: "done" };
       this.state = { ...this.state, status: "done" };
       return;
     }
 
     // 达到最大轮次
+    // 记忆补漏：达到最大轮次也必须索引 —— 长工具链轮次全部漏索引是「记忆恒 0」的主因之一。
+    // 注意此处已脱离 for 循环作用域取不到 fullContent，故只索引用户提问。
+    await this.indexTurnMemory("");
     yield {
       type: "text",
       content: this.filterCredentials("\n(已达到最大对话轮次，请重新描述您的问题)"),
@@ -975,6 +1167,9 @@ export class AgentLoop {
     }
   }
 
+  /** 已完成会话记忆索引的轮次键（`sessionId:sessionTurn`），保证每轮只索引一次（幂等）。 */
+  private indexedMemoryRounds = new Set<string>();
+
   /**
    * 把本轮「用户提问 + 助手回答」双写进会话记忆向量集合（best-effort）。
    *
@@ -986,6 +1181,10 @@ export class AgentLoop {
    */
   private async indexTurnMemory(assistantContent: string): Promise<void> {
     if (!this.ragService || !this.lastUserMessage) return;
+    // 幂等：本轮已被某个终态入口索引过就跳过，避免「取消 / 空回复 / 超轮」多处收尾重复写入同一轮。
+    const roundKey = `${this.sessionId}:${this.currentSessionTurn ?? this.state.turns}`;
+    if (this.indexedMemoryRounds.has(roundKey)) return;
+    this.indexedMemoryRounds.add(roundKey);
     try {
       const now = Date.now();
       const turns: import("../rag/rag-types").ConversationTurn[] = [
@@ -995,13 +1194,17 @@ export class AgentLoop {
           content: this.lastUserMessage,
           timestamp: now - 1,
         },
-        {
+      ];
+      // 助手答复可能为空（取消 / 达到最大轮次 / 空回复）：此时仍索引「用户提问」，
+      // 保证该轮后续可被检索到 —— 否则这些轮次永远不进向量库，触发「记忆恒 0」。
+      if (assistantContent && assistantContent.trim()) {
+        turns.push({
           turnId: this.state.turns,
           role: "assistant",
           content: assistantContent.slice(0, 2000),
           timestamp: now,
-        },
-      ];
+        });
+      }
       await this.ragService.indexConversation(this.sessionId, turns);
     } catch {
       /* memory indexing failure is non-fatal */
@@ -1023,6 +1226,273 @@ export class AgentLoop {
    */
   private genId(): string {
     return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  /**
+   * 生成 RFC4122 v4 风格的 UUID（无外部依赖，Node / 浏览器通用），用于 trace 条目 id。
+   */
+  private genUuid(): string {
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  /**
+   * 组装一条能力 B 轨迹事件（绑定会话、带时间戳与 UUID），供 `yield` 下发。
+   * 调用方只需填除 id / sessionId / ts 外的字段。
+   */
+  /** 当前会话的第几轮用户对话（从 1）。
+   *  用 turnCounter（每次真实用户提问 +1，run() 入口 567 行）而非「user 消息条数」——
+   *  因为计划模式的步骤聚焦指令、检索上下文注入、授权/拒绝回流都是合成 user 消息，
+   *  若数消息条数会把一轮拆成多个 round，导致轨迹被拆散到外层（用户反馈 #1/#9）。
+   *  turnCounter 保证「一次用户提问触发的一整轮 agent 循环（含计划多步骤）共享同一 round」，
+   *  前端按 round 分组即为「用户问题 → 其下完整调用周期」。 */
+  private currentRound(): number {
+    return this.currentSessionTurn > 0 ? this.currentSessionTurn : 1;
+  }
+
+  /**
+   * 能力 B：构造 llm_response 的文本预览。
+   * 工具调用轮次模型通常无正文输出（其输出即 tool_calls），此前 completionPreview 为空，
+   * 轨迹「响应」节点只剩标题、正文为空，用户误以为响应未被记录。这里在无正文时
+   * 回退为工具调用摘要，保证响应节点始终有可读内容（不影响有正文的正常轮次）。
+   */
+  private buildResponsePreview(fullContent: string, toolCalls: ToolCall[]): string {
+    if (fullContent && fullContent.trim()) {
+      return this.filterCredentials(fullContent.slice(0, 2000));
+    }
+    if (toolCalls && toolCalls.length > 0) {
+      const names = toolCalls
+        .map((tc: any) => tc?.function?.name || tc?.name || "tool")
+        .filter(Boolean)
+        .slice(0, 20)
+        .join(", ");
+      return this.filterCredentials(`[本轮无正文输出，模型请求调用工具] ${names}`);
+    }
+    return "";
+  }
+
+  private buildTrace(
+    entry: Omit<import("../types/agent").TraceEntry, "id" | "sessionId" | "ts">,
+  ): AgentEvent {
+    return {
+      type: "trace",
+      entry: {
+        id: this.genUuid(),
+        sessionId: this.sessionId,
+        ts: new Date().toISOString(),
+        round: this.currentRound(),
+        userQuestion: this.currentUserQuestion,
+        ...entry,
+      },
+    } as AgentEvent;
+  }
+
+  /**
+   * 问题1：真正调用大模型生成本轮对话的结构化总结（此前是 Web 侧本地拼接，非模型生成）。
+   * 返回 TaskSummary；任何失败都回退到本地机械汇总，保证前端永远有汇总卡。
+   * @param round 会话级轮次（与轨迹 round 一致）
+   */
+  async summarizeRound(
+    round: number,
+    outcome: "done" | "cancelled" | "error" = "done",
+  ): Promise<TaskSummary> {
+    const userQ = (this.currentUserQuestion || this.lastUserMessage || "").trim();
+    const transcript = this.buildRoundTranscript();
+    // #31：终态提示——取消/中断时明确要求 LLM 不要谎报"已完成"
+    const outcomeHint =
+      outcome === "cancelled"
+        ? "\n注意：本轮任务被用户**中途取消**，请在 overview 中如实说明「本轮未跑完/已取消」，不要把未完成的步骤写成已完成。"
+        : outcome === "error"
+          ? "\n注意：本轮任务**因错误中断**，请在 overview 中如实说明中断原因，并把未完成的部分列入 sections。"
+          : "";
+    const prompt = [
+      "你是一个严谨的工程助理。下面是一轮墨坊与用户的对话记录。",
+      "请为该轮对话生成一份「结果报告」，严格按以下 JSON 输出（不要添加任何解释文字或 markdown 代码块围栏）：",
+      '{ "overview": "先直接回答用户本轮问题（结论/答案/产出物），再一句话说明总体结果",',
+      '  "sections": [',
+      '    { "severity": "ok",       "title": "已完成",     "detail": "本轮做成的事/成功项，逐条一句话" },',
+      '    { "severity": "critical", "title": "失败与问题", "detail": "失败/报错/未达成的项（没有则省略此条）" },',
+      '    { "severity": "major",    "title": "待你决策",   "detail": "需要用户拍板或下一步要做的事（没有则省略此条）" }',
+      "  ],",
+      '  "decisions": ["需要用户决策的事项，逐条字符串；没有则空数组"] }',
+      "要求：sections 至少给出「已完成」一类；有失败必须给「失败与问题」；有需要用户拿主意的必须给「待你决策」并同步写入 decisions。",
+      "【overview 硬性要求】overview 必须首先回应用户的问题本身：用户问「这是什么/有哪些/为什么」，就先给出对应的答案、清单或结论；用户要求「改/做/生成」，就先说明最终产出物（文件路径、内容要点、是否成功）。严禁把 overview 写成过程流水账（如「调用了 N 次工具」「读了某个文件」）——工具调用只是手段，工具结果才是答案；过程统计另有字段承载，不要写进 overview。",
+      "【内容来源】只能依据下方对话记录中真实出现的信息作答，不得编造未读到的文件内容或未执行的结论；记录里没有的信息就如实说「记录中未体现」。",
+      outcomeHint,
+      "",
+      `用户本轮的问题：\n${userQ || "(未记录)"}`,
+      "",
+      `本轮对话记录：\n${transcript}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    let raw = "";
+    try {
+      const stream = await this.provider.chat([{ role: "user", content: prompt }], {
+        model: this.model,
+        maxTokens: 800,
+        temperature: 0.2,
+      });
+      for await (const chunk of stream) {
+        if (chunk.content) raw += chunk.content;
+      }
+    } catch {
+      return this.buildLocalRoundSummary(userQ, outcome);
+    }
+    return this.parseRoundSummary(raw, userQ, outcome);
+  }
+
+  /** 抽取本轮对话记录（从最后一条 user 消息到结尾，剔除 system，截断到 6k 字） */
+  private buildRoundTranscript(): string {
+    const msgs = this.messages;
+    let start = 0;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "user") {
+        start = i;
+        break;
+      }
+    }
+    return msgs
+      .slice(start)
+      .filter((m) => m.role !== "system")
+      .map((m) => {
+        const c = typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+        const tc = (m as any).tool_calls?.length
+          ? `\n[工具调用: ${(m as any).tool_calls.map((t: any) => t.function?.name).join(", ")}]`
+          : "";
+        // 工具结果才是「答案」的来源：标注角色并单条截断 1200 字，避免被 6k 总限整体截掉
+        const role = m.role === "tool" ? "工具结果" : m.role === "user" ? "User" : "Assistant";
+        const body = m.role === "tool" ? c.slice(0, 1200) : c;
+        return `${role}: ${body}${tc}`;
+      })
+      .join("\n")
+      .slice(0, 6000);
+  }
+
+  /** 把模型输出解析为 TaskSummary（容忍 ```json 围栏与多余文字；失败则用原文当 overview） */
+  private parseRoundSummary(
+    raw: string,
+    userQ: string,
+    outcome: "done" | "cancelled" | "error" = "done",
+  ): TaskSummary {
+    const stats = this.computeRoundStats();
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        const obj = JSON.parse(jsonMatch[0]);
+        const overview =
+          typeof obj.overview === "string" && obj.overview.trim()
+            ? obj.overview.trim()
+            : raw.trim().slice(0, 600);
+        const sections = Array.isArray(obj.sections)
+          ? obj.sections
+              .filter((s: any) => s && (s.title || s.detail))
+              .map((s: any) => ({
+                severity: ["critical", "major", "minor", "ok"].includes(s.severity) ? s.severity : "ok",
+                title: String(s.title || "要点"),
+                detail: String(s.detail || ""),
+              }))
+          : [];
+        // #31：解析「待你决策」决策项（结果报告第三段）
+        const decisions = Array.isArray(obj.decisions)
+          ? obj.decisions.map((d: any) => String(d)).filter((d: string) => d.trim())
+          : [];
+        // 一致性兜底：有 decisions 但 sections 缺「待你决策」→ 补一条，保证卡片两处口径一致
+        if (
+          decisions.length > 0 &&
+          !sections.some((s: { title: string }) => /待你决策|待决策|需你决策/.test(s.title))
+        ) {
+          sections.push({ severity: "major", title: "待你决策", detail: decisions.join("；") });
+        }
+        return {
+          overview,
+          stats,
+          sections: sections.length
+            ? sections
+            : [{ severity: "ok", title: "本轮完成", detail: overview }],
+          decisions: decisions.length ? decisions : undefined,
+          outcome,
+        };
+      } catch {
+        /* 落到下方退化分支 */
+      }
+    }
+    return {
+      overview: raw.trim().slice(0, 800) || (userQ ? `已完成：${userQ}` : "本轮对话已完成"),
+      stats,
+      sections: [],
+      outcome,
+    };
+  }
+
+  /** 机械统计本轮工具调用次数（success/failed 难从消息精确判定，统一记 done，失败信息交由 LLM sections 表达） */
+  private computeRoundStats(): TaskSummary["stats"] {
+    const msgs = this.messages;
+    let start = 0;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "user") {
+        start = i;
+        break;
+      }
+    }
+    let total = 0;
+    for (const m of msgs.slice(start)) {
+      if (m.role === "assistant" && (m as any).tool_calls?.length) {
+        total += (m as any).tool_calls.length;
+      }
+    }
+    return { total, done: total, failed: 0, skipped: 0 };
+  }
+
+  /** LLM 调用完全失败时的本地回退总结（#31：带上终态，取消/中断如实标注） */
+  private buildLocalRoundSummary(
+    userQ: string,
+    outcome: "done" | "cancelled" | "error" = "done",
+  ): TaskSummary {
+    const stats = this.computeRoundStats();
+    const prefix =
+      outcome === "cancelled" ? "（已取消）" : outcome === "error" ? "（异常中断）" : "";
+    const sections: TaskSummary["sections"] =
+      stats.total > 0 ? [{ severity: "ok", title: "执行动作", detail: `共调用 ${stats.total} 次工具` }] : [];
+    if (outcome === "cancelled") {
+      sections.push({ severity: "minor", title: "本轮已取消", detail: "任务被用户中途取消，未跑完全部步骤。" });
+    } else if (outcome === "error") {
+      sections.push({ severity: "critical", title: "本轮异常中断", detail: "任务执行过程中出现错误，未能正常结束。" });
+    }
+    return {
+      overview: `${prefix}${userQ ? `已完成本轮对话：${userQ}` : "本轮对话已完成。"}`,
+      stats,
+      sections,
+      outcome,
+    };
+  }
+
+  /**
+   * 能力 B 轨迹：工具调用埋点（脱敏后下发）。
+   * 在 run() / runStepReAct 的工具执行前后各调一次，统一产出 tool 类 trace。
+   */
+  private *yieldToolTrace(
+    turn: number,
+    stepId: string | null | undefined,
+    toolName: string,
+    params: Record<string, unknown>,
+    result: { success: boolean; output?: string; error?: string },
+    durationMs: number,
+  ): Generator<AgentEvent> {
+    yield this.buildTrace({
+      turn,
+      stepId: stepId ?? null,
+      kind: "tool",
+      toolName,
+      params: this.filterCredentials(JSON.stringify(params)).slice(0, 4000),
+      result: this.filterCredentials(JSON.stringify(result)).slice(0, 4000),
+      success: result.success,
+      durationMs,
+    });
   }
 
   /**
@@ -1121,6 +1591,33 @@ export class AgentLoop {
   }
 
   /**
+   * 估算单次调用的 token 用量（≈4 字符/token），用于 Provider 未回传 usage 的兜底。
+   *
+   * 部分 OpenAI 兼容网关（如某些 qwen/聚合端点）会忽略 `stream_options.include_usage`，
+   * 流式末块不带 usage，导致轨迹 token 恒为 0。此处按字符估算（与 §10.7 成本面板同口径）
+   * 并标注 `estimated: true`，供轨迹明确区分「真实用量」与「估算用量」。
+   *
+   * @param promptMessages 本次发给模型的消息
+   * @param completion 模型本轮的文本输出
+   * @returns 估算用量；prompt 与 completion 均为 0 时返回 undefined
+   */
+  private estimateTokenUsage(
+    promptMessages: Message[],
+    completion: string,
+  ): { prompt: number; completion: number; total: number; cache: number; estimated: true } | undefined {
+    const prompt = Math.ceil(JSON.stringify(promptMessages).length / 4);
+    const completionTokens = Math.ceil((completion || "").length / 4);
+    if (prompt + completionTokens === 0) return undefined;
+    return {
+      prompt,
+      completion: completionTokens,
+      total: prompt + completionTokens,
+      cache: 0,
+      estimated: true,
+    };
+  }
+
+  /**
    * 挂起当前执行，等待用户通过 `resolveInterrupt` 回传中断响应（HITL 中断-恢复，决策①，§4.6）。
    *
    * 返回 Promise 在用户响应到达时被 resolve；若超过 `interruptTimeoutMs`（断线/未响应），
@@ -1177,6 +1674,20 @@ export class AgentLoop {
   }
 
   /**
+   * #24 实时注入（运行中指定发送）：把用户补充信息压入队列，主循环每轮开始处并入当前上下文，
+   * 令 LLM 以更新后的上下文重新推理（而非简单放行）。复用 HITL 的「运行中干预」模式。
+   *
+   * @param content 用户补充文本
+   * @returns 是否接受（仅当 agent 正在运行 main loop 时接受；空闲态返回 false，调用方应改为普通发送）
+   */
+  injectUserMessage(content: string): boolean {
+    if (!content || !content.trim()) return false;
+    if (!this.isRunning()) return false;
+    this.pendingInjections.push(content);
+    return true;
+  }
+
+  /**
    * 返回当前挂起的中断展示信息（用于 WS 重连/切会话后由后端补发，恢复 HITL 卡片，§S1）。
    * 若无挂起中断则返回 null。
    */
@@ -1211,7 +1722,7 @@ export class AgentLoop {
     switch (resp.kind) {
       case "confirm":
         return resp.approved
-          ? `用户已授权执行${step ? `步骤「${step.description}」` : "该操作"}${resp.remember ? "（已记住本次会话授权）" : ""}。`
+          ? `用户已授权执行${step ? `步骤「${step.description}」` : "该操作"}${resp.remember ? "（已记住，后续同类命令不再询问）" : ""}。`
           : `用户拒绝执行${step ? `步骤「${step.description}」` : "该操作"}${resp.reason ? `，原因：${resp.reason}` : ""}。`;
       case "choice":
         return `用户选择了选项：${resp.optionId}。`;
@@ -1284,6 +1795,62 @@ export class AgentLoop {
    * @param planId 所属计划 id（可选，用于前端锚定计划树）
    * @returns true=放行执行；false=已拒绝（内部已处理回填，调用方应跳过该 tool call）
    */
+  /**
+   * #33 ask_user 拦截：把「工具调用」转为 HITL 人机交互（用户结果录入）。
+   *
+   * 模型无法拍板时主动提问：有 options → `kind=choice`（可附自由录入）；否则 `kind=input`。
+   * 用户回答经 renderResponse 转写后，既作为**工具结果**返回给 LLM，也写入消息历史（含 extraSink），
+   * 使下一轮 LLM 以新信息继续推理。此处**不经过权限门**——它本身就是人机交互，不是「操作授权」。
+   *
+   * @param params 工具入参（question / options / allowCustom / inputType）
+   * @param stepId 所属步骤（计划路径下有值）
+   * @param planId 所属计划
+   * @param extraSink contextComposer 模式下需同步写入的第二个消息数组
+   * @returns 工具结果（output = 用户回答文本）
+   */
+  private async *handleAskUser(
+    params: Record<string, unknown>,
+    stepId?: string,
+    planId?: string,
+    extraSink?: Message[],
+  ): AsyncGenerator<AgentEvent, ToolResult, unknown> {
+    const question = String(params.question || "需要你的确认");
+    const rawOptions = Array.isArray(params.options)
+      ? (params.options as unknown[]).map((o) => String(o)).filter((s) => s.trim())
+      : [];
+    const allowCustom = params.allowCustom === undefined ? true : !!params.allowCustom;
+    const mask = String(params.inputType || "text") === "password";
+    const kind: InterruptKind = rawOptions.length > 0 ? "choice" : "input";
+    const interruptId = `it_ask_${this.genId()}`;
+    const interruptEvent: AgentEvent = {
+      type: "interrupt",
+      interruptId,
+      stepId,
+      planId,
+      kind,
+      title: "Agent 需要你的决定",
+      message: question,
+      options: kind === "choice" ? rawOptions.map((label, i) => ({ id: `opt_${i}`, label })) : undefined,
+      allowCustom: kind === "choice" ? allowCustom : undefined,
+      mask: kind === "input" ? mask : undefined,
+      placeholder: kind === "input" ? "请输入" : undefined,
+    };
+    yield interruptEvent;
+
+    let resp: InterruptResponse;
+    try {
+      resp = await this.awaitInterrupt(interruptId, stepId, interruptEvent);
+    } catch {
+      // 超时/断线：不永久挂起，以占位回答继续，交由 LLM 决定如何收场
+      resp = { kind: "input", text: "[用户未在时限内回应]" };
+    }
+    const answer = this.renderResponse(resp);
+    const reflow: Message = { role: "user", content: `[用户回答（ask_user）] ${answer}` };
+    this.messages.push(reflow);
+    if (extraSink) extraSink.push(reflow);
+    return { success: true, output: answer };
+  }
+
   private async *gateToolExecution(
     toolName: string,
     params: Record<string, unknown>,
@@ -1295,18 +1862,20 @@ export class AgentLoop {
      *  拒绝/响应需同步写入避免出现"LLM 看不到拒绝"的偏差；非 contextComposer 模式传 undefined 即可（二者同源） */
     extraSink?: Message[],
   ): AsyncGenerator<AgentEvent, boolean, unknown> {
-    // 单一裁决点（§4.8）：四档预设 + supervision + 硬底线，避免判定逻辑散落两处
+    // 单一裁决点（§4.8）：四档预设 + supervision + 硬底线 + 各命令细项覆盖，避免判定逻辑散落两处
     const decision = resolveToolGate({
       preset: this.permissionPreset,
       supervision: this.supervision,
       riskClass: normalizedLevel,
       requiresApproval: needsApprove,
+      override: this.toolOverrides[toolName],
     });
     if (!decision.needsConfirm) return true;
     // 已有未过期授权缓存 → 跳过中断、直接放行（仅 trustEligible 档位；硬底线/强监督不吃缓存）
+    // 授权按「工具名+风险类」全局生效，故不传 sessionId（换会话/重启仍命中，不再反复询问）
     if (decision.trustEligible) {
       const mgr = getSessionManager();
-      if (mgr?.getTrustGrant(toolName, normalizedLevel, this.sessionId)) return true;
+      if (mgr?.getTrustGrant(toolName, normalizedLevel)) return true;
     }
 
     const interruptId = `it_tool_${toolName}_${this.genId()}`;
@@ -1356,9 +1925,10 @@ export class AgentLoop {
       return false;
     }
     // 用户授权且勾选「记住」→ 写入信任档案（§4.8.2 信任渐进；仅 trustEligible 档位可保存）
+    // 全局生效：session_id 列存 workspacePath 仅供审计，命中不依赖它
     if (decision.trustEligible && resp.kind === "confirm" && resp.approved && resp.remember) {
       getSessionManager()?.saveTrustGrant({
-        sessionId: this.sessionId,
+        sessionId: this.workspacePath,
         toolName,
         riskClass: normalizedLevel,
       });
@@ -1393,7 +1963,20 @@ export class AgentLoop {
       // ② 跨会话用户画像（G1 规划推理 + 中断反馈沉淀，§4.7.2 ②）
       // 注：画像已统一在 run() 首轮注入 system prompt（§S2），此处仅作未注入时的兜底，避免重复注入
       if (!this.profileInjected) {
-        const profileResults = await this.ragService.searchUserProfile(userText, 3);
+        let profileResults: Array<{ summary: string; score: number; kind: string }> = [];
+        if (this.ragService) {
+          try {
+            profileResults = await this.ragService.searchUserProfile(userText, 3);
+          } catch (err: any) {
+            console.warn("[AgentLoop] searchUserProfile (vector) failed, falling back to structured:", err?.message || err);
+          }
+        }
+        // 向量无结果时，用结构化表兜底（无 embedding 也能召回记忆）
+        if (profileResults.length === 0) {
+          profileResults = getSessionManager()
+            .searchUserProfileEntries(userText, 3)
+            .map((e) => ({ summary: e.text, score: e.score, kind: e.kind }));
+        }
         if (profileResults.length > 0) {
           parts.push(
             "[User profile (learned from past sessions)]\n" +
@@ -1433,12 +2016,27 @@ export class AgentLoop {
    * @param text 要记录的文本
    */
   private recordUserProfile(kind: UserProfileEntry["kind"], text: string): void {
-    if (!this.ragService || !text) return;
-    this.ragService
-      .indexUserProfile([{ kind, text, sessionId: this.sessionId, timestamp: Date.now() }])
-      .catch(() => {
-        /* 画像写入失败不影响主流程 */
-      });
+    if (!text) return;
+    const clean = text.trim();
+    if (!clean) return;
+    const entry = { kind, text: clean, sessionId: this.sessionId };
+    // ① 结构化落库（记忆真相源，不依赖 embedding）：始终尝试，失败必须显式暴露
+    try {
+      getSessionManager().saveUserProfileEntry(entry);
+    } catch (err) {
+      console.error("[AgentLoop] saveUserProfileEntry (structured) failed:", err);
+    }
+    // ② 向量索引（语义检索增强，best-effort）：embedding 不可用时不再让记忆整体为空
+    if (this.ragService) {
+      this.ragService
+        .indexUserProfile([{ kind, text: clean, sessionId: this.sessionId, timestamp: Date.now() }])
+        .catch((err) => {
+          console.warn(
+            "[AgentLoop] indexUserProfile (vector) failed, structured copy retained:",
+            err?.message || err,
+          );
+        });
+    }
   }
 
   /**
@@ -1554,7 +2152,16 @@ export class AgentLoop {
     await this.injectRetrievalContext(userMessage);
 
     this.lastUserMessage = userMessage;
+    this.currentUserQuestion = userMessage;
     this.state = { ...this.state, turns: 1, status: "thinking" };
+
+    // Issue A：与 run() 一致，按「会话级轮次」自增（executePlan 是计划模式主路径，
+    // 此前未更新 currentSessionTurn/sessionTurns → 所有计划模式 trace 的 round 恒为 1，
+    // 导致每轮计划任务都被归并到同一个组头）。实例级 turnCounter 同步自增以保持日志口径一致。
+    this.turnCounter++;
+    const planSessionTurn = (this.sessionTurns.get(this.sessionId) ?? 0) + 1;
+    this.sessionTurns.set(this.sessionId, planSessionTurn);
+    this.currentSessionTurn = planSessionTurn;
 
     // Emit task_plan event with only UI-relevant fields
     yield {
@@ -1690,7 +2297,12 @@ export class AgentLoop {
       // Phase 1: 同方式重试
       for (let attempt = 0; attempt < maxRetries && !success; attempt++) {
         // §18.6.1 H1: 用户在步骤流式期间取消 → 立即终止整个计划，不再进入下一步/重试
-        if (this.aborted) return;
+        if (this.aborted) {
+          // 记忆补漏：计划被取消时 executePlan 会直接 return（不产 task_done），
+          // 原先这里完全不写会话记忆 → 计划模式「记忆恒 0」。此处补索引。
+          await this.indexTurnMemory(completedStepSummaries.map((s) => s.summary).join("\n"));
+          return;
+        }
         const msgCountBefore = this.messages.length;
         try {
           const iter = this.runStepReAct(
@@ -1708,7 +2320,12 @@ export class AgentLoop {
             iterResult = await iter.next();
           }
           // 子步已因取消而 yield 过 done(cancelled) 并 return；此处直接终止计划，避免把取消误判为成功
-          if (this.aborted) return;
+          if (this.aborted) {
+          // 记忆补漏：计划被取消时 executePlan 会直接 return（不产 task_done），
+          // 原先这里完全不写会话记忆 → 计划模式「记忆恒 0」。此处补索引。
+          await this.indexTurnMemory(completedStepSummaries.map((s) => s.summary).join("\n"));
+          return;
+        }
           success = true;
           step.status = "completed";
           const runResult = iterResult.value as { summary: string; output: string };
@@ -1840,18 +2457,25 @@ export class AgentLoop {
           };
         }
         this.state = { ...this.state, status: "error" };
+        // 记忆补漏：计划失败收尾也要索引本轮（executePlan 原先完全不写会话记忆 → 计划模式记忆恒 0）
+        await this.indexTurnMemory(completedStepSummaries.map((s) => s.summary).join("\n"));
         yield { type: "task_done", planId: plan.id, status: "failed" };
         return;
       }
     }
 
     // 3. 全部完成
+    // 记忆补漏：计划全部完成同样写入会话记忆（否则下一轮检索不到本轮内容 → 记忆恒 0）
+    await this.indexTurnMemory(completedStepSummaries.map((s) => s.summary).join("\n"));
     yield {
       type: "task_done",
       planId: plan.id,
       status: "completed",
       summary: this.buildTaskCompletionSummary(userMessage, completedStepSummaries),
     };
+    // §S2：规划任务完成后 best-effort 提炼并沉淀用户偏好（后台进行，不阻塞主流程）
+    // 与 run() 路径一致，使「走计划」的任务也能自动积累记忆。
+    void this.digestProfile();
     this.state = { ...this.state, status: "done" };
   }
 
@@ -1961,6 +2585,18 @@ export class AgentLoop {
     this.currentStepId = step.id;
 
     for (let turn = 0; turn < maxTurns; turn++) {
+      // #24 实时注入：把运行中用户补充的信息并入当前上下文，令 LLM 重新推理（场景1 补充/纠错）。
+      // executePlan 子循环同样消费 pendingInjections（与 run() 主循环一致）。
+      if (this.pendingInjections.length > 0) {
+        const injections = this.pendingInjections;
+        this.pendingInjections = [];
+        for (const inj of injections) {
+          const userMsg: Message = { role: "user", content: `[用户中途补充] ${inj}` };
+          this.messages.push(userMsg);
+          yield { type: "injection", content: inj } as AgentEvent;
+        }
+      }
+
       const tools = this.toolRegistry.getDefinitions();
       let fullContent = "";
       let finalToolCalls: ToolCall[] = [];
@@ -1968,26 +2604,99 @@ export class AgentLoop {
       // §10.7 成本透明:累计输入字符
       this.costInputChars += JSON.stringify(this.messages).length;
 
-      for await (const chunk of this.retryChat(
-        this.messages,
-        tools.length > 0 ? tools : undefined,
-        3,
-        this.abortController?.signal,
-      )) {
-        if (chunk.content) {
-          fullContent += chunk.content;
-          yield { type: "text", content: this.filterCredentials(chunk.content) };
+      // ===== 能力 B 轨迹埋点：context + llm_request（计划模式子循环每轮一次，脱敏后下发，§6.1）=====
+      this.traceTurnSeq++;
+      const traceTurn = this.traceTurnSeq;
+      const stepSysPrompt =
+        typeof this.messages[0]?.content === "string" ? this.messages[0].content : "";
+      const stepRecentMsgs = this.messages.filter((m) => m.role !== "system");
+      yield this.buildTrace({
+        turn: traceTurn,
+        stepId: step.id,
+        kind: "context",
+        systemPromptPreview: this.filterCredentials(stepSysPrompt.slice(0, 2000)),
+        memoryCount: this.lastContextBreakdown ? (this.lastContextBreakdown.memoryItems ?? this.lastContextBreakdown.memoryTurns ?? 0) : 0,
+        recentCount: stepRecentMsgs.length,
+        tokenBreakdown: this.lastContextBreakdown
+          ? {
+              recentMessages: this.lastContextBreakdown.recentMessages ?? 0,
+              memoryTurns: this.lastContextBreakdown.memoryTurns ?? 0,
+              systemPrompt: this.lastContextBreakdown.systemPrompt ?? 0,
+              topicSummaries: this.lastContextBreakdown.topicSummaries ?? 0,
+              currentMessage: this.lastContextBreakdown.currentMessage ?? 0,
+              total: this.lastContextBreakdown.total ?? 0,
+            }
+          : undefined,
+      });
+      yield this.buildTrace({
+        turn: traceTurn,
+        stepId: step.id,
+        kind: "llm_request",
+        model: this.model,
+        toolsCount: tools.length,
+        promptPreview: this.filterCredentials(JSON.stringify(this.messages).slice(0, 2000)),
+      });
+      let turnUsage: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number } | undefined;
+
+      try {
+        for await (const chunk of this.retryChat(
+          this.messages,
+          tools.length > 0 ? tools : undefined,
+          3,
+          this.abortController?.signal,
+        )) {
+          if (chunk.content) {
+            fullContent += chunk.content;
+            yield { type: "text", content: this.filterCredentials(chunk.content) };
+          }
+          if (chunk.toolCalls && chunk.toolCalls.length > 0) {
+            finalToolCalls = chunk.toolCalls;
+          }
+          // §10.7 成本透明:若 Provider 返回真实用量则采用（优先于估算）
+          if (chunk.usage) {
+            turnUsage = chunk.usage;
+          }
+          // §18.6.1 H1: 流式期间取消立即结束本步
+          if (this.aborted) break;
         }
-        if (chunk.toolCalls && chunk.toolCalls.length > 0) {
-          finalToolCalls = chunk.toolCalls;
-        }
-        // §18.6.1 H1: 流式期间取消立即结束本步
-        if (this.aborted) break;
+      } catch (error: unknown) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        // 能力 B 轨迹：计划模式步骤内 LLM 调用失败（如 API 访问被拒绝）也要留痕，
+        // 否则该步轨迹只有 context + llm_request、缺响应，右栏会「缺少了一个」。
+        // 保留原行为：错误继续向上冒泡，由 executePlan catch 标记步骤失败并发 task_pause。
+        yield this.buildTrace({
+          turn: traceTurn,
+          stepId: step.id,
+          kind: "llm_response",
+          finishReason: "error",
+          error: this.filterCredentials(errMsg),
+        });
+        throw error;
       }
       if (this.aborted) {
         yield { type: "done", cancelled: true } as AgentEvent;
         return { summary: "", output: "" };
       }
+
+      // ===== 能力 B 轨迹埋点：llm_response（含单次 tokenUsage，层1，§6.1）=====
+      const stepFinishReason =
+        finalToolCalls.length > 0 ? "tool_calls" : fullContent ? "stop" : "length";
+      yield this.buildTrace({
+        turn: traceTurn,
+        stepId: step.id,
+        kind: "llm_response",
+        finishReason: stepFinishReason,
+        toolCallsCount: finalToolCalls.length,
+        completionPreview: this.buildResponsePreview(fullContent, finalToolCalls),
+        tokenUsage: turnUsage
+          ? {
+              prompt: turnUsage.promptTokens ?? 0,
+              completion: turnUsage.completionTokens ?? 0,
+              total: (turnUsage.promptTokens ?? 0) + (turnUsage.completionTokens ?? 0),
+              cache: turnUsage.cacheReadTokens ?? 0,
+            }
+          : this.estimateTokenUsage(this.messages, fullContent),
+      });
 
       if (finalToolCalls.length === 0) {
         if (!fullContent) {
@@ -2029,6 +2738,18 @@ export class AgentLoop {
           params = {};
         }
 
+        // #33 ask_user：计划步骤内模型主动向用户提问 → 转为 choice/input 中断并等待回答，回答作为工具结果回灌
+        if (toolName === "ask_user") {
+          const askResult = yield* this.handleAskUser(params, step.id, planId, undefined);
+          yield { type: "tool_end", toolCallId: tc.id, toolName, result: askResult };
+          this.messages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: askResult.success ? (askResult.output || "") : `错误: ${askResult.error}`,
+          });
+          continue;
+        }
+
         const tool = this.toolRegistry.get(toolName);
         const safeLevel = tool?.riskLevel || "safe";
         const needsApprove = tool?.requiresApproval || false;
@@ -2061,6 +2782,7 @@ export class AgentLoop {
         if (!proceed) continue;
 
         let toolResult: ToolResult;
+        const toolStart = Date.now();
         try {
           toolResult = await this.executeWithTimeout(toolName, params);
         } catch (timeoutErr: unknown) {
@@ -2082,6 +2804,8 @@ export class AgentLoop {
           toolName,
           result: toolResult,
         };
+        // 能力 B 轨迹埋点：tool（脱敏 + 耗时）
+        yield* this.yieldToolTrace(traceTurn, step.id, toolName, params, toolResult, Date.now() - toolStart);
 
         // §6.3/§6.10:文件改动 → file_changed（带 unified diff）
         if (this.pendingFileChanges.length) {

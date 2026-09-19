@@ -33,7 +33,7 @@ export interface ToolGateDecision {
    */
   trustEligible: boolean;
   /** 判定来源，便于日志排查与中断卡文案 */
-  reason: "hard-line" | "supervision" | "tool-approval" | "preset" | "auto-pass";
+  reason: "hard-line" | "supervision" | "tool-approval" | "preset" | "auto-pass" | "tool-override";
 }
 
 /** 该档位是否接受「记住此授权」（仅"首次确认后放行"语义的档位为 true） */
@@ -61,17 +61,36 @@ function presetAllowsTrust(preset: PermissionPreset): boolean {
  * @param params.requiresApproval 工具自身声明的 requiresApproval
  * @returns 是否确认 + 是否可走信任缓存 + 判定来源
  */
+/** 单工具细项覆盖（"各命令细项开关"）：allow=放行 / deny=每次确认不可记 / ask=每次确认可记 */
+export type ToolOverride = "allow" | "deny" | "ask";
+
 export function resolveToolGate(params: {
   preset: PermissionPreset;
   supervision: Supervision;
   riskClass: ToolRiskClass;
   requiresApproval: boolean;
+  /** 该工具在设置页被用户显式指定的细项覆盖；undefined 表示走档位裁决 */
+  override?: ToolOverride;
 }): ToolGateDecision {
-  const { preset, supervision, riskClass, requiresApproval } = params;
+  const { preset, supervision, riskClass, requiresApproval, override } = params;
 
-  // ① 硬底线：任何档位都不可降级，且永不被信任缓存放行
+  // ① 硬底线：任何档位都不可降级，且永不被信任缓存放行（即使 allow 覆盖也不绕过）
   if (riskClass === "dangerous") {
     return { needsConfirm: true, trustEligible: false, reason: "hard-line" };
+  }
+
+  // ①.⑤ 单工具细项覆盖（最具体，优先于档位；但仍受硬底线约束）：
+  // - allow：用户显式信任该工具 → 直接放行
+  // - deny：用户显式封锁该工具 → 每次确认、不可记住
+  // - ask ：用户要求每次确认但允许「记住」→ 信任渐进
+  if (override === "allow") {
+    return { needsConfirm: false, trustEligible: false, reason: "tool-override" };
+  }
+  if (override === "deny") {
+    return { needsConfirm: true, trustEligible: false, reason: "tool-override" };
+  }
+  if (override === "ask") {
+    return { needsConfirm: true, trustEligible: true, reason: "tool-override" };
   }
 
   // ② 监督强制（显式拧紧 → 每次都问，不吃缓存）

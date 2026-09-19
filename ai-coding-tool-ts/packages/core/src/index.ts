@@ -27,7 +27,8 @@ export {
 export { buildPreferenceExtractPrompt } from "./prompts/agent-prompt";
 export { buildImageDescribePrompt, IMAGE_DESCRIPTION_FALLBACK } from "./prompts/image-prompt";
 export { ConfigPersistence, configStore } from "./config/config-persistence";
-export { ProjectContextManager, type AitoolrcConfig } from "./context/project-context";
+export { DATA_DIR, DATA_DIR_NAME, dataPath, resolveDataDir } from "./config/data-dir";
+export { ProjectContextManager, type MofangrcConfig } from "./context/project-context";
 export { ToolRegistry } from "./tools/tool-registry";
 export { createFileTools } from "./tools/file-tools";
 export { bashTool } from "./tools/bash-tool";
@@ -37,6 +38,8 @@ export { createWebTools } from "./tools/web-tools";
 export { createProcessTools, createProjectTools } from "./tools/project-tools";
 export { createGitExtendedTools } from "./tools/git-extended-tools";
 export { createTaskTools } from "./tools/task-tools";
+// #33：用户交互（让 Agent 执行中主动向用户提问，choice/input 中断）
+export { createAskUserTools } from "./tools/ask-user-tool";
 export { createEnvCheckTool, previewTool } from "./tools/utility-tools";
 export { createCodeGenTools } from "./tools/code-gen-tools";
 export { createBrowserTools } from "./tools/browser-tools";

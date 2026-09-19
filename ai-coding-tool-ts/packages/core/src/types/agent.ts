@@ -126,7 +126,11 @@ export type AgentEvent =
       diff: string;
       additions: number;
       deletions: number;
-    };
+    }
+  /** 会话级 Agent 循环轨迹（能力 B）：每轮上下文注入/LLM请求/LLM响应/工具调用各一条，按 sessionId 绑定、可回放 */
+  | { type: "trace"; entry: TraceEntry }
+  /** #24 用户中途实时补充（运行中指定发送）：core 接收后经 pendingInjections 并入下一轮上下文，令 LLM 重新推理；前端据此即时渲染用户气泡 */
+  | { type: "injection"; content: string };
 
 /** 中断种类（confirm 授权 / choice 选项 / input 自由录入，§4.6） */
 export type InterruptKind = "confirm" | "choice" | "input";
@@ -212,6 +216,13 @@ export interface TaskSummary {
   overview: string;
   stats: { total: number; done: number; failed: number; skipped: number };
   sections: { severity: "critical" | "major" | "minor" | "ok"; title: string; detail: string }[];
+  /**
+   * #31：需要用户拍板/下一步的决策项（「结果报告」第三段）。
+   * 由轮末 LLM 总结产出；无待决策事项时省略或为空数组。
+   */
+  decisions?: string[];
+  /** #31：本轮终态（done=正常完成 / cancelled=用户取消 / error=异常中断），用于前端标注与总结措辞 */
+  outcome?: "done" | "cancelled" | "error";
 }
 
 /** @deprecated 历史别名，请改用 TaskPlanStep（字段为其超集） */
@@ -272,4 +283,117 @@ export interface ToolCallRecord {
   status: "success" | "error" | "timeout";
   durationMs: number;
   timestamp: string;
+}
+
+/**
+ * 会话级 Agent 循环轨迹条目（能力 B，§4.1）。
+ *
+ * 一条记录对应一次「上下文注入 / LLM 请求 / LLM 响应 / 工具调用」。
+ * `id` 全局唯一（UUID）；`sessionId` 绑定会话；`turn` 为会话内全局单调轮次（直接模式 / 计划模式子循环共用同一序列）。
+ */
+export interface TraceEntry {
+  /** 轨迹记录 UUID */
+  id: string;
+  /** 绑定会话 id */
+  sessionId: string;
+  /** 会话内全局单调轮次（从 1），直接模式与计划模式子循环共用同一序列 */
+  turn: number;
+  /** 第几轮用户对话（从 1）：一次用户提问触发的一整轮 agent 循环共享同一 round；
+   *  计划模式下多个步骤同属一轮。用于前端按"一轮对话"分组展示（§7.2 用户反馈 #5）。
+   *  直接模式 / 计划模式均取「当前会话内 user 消息条数」作为 round。 */
+  round?: number;
+  /** 本轮用户提问原文（随轨迹下发，供前端组头直接展示，避免回退到脱敏后的 promptPreview / 系统提示 JSON） */
+  userQuestion?: string;
+  /** 计划模式下所属步骤 id；直接模式为 null */
+  stepId?: string | null;
+  /** 轨迹种类 */
+  kind: "context" | "llm_request" | "llm_response" | "tool";
+  /** ISO8601 时间戳 */
+  ts: string;
+  // —— context ——
+  /** 系统提示词截断预览（<=2k 字，脱敏） */
+  systemPromptPreview?: string;
+  /** 召回记忆条数 */
+  memoryCount?: number;
+  /** 近期消息条数 */
+  recentCount?: number;
+  /** 上下文 token 拆解（取自 context_info 的 metadata.tokenBreakdown） */
+  tokenBreakdown?: {
+    recentMessages: number;
+    memoryTurns: number;
+    systemPrompt: number;
+    topicSummaries: number;
+    currentMessage: number;
+    total: number;
+  };
+  // —— llm_request ——
+  /** 模型标识 */
+  model?: string;
+  /** 工具数量 */
+  toolsCount?: number;
+  /** 发给模型的 messages 截断预览（脱敏） */
+  promptPreview?: string;
+  // —— llm_response ——
+  /** 结束原因：stop / tool_calls / length ... */
+  finishReason?: string;
+  /** 工具调用条数 */
+  toolCallsCount?: number;
+  /** 模型原文截断预览（脱敏） */
+  completionPreview?: string;
+  /** 本次调用的 token 用量（层1 单次，§4.4） */
+  tokenUsage?: {
+    /** 输入（提示）token */
+    prompt: number;
+    /** 输出（补全）token */
+    completion: number;
+    /** 合计 = prompt + completion */
+    total: number;
+    /** 缓存命中（prompt cache read）token 数，Provider 未返回则为 0 */
+    cache?: number;
+    /** true 表示 Provider 未回传真实 usage，此处为「字符估算」（≈4 字符/token），供 UI 标注区分 */
+    estimated?: boolean;
+  };
+  /** LLM 调用失败时的错误原文（脱敏）；仅 finishReason="error" 时出现（§能力B：失败调用也要留痕，避免右栏只有请求没有响应） */
+  error?: string;
+  // —— tool ——
+  /** 工具名 */
+  toolName?: string;
+  /** 入参 JSON（脱敏） */
+  params?: string;
+  /** 出参/错误 JSON（脱敏，截断 4k） */
+  result?: string;
+  /** 是否成功 */
+  success?: boolean;
+  /** 耗时（毫秒） */
+  durationMs?: number;
+  /** 完整记录 JSON（脱敏后），用于存储明细 */
+  rawJson?: string;
+}
+
+/** 每会话 Token 统计（能力 C 层2，§4.4） */
+export interface SessionTokenStat {
+  sessionId: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  /** 该会话 llm_response 条数（= 轮次） */
+  turns: number;
+  /** 该会话 llm_response 条数 */
+  llmCalls: number;
+  /** 该会话 tool 条数 */
+  toolCalls: number;
+  costUsd: number;
+}
+
+/** 跨所有会话的 Token 统计（能力 C 层2，§4.4） */
+export interface TotalTokenStat {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  /** distinct session_id 数 */
+  sessions: number;
+  turns: number;
+  llmCalls: number;
+  toolCalls: number;
+  costUsd: number;
 }
