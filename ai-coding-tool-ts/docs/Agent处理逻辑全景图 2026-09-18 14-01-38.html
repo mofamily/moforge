@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>墨坊 MoForge · Agent 处理逻辑全景图</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#12151a; --panel2:#171b21; --bd:#252a32;
+    --tx:#e7eaf0; --tx2:#9aa4b2; --tx3:#6b7480; --acc:#7c8cff;
+    --ok:#3ecf8e; --warn:#f0b429; --bad:#ff6b6b;
+    --nb:#15233a; --nbs:#3b6fb0; --nt:#dce9ff; --nst:#8db5e8;
+    --ng:#102a23; --ngs:#2f8f6f; --ngt:#d6f5e8; --ngst:#7cc9a8;
+    --na:#2a2113; --nas:#a5761f; --nat:#f7e4b9; --nast:#cfae74;
+    --np:#241a2a; --nps:#8a5fb0; --npt:#e8d9f7; --npst:#b79ad0;
+    --nu:#1a1e24; --nus:#39404a; --nut:#d8dce2; --nust:#99a2ad;
+    --arw:#4b5563;
+  }
+  html[data-theme="light"]{
+    --bg:#f7f8fa; --panel:#ffffff; --panel2:#f1f3f6; --bd:#e3e6eb;
+    --tx:#1a1d21; --tx2:#4a5159; --tx3:#8a9199; --acc:#4f5bd5;
+    --ok:#1a9c68; --warn:#b8842a; --bad:#d64545;
+    --nb:#e8f0fe; --nbs:#4a7fc1; --nt:#14335c; --nst:#3f6a9e;
+    --ng:#e6f6ef; --ngs:#2f8f6f; --ngt:#12402f; --ngst:#2f7a5f;
+    --na:#fdf3e0; --nas:#b8842a; --nat:#5c4416; --nast:#8a6420;
+    --np:#f5ecfb; --nps:#8a5fb0; --npt:#43255c; --npst:#6d4a8a;
+    --nu:#f1f3f6; --nus:#b9bfc7; --nut:#23272c; --nust:#5f6870;
+    --arw:#9aa2ac;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);
+    font:14px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;transition:background .2s,color .2s}
+  .wrap{max-width:1140px;margin:0 auto;padding:40px 24px 96px}
+  .topbar{position:sticky;top:0;z-index:9;display:flex;justify-content:space-between;align-items:center;
+    gap:12px;padding:10px 0;background:linear-gradient(var(--bg),var(--bg) 70%,transparent)}
+  h1{font-size:27px;margin:0 0 8px;letter-spacing:-.02em}
+  .meta{color:var(--tx3);font-size:12.5px}
+  .lead{color:var(--tx2);font-size:13.5px;margin:14px 0 0}
+  h2{font-size:18px;margin:50px 0 6px;padding-left:11px;border-left:3px solid var(--acc);letter-spacing:-.01em}
+  .sub{color:var(--tx3);font-size:12.5px;margin:0 0 12px;padding-left:14px}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:16px;margin:14px 0;overflow-x:auto;transition:background .2s,border-color .2s}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border:1px solid var(--bd);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--tx);font-weight:600}
+  td{color:var(--tx2)}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;
+    background:var(--panel2);padding:1px 5px;border-radius:4px;color:var(--acc)}
+  .note{border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent);
+    padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px;color:var(--tx2)}
+  .note.ok{border-left-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+  .tag{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;
+    border:1px solid var(--bd);color:var(--tx2);margin-right:6px;white-space:nowrap}
+  .tag-own{color:var(--acc);border-color:color-mix(in srgb,var(--acc) 45%,transparent);
+    background:color-mix(in srgb,var(--acc) 10%,transparent)}
+  .tag-ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+  .tag-user{color:var(--npst);border-color:color-mix(in srgb,var(--npst) 45%,transparent)}
+  .toc{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:12px 18px;margin:16px 0 0}
+  .toc a{color:var(--tx2);text-decoration:none;font-size:13px;margin-right:16px;line-height:2}
+  .toc a:hover{color:var(--acc)}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--tx3);margin-top:10px}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .dot{width:10px;height:10px;border-radius:3px;display:inline-block;border:1px solid}
+  .theme-btn{border:1px solid var(--bd);background:var(--panel);color:var(--tx2);
+    border-radius:999px;padding:5px 14px;font-size:12.5px;cursor:pointer}
+  .theme-btn:hover{color:var(--acc);border-color:var(--acc)}
+  footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--bd);color:var(--tx3);font-size:12px}
+  .own-list{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .own{background:var(--panel2);border:1px solid var(--bd);border-radius:10px;padding:10px 12px}
+  .own h4{margin:0 0 4px;font-size:13px;color:var(--tx);font-weight:600}
+  .own p{margin:0;font-size:12.5px;color:var(--tx2)}
+  @media(max-width:760px){.own-list{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <div class="meta">墨坊 MoForge · Agent 处理逻辑全景图 ｜ 生成 2026-09-18 14:01:38</div>
+    <button class="theme-btn" id="themeBtn">切换日间模式</button>
+  </div>
+
+  <h1>Agent 处理逻辑全景图</h1>
+  <p class="lead">
+    本文档由代码逐行核对后绘制，覆盖：端到端主线、上下文注入了什么、工具调用与权限门（含<b>用户结果录入</b>）、
+    业务判断条件、参数注入点，以及<b>本项目特有的设计</b>。
+  </p>
+
+  <div class="toc">
+    <a href="#overview">① 汇总图</a>
+    <a href="#main">② 端到端主线</a>
+    <a href="#context">③ 上下文注入</a>
+    <a href="#tools">④ 工具调用与权限门</a>
+    <a href="#catalog">⑤ 工具能力清单</a>
+    <a href="#rules">⑥ 业务判断条件</a>
+    <a href="#params">⑦ 参数注入点</a>
+    <a href="#own">⑧ 项目特有设计</a>
+  </div>
+
+  <!-- ============ ① 汇总图 ============ -->
+  <h2 id="overview">① 汇总图：一次请求的全链路</h2>
+  <p class="sub">把「意图分析 → 决策门 → 拆解/直执行 → 工具循环 → 轮末总结」串在一张图上。</p>
+  <div class="card">
+    <svg viewBox="0 0 1120 880" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+      <title>Agent 处理逻辑汇总图</title>
+      <desc>用户请求经意图分析、决策门后分两条路，都进入含权限门与用户录入的 ReAct 工具循环，最后生成结果报告。</desc>
+      <defs>
+        <marker id="mk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+
+      <rect x="400" y="30" width="320" height="52" rx="10" fill="var(--nu)" stroke="var(--nus)" stroke-width="0.5"/>
+      <text x="560" y="50" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="var(--nut)">① 接收用户请求</text>
+      <text x="560" y="69" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--nust)">落库 user 消息 · 解析文本 / 图片</text>
+
+      <rect x="400" y="112" width="320" height="56" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="560" y="133" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="var(--nt)">② Phase 0→1：装配 → 意图分析</text>
+      <text x="560" y="152" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--nst)">ContextComposer 先装配，再 LLM① analyze()</text>
+
+      <rect x="400" y="198" width="320" height="52" rx="10" fill="var(--na)" stroke="var(--nas)" stroke-width="0.5"/>
+      <text x="560" y="218" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="var(--nat)">③ 决策门 needsPlan</text>
+      <text x="560" y="237" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--nast)">LLM 判定 · execMode 可覆盖</text>
+
+      <rect x="270" y="282" width="240" height="52" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="390" y="302" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="500" fill="var(--nt)">复杂 → LLM② 拆解步骤</text>
+      <text x="390" y="321" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--nst)">TaskPlanner.plan()</text>
+
+      <rect x="610" y="282" width="240" height="52" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="730" y="302" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="500" fill="var(--nt)">简单 → agent.run()</text>
+      <text x="730" y="321" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--nst)">同样走多轮循环</text>
+
+      <rect x="200" y="370" width="720" height="316" rx="14" fill="var(--ng)" fill-opacity="0.35" stroke="var(--ngs)" stroke-width="0.5" stroke-dasharray="5 4"/>
+      <text x="220" y="394" dominant-baseline="central" font-size="13.5" font-weight="500" fill="var(--ngt)">④ 执行循环（ReAct）· 默认最多 30 轮</text>
+      <text x="220" y="412" dominant-baseline="central" font-size="11.5" fill="var(--ngst)">循环内每次 LLM 调用都携带已装配的上下文（消息数组累积）</text>
+
+      <rect x="222" y="430" width="330" height="46" rx="8" fill="var(--ng)" stroke="var(--ngs)" stroke-width="0.5"/>
+      <text x="387" y="447" text-anchor="middle" dominant-baseline="central" font-size="12.5" fill="var(--ngt)">a. LLM 生成（附工具定义清单）</text>
+      <text x="387" y="464" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--ngst)">流式输出 + reasoning（思考流）</text>
+
+      <rect x="568" y="430" width="330" height="46" rx="8" fill="var(--ng)" stroke="var(--ngs)" stroke-width="0.5"/>
+      <text x="733" y="447" text-anchor="middle" dominant-baseline="central" font-size="12.5" fill="var(--ngt)">b. 有 tool_calls？</text>
+      <text x="733" y="464" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--ngst)">无 → 纯文本回复即 done，退出循环</text>
+
+      <rect x="222" y="490" width="676" height="46" rx="8" fill="var(--ng)" stroke="var(--ngs)" stroke-width="0.5"/>
+      <text x="560" y="507" text-anchor="middle" dominant-baseline="central" font-size="12.5" fill="var(--ngt)">c. 工具权限门 resolveToolGate（档位/监督/硬底线/细项覆盖）→ 需确认则 interrupt 等授权 → 执行 → 回灌</text>
+      <text x="560" y="524" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--ngst)">拒绝 → 回填「用户拒绝」；超时 → 按失败处理</text>
+
+      <rect x="222" y="552" width="676" height="52" rx="8" fill="var(--np)" stroke="var(--nps)" stroke-width="0.5"/>
+      <text x="560" y="571" text-anchor="middle" dominant-baseline="central" font-size="12.5" fill="var(--npt)">d. 需要用户拍板？→ ask_user → interrupt(choice / input) → 用户录入 → 作为工具结果回灌</text>
+      <text x="560" y="590" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--npst)">用户结果录入（选项 / 自由录入 / 密码框）与「工具授权确认」是两条并列的人机通道</text>
+
+      <rect x="222" y="618" width="676" height="46" rx="8" fill="var(--ng)" stroke="var(--ngs)" stroke-width="0.5"/>
+      <text x="560" y="641" text-anchor="middle" dominant-baseline="central" font-size="12.5" fill="var(--ngt)">e. 循环条件：turn &lt; maxTurns 且未取消；否则结束</text>
+
+      <rect x="400" y="744" width="320" height="56" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="560" y="765" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="var(--nt)">⑤ LLM③ 轮末总结 → 结果报告</text>
+      <text x="560" y="784" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--nst)">已完成 / 失败与问题 / 待你决策 · 标注终态</text>
+
+      <path d="M560 82 L560 112" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk)"/>
+      <path d="M560 168 L560 198" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk)"/>
+      <path d="M560 250 L560 266 L390 266 L390 282" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk)"/>
+      <path d="M560 250 L560 266 L730 266 L730 282" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk)"/>
+      <path d="M390 334 L390 352 L560 352 L560 370" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk)"/>
+      <path d="M730 334 L730 352 L560 352" fill="none" stroke="var(--arw)" stroke-width="1"/>
+      <path d="M560 686 L560 744" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk)"/>
+      <text x="592" y="266" text-anchor="start" font-size="12" fill="var(--tx3)">复杂</text>
+      <text x="528" y="266" text-anchor="end" font-size="12" fill="var(--tx3)">简单</text>
+
+      <text x="920" y="56" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">输入：message + 图片</text>
+      <text x="920" y="140" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">输入：装配后的上下文</text>
+      <text x="920" y="224" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">判断：LLM requiresPlan</text>
+      <text x="920" y="308" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">产出：步骤表 / 直接执行</text>
+      <text x="920" y="513" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">判断：工具风险 + 档位</text>
+      <text x="920" y="578" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">判断：模型是否需用户</text>
+      <text x="920" y="772" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--tx3)">输入：round + outcome</text>
+    </svg>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--nb);border-color:var(--nbs)"></i>LLM 调用 / 分支</span>
+      <span><i class="dot" style="background:var(--ng);border-color:var(--ngs)"></i>执行循环</span>
+      <span><i class="dot" style="background:var(--np);border-color:var(--nps)"></i>用户录入</span>
+      <span><i class="dot" style="background:var(--na);border-color:var(--nas)"></i>决策门</span>
+      <span><i class="dot" style="background:var(--nu);border-color:var(--nus)"></i>I/O</span>
+    </div>
+  </div>
+
+  <!-- ============ ② 端到端主线 ============ -->
+  <h2 id="main">② 端到端主线：三次 LLM 调用</h2>
+  <p class="sub">意图分析、任务拆解、轮末总结各是一次独立 LLM 调用；两条执行路最终都进入同一个工具循环。</p>
+  <div class="card">
+    <table>
+      <tr><th style="width:14%">步骤</th><th style="width:28%">调用</th><th>说明</th></tr>
+      <tr><td>①</td><td><code>IntentAnalyzer.analyze(message, ctx)</code></td><td>LLM 判定 goal / scope / complexity / <b>requiresPlan</b>；按设计先装配上下文再理解（<span class="tag tag-ok">已实施</span>）</td></tr>
+      <tr><td>③+④</td><td><code>TaskPlanner.plan(intent)</code> → <code>agent.executePlan()</code></td><td>仅当 <code>needsPlan</code> 为真；拆出步骤表后逐步执行，<b>每步内部仍是一次 ReAct 工具循环</b></td></tr>
+      <tr><td>④</td><td><code>agent.run(message)</code></td><td>简单任务路径；<b>不是"一次调用出结果"</b>，而是带工具的多轮循环（LLM 决定调不调工具）</td></tr>
+      <tr><td>⑤</td><td><code>agent.summarizeRound(round, outcome)</code></td><td>轮末 LLM 总结；<code>outcome</code> ∈ done / cancelled / error，决定措辞</td></tr>
+    </table>
+  </div>
+  <div class="note">关键认知：<b>两条执行路都是循环</b>，没有"单次 LLM 直答"分支——连闲聊也走 <code>agent.run</code>（只是 LLM 不产生 <code>tool_calls</code>，一轮即 done）。</div>
+
+  <!-- ============ ③ 上下文注入 ============ -->
+  <h2 id="context">③ 上下文注入：注入了什么、何时注入</h2>
+  <p class="sub">由 <code>ContextComposer.compose()</code> 组装；<b>遵循设计「Phase 0 装配 → Phase 1 理解」</b>，循环内每次 LLM 调用继续携带该上下文。</p>
+  <div class="card">
+    <svg viewBox="0 0 1120 306" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+      <title>上下文组装结构</title>
+      <desc>发给模型的消息按 system、话题摘要、历史记忆、近期对话、当前问题五段拼接，超预算时折叠历史记忆。</desc>
+      <rect x="30" y="16" width="1060" height="240" rx="16" fill="var(--panel2)" stroke="var(--nus)" stroke-width="0.5"/>
+      <text x="50" y="42" dominant-baseline="central" font-size="13.5" font-weight="500" fill="var(--tx)">发给模型的 messages 数组（按此顺序拼接）· token 拆解经 context_info 下发前端</text>
+
+      <rect x="50" y="60" width="1020" height="32" rx="7" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="66" y="76" dominant-baseline="central" font-size="12.5" fill="var(--nt)">[0] system 提示词 —— 身份 / 工具使用规范（含 ask_user 指引）/ 安全底线</text>
+
+      <rect x="50" y="98" width="1020" height="32" rx="7" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="66" y="114" dominant-baseline="central" font-size="12.5" fill="var(--nt)">[1] 话题摘要 —— 当前话题 summary + 已确定关键事实 + 相关话题（≤2 个）</text>
+
+      <rect x="50" y="136" width="1020" height="32" rx="7" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="66" y="152" dominant-baseline="central" font-size="12.5" fill="var(--nt)">[2] 历史记忆 —— 向量检索召回 N 轮：「[历史参考，轮次 x] …」（超预算时折叠为一条摘要）</text>
+
+      <rect x="50" y="174" width="1020" height="32" rx="7" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="66" y="190" dominant-baseline="central" font-size="12.5" fill="var(--nt)">[3] 近期对话 —— 最近 shortTermTurns × 2 = 20 条（不含 system）</text>
+
+      <rect x="50" y="212" width="1020" height="32" rx="7" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="66" y="228" dominant-baseline="central" font-size="12.5" fill="var(--nt)">[4] 当前用户问题 —— currentSection（追加在末尾）</text>
+    </svg>
+    <table style="margin-top:12px">
+      <tr><th style="width:26%">触发 / 规则</th><th>说明</th></tr>
+      <tr><td>Phase 0 装配时机</td><td>进入意图分析<b>之前</b>装配一次，供 LLM① 使用（设计对齐）</td></tr>
+      <tr><td>循环内注入</td><td><code>AgentLoop.run()</code> / <code>executePlan()</code> 入口再组装一次；此后<b>每轮 LLM 调用都携带累积后的完整上下文</b></td></tr>
+      <tr><td>超预算处理</td><td>总 token &gt; <code>maxContextTokens × 90%</code> → 把 [2] 历史记忆折叠成一条摘要，优先保当前对话</td></tr>
+      <tr><td>回灌同步</td><td>contextComposer 模式下 <code>activeMessages</code> 与 <code>this.messages</code> 是两份数组，工具结果 / 用户回答需同时写入（<code>extraSink</code>）</td></tr>
+    </table>
+  </div>
+
+  <!-- ============ ④ 工具调用与权限门 ============ -->
+  <h2 id="tools">④ 工具调用与权限门（含用户结果录入）</h2>
+  <p class="sub">两条并列的人机通道：<b>工具授权确认（confirm）</b> 与 <b>用户结果录入（choice / input）</b>。</p>
+  <div class="card">
+    <svg viewBox="0 0 1120 430" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+      <title>工具调用、权限门与用户录入</title>
+      <desc>LLM 返回 tool_calls 后逐个处理：ask_user 走用户录入；普通工具走权限判定，需要确认则发 interrupt 等授权，然后带超时执行并回灌结果。</desc>
+      <defs>
+        <marker id="mk2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+
+      <rect x="50" y="26" width="230" height="52" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="165" y="46" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--nt)">LLM 返回 tool_calls</text>
+      <text x="165" y="64" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--nst)">一轮可多个，逐个处理</text>
+
+      <rect x="50" y="116" width="230" height="56" rx="10" fill="var(--na)" stroke="var(--nas)" stroke-width="0.5"/>
+      <text x="165" y="136" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--nat)">是否 ask_user？</text>
+      <text x="165" y="155" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--nast)">模型需用户拍板时调用</text>
+
+      <rect x="350" y="108" width="290" height="72" rx="10" fill="var(--np)" stroke="var(--nps)" stroke-width="0.5"/>
+      <text x="495" y="130" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--npt)">emit interrupt（choice / input）</text>
+      <text x="495" y="149" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--npst)">有 options → 选项按钮（可附自由录入）</text>
+      <text x="495" y="166" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--npst)">无 options → 自由录入（password 时密码框）</text>
+
+      <rect x="710" y="108" width="340" height="72" rx="10" fill="var(--np)" stroke="var(--nps)" stroke-width="0.5"/>
+      <text x="880" y="132" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--npt)">用户录入 → renderResponse 转写</text>
+      <text x="880" y="153" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--npst)">回答作为该工具结果 + 写入消息历史（记忆回流）</text>
+      <text x="880" y="170" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--npst)">超时以占位回答继续，不永久挂起</text>
+
+      <rect x="50" y="226" width="230" height="56" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="165" y="246" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--nt)">resolveToolGate 权限判定</text>
+      <text x="165" y="265" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--nst)">档位 + 监督 + 硬底线 + 细项覆盖</text>
+
+      <rect x="350" y="226" width="290" height="56" rx="10" fill="var(--nb)" stroke="var(--nbs)" stroke-width="0.5"/>
+      <text x="495" y="246" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--nt)">需确认？→ interrupt(confirm)</text>
+      <text x="495" y="265" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--nst)">已授权且有缓存 → 免问直接放行</text>
+
+      <rect x="710" y="226" width="340" height="56" rx="10" fill="var(--ng)" stroke="var(--ngs)" stroke-width="0.5"/>
+      <text x="880" y="246" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--ngt)">executeWithTimeout 执行工具</text>
+      <text x="880" y="265" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--ngst)">超时按失败；拒绝则回填"用户拒绝"</text>
+
+      <rect x="350" y="336" width="700" height="56" rx="10" fill="var(--ng)" stroke="var(--ngs)" stroke-width="0.5"/>
+      <text x="700" y="356" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="500" fill="var(--ngt)">结果回灌：tool 消息 + 文件改动 file_changed + 轨迹 trace + 成本 cost_update</text>
+      <text x="700" y="375" text-anchor="middle" dominant-baseline="central" font-size="11.5" fill="var(--ngst)">→ 进入下一轮，LLM 依据新信息继续推理</text>
+
+      <path d="M165 78 L165 116" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+      <path d="M280 136 L350 136" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+      <text x="315" y="126" text-anchor="middle" font-size="11.5" fill="var(--tx3)">是</text>
+      <path d="M640 144 L710 144" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+      <path d="M280 148 L315 148 L315 254 L350 254" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+      <text x="327" y="205" text-anchor="middle" font-size="11.5" fill="var(--tx3)">否</text>
+      <path d="M640 254 L710 254" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+      <path d="M880 180 L880 364 L1050 364" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+      <path d="M880 282 L880 336" fill="none" stroke="var(--arw)" stroke-width="1" marker-end="url(#mk2)"/>
+    </svg>
+  </div>
+
+  <!-- ============ ⑤ 工具能力清单 ============ -->
+  <h2 id="catalog">⑤ 工具能力清单（已注册 13 族）</h2>
+  <p class="sub">前端右侧面板「能力」标签页展示的内容来源：<code>GET /api/stats/tools</code>。</p>
+  <div class="card">
+    <table>
+      <tr><th style="width:13%">族</th><th style="width:37%">工具</th><th>用途</th></tr>
+      <tr><td>文件</td><td><code>read_file</code> <code>write_file</code> <code>edit_file</code> <code>delete_file</code> <code>list_files</code></td><td>读写 / 编辑 / 删除 / 列目录</td></tr>
+      <tr><td>搜索</td><td><code>grep</code> <code>glob</code> <code>rag_search</code> <code>rag_index</code></td><td>内容检索、文件名匹配、向量检索与索引</td></tr>
+      <tr><td>Git</td><td><code>git_status</code> <code>git_diff</code> <code>git_log</code> <code>git_commit</code> <code>git_branch</code> <code>git_push</code></td><td>状态 / 差异 / 历史 / 提交 / 分支 / 推送</td></tr>
+      <tr><td>网络</td><td><code>web_fetch</code> <code>web_search</code></td><td>抓网页、搜索公开网页（DuckDuckGo→Bing 回退 + SSRF 守卫）</td></tr>
+      <tr><td>终端与进程</td><td><code>bash</code> <code>background_terminal</code> <code>process_kill</code> <code>process_list</code></td><td>执行命令、后台终端、进程管理</td></tr>
+      <tr><td>项目构建</td><td><code>build</code> <code>install_deps</code> <code>test</code> <code>lint</code> <code>typecheck</code> <code>project_detect</code></td><td>构建 / 装依赖 / 测试 / 检查 / 类型检查 / 项目识别</td></tr>
+      <tr><td>代码生成</td><td><code>apply_patch</code> <code>write_files</code></td><td>批量打补丁、批量写多文件</td></tr>
+      <tr><td>浏览器</td><td><code>browser_extract</code></td><td>抽取网页结构化内容</td></tr>
+      <tr><td>图像</td><td><code>image_info</code> <code>image_describe</code></td><td>图像元信息、图像描述</td></tr>
+      <tr><td>任务</td><td><code>task_create</code> <code>task_update</code></td><td>任务创建与状态更新</td></tr>
+      <tr><td>交互</td><td><code>ask_user</code> <code>preview</code> <code>env_check</code> <code>user_preference</code></td><td><b>向用户提问（choice/input）</b>、预览、环境检查、偏好沉淀</td></tr>
+    </table>
+  </div>
+
+  <!-- ============ ⑥ 业务判断条件 ============ -->
+  <h2 id="rules">⑥ 业务判断条件（决策门 → 分支）</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:46%">判断条件</th><th>命中后的分支</th></tr>
+      <tr><td>规划块可用：<code>IntentAnalyzer &amp;&amp; TaskPlanner &amp;&amp; provider</code></td><td>否 → 跳过规划，直接 <code>agent.run</code></td></tr>
+      <tr><td><code>needsPlan</code>（LLM <code>requiresPlan</code>；漏字段按 complexity 兜底）</td><td>真 → LLM② 拆解 + <code>executePlan</code>；假 → <code>agent.run</code></td></tr>
+      <tr><td><code>execMode</code>（direct / plan / auto）</td><td>覆盖 needsPlan 判定</td></tr>
+      <tr><td><code>isSimpleTask = shouldExecute &amp;&amp; !needsPlan</code></td><td>真 → 补发 <code>task_simple</code> 徽标</td></tr>
+      <tr><td>循环轮次 <code>turn &lt; maxTurns</code>（默认 30）</td><td>超出 → 结束本轮</td></tr>
+      <tr><td>估算 token &gt; <code>maxContextTokens × 0.85</code></td><td>触发 <code>trimMessages</code> 裁剪上下文</td></tr>
+      <tr><td>LLM 本轮是否返回 <code>tool_calls</code></td><td>有 → 工具路径；无 → 纯文本回复即 done</td></tr>
+      <tr><td><code>toolName === "ask_user"</code></td><td>真 → 转 choice/input 中断等用户录入（不经权限门）</td></tr>
+      <tr><td><code>detectManualInstruction(回复, 用户问题)</code></td><td>真 → 追加「请用工具」再推理一轮</td></tr>
+      <tr><td><code>resolveToolGate</code>：档位 / 监督 / 风险 / 细项覆盖 → <code>needsConfirm</code></td><td>假 → 直接执行；真 → 发 <code>interrupt</code> 等授权</td></tr>
+      <tr><td><code>trustEligible</code> 且已有授权缓存</td><td>真 → 免确认放行（勾选「记住」后）</td></tr>
+      <tr><td>用户拒绝授权</td><td>回填「用户拒绝」工具结果，跳过该调用</td></tr>
+      <tr><td>工具执行超时（toolTimeout）</td><td>按失败处理并回灌错误</td></tr>
+      <tr><td><code>didProduceAction &amp;&amp; looksLikeActionRequest</code></td><td>真 → 发 <code>stuck_warning</code> 自检提醒</td></tr>
+      <tr><td><code>aborted</code>（用户取消）</td><td>立即 <code>done(cancelled)</code></td></tr>
+      <tr><td><code>roundOutcome</code>（done / cancelled / error）</td><td>决定轮末总结措辞</td></tr>
+    </table>
+  </div>
+
+  <!-- ============ ⑦ 参数注入点 ============ -->
+  <h2 id="params">⑦ 参数注入点（什么时候注入什么）</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:26%">注入时机</th><th>注入的参数</th></tr>
+      <tr><td>构造 AgentLoop（每目录复用一次）</td><td><code>provider</code> · <code>model</code> · <code>maxTurns=30</code> · <code>toolTimeout</code> · <code>maxContextTokens</code> · <code>workspacePath</code>(=cwd) · <code>contextComposer</code> · <code>postProcessor</code> · <code>ragService</code> · <code>sessionId</code> · <code>permissionPreset</code> · <code>supervision</code> · <code>toolOverrides</code></td></tr>
+      <tr><td>构造时注册工具</td><td>file / search / git / web / process / project / codegen / browser / image / rag / task / preference / <b>ask_user</b> 共 13 族</td></tr>
+      <tr><td>LLM① 意图分析</td><td><code>message</code> + <b>装配后的上下文</b>（Phase 0 产物）</td></tr>
+      <tr><td>LLM② 任务拆解</td><td><code>intent</code>（goal / scope / complexity / requiresPlan / constraints）</td></tr>
+      <tr><td>每轮循环调用 LLM</td><td><code>activeMessages</code>（装配 + 累积）+ 工具定义 <code>toolRegistry.getDefinitions()</code></td></tr>
+      <tr><td>工具执行</td><td><code>params</code>（LLM 生成的 arguments，<code>JSON.parse</code> 后）</td></tr>
+      <tr><td>用户录入（ask_user）</td><td>问题文本 + options / allowCustom / inputType → 回答作为工具结果回灌</td></tr>
+      <tr><td>轮末总结</td><td><code>round</code> + <code>outcome</code></td></tr>
+    </table>
+  </div>
+
+  <!-- ============ ⑧ 项目特有设计 ============ -->
+  <h2 id="own">⑧ 项目特有设计（与通用 Agent 的差异点）</h2>
+  <p class="sub">这些是本项目自己的设计取向，阅读/改造代码时需特别注意。</p>
+  <div class="card">
+    <div class="own-list">
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>工具执行四级权限档位</h4>
+        <p>autonomous / balanced / cautious / strict 四档 × 监督粒度（off/step/risky-only/full）× 硬底线（危险操作强制确认）× 命令级细项覆盖，统一收敛到单一裁决点 <code>resolveToolGate</code>。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>信任渐进（记住授权）</h4>
+        <p>用户勾选「记住」后按「工具名 + 风险类」全局记忆（<code>trust_grants</code> 表），下次同类免问；仅 <code>trustEligible</code> 档位可见该勾选框，避免"勾了不生效"的假开关。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-user">人机</span>三态 HITL 中断 + 记忆回流</h4>
+        <p>confirm / choice / input 共用一条 <code>interrupt → resolveInterrupt</code> 通道；用户回应会经 <code>renderResponse</code> <b>转写为对话消息回流</b>，让 LLM 以新信息重新推理（而非简单放行）。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>目录级 Agent 常驻复用</h4>
+        <p>一个工作目录 = 一个 Agent（<code>AgentRegistry</code> 按 projectPath 索引），跨任务复用、持续学习；仅目录 agent 丢失才新建，配「目录画像」<code>.agent/profile.json</code>。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>三层可回放持久化</h4>
+        <p>执行流（<code>agent_activity</code>）、轮末总结（<code>round_summaries</code>）、循环轨迹（<code>agent_trace</code>）分别落 SQLite，刷新/切会话均可回放，且不依赖 localStorage（隐私本地化）。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>上下文装配顺序与折叠</h4>
+        <p>固定 <code>[system]→[话题]→[记忆]→[近期]→[当前]</code>；超 90% 预算时优先折叠「历史记忆」为一条摘要，把预算让给当前对话。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>运行中实时注入 + 消息队列</h4>
+        <p>Agent 运行中可「指定发送」把补充内容经 WS <code>inject</code> 注入 <code>pendingInjections</code>，下一轮并入上下文重推理；未发送消息按会话持久化在消息队列（localStorage）。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>安全护栏</h4>
+        <p>凭证读保护与 <code>filterCredentials</code> 脱敏、<code>rm -rf</code> 防护、web 抓取 SSRF 守卫（阻断内网/云元数据）、SSH 隧道拦截；密码类录入以 <code>mask</code> 不回显。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>双栈与命名</h4>
+        <p>TS 为主实现，Java 同步对照；产品名「墨坊 / MoForge」唯一来源 <code>web/src/config/brand.ts</code>；本地数据目录 <code>~/.mofang</code>（旧名回退）。</p>
+      </div>
+      <div class="own">
+        <h4><span class="tag tag-own">特有</span>产品取向：好用优先，不追 token 经济</h4>
+        <p>设计目标是把事办成、够专业；宁可多带上下文、多规划一步，也不为省 token 牺牲可解释性与完成度。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="note ok">
+    <b>验证</b>：<code>core</code> <code>tsc --noEmit</code> <b>0 错误</b>；<code>web</code> / <code>web/server</code> 仅剩 <b>core-dist 陈旧误报</b>（新增符号 <code>createAskUserTools</code> 等），
+    执行 <code>pnpm run dev:web</code>（predev 自动重建 core dist）后清零。CLI 包存在与本次无关的既有 tsc 环境问题（其 tsconfig 未接 @types/node）。
+  </div>
+  <div class="note">
+    <b>待用户执行</b>：① <code>pnpm run dev:web</code> → 硬刷新；② 右侧面板「能力」标签应列出全部工具（含 <code>ask_user</code>）；
+    ③ 构造需用户拍板的请求，应出现选项/录入卡片；④ 系统提示词已同步「必要时用 ask_user 提问」。
+  </div>
+
+  <footer>
+    墨坊 MoForge · Agent 处理逻辑全景图 ｜ 依据代码：<code>context-composer.ts:62</code>（装配）、
+    <code>agent-loop.ts:684</code>（主循环）/ <code>:888</code>（工具分支）/ <code>:1753</code>（权限门）/ <code>handleAskUser</code>（用户录入）、
+    <code>agent-service.ts</code>（Phase0→1 装配 / 工具注册 / 轮末总结）。
+  </footer>
+
+</div>
+<script>
+  (function () {
+    var root = document.documentElement;
+    var btn = document.getElementById("themeBtn");
+    var saved = null;
+    try { saved = localStorage.getItem("mofang-panorama-theme"); } catch (e) {}
+    if (saved === "light" || saved === "dark") root.setAttribute("data-theme", saved);
+    function sync() {
+      btn.textContent = root.getAttribute("data-theme") === "dark" ? "切换日间模式" : "切换暗色模式";
+    }
+    sync();
+    btn.addEventListener("click", function () {
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("mofang-panorama-theme", next); } catch (e) {}
+      sync();
+    });
+  })();
+</script>
+</body>
+</html>
