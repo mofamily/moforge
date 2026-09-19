@@ -2,19 +2,26 @@ package com.aitool.core.tools;
 
 import com.aitool.core.model.*;
 
-import java.io.IOException;
-import java.nio.file.*;
-import java.util.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
  * 文件操作工具集 -- 提供 AI Agent 操作文件的基础能力。
- *
+ * <p>
  * 工具列表：
  * - read_file:  读取文件（支持分段）
  * - write_file: 创建/覆盖文件
  * - edit_file:  精确字符串替换
  * - list_files: 列出目录内容
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class FileTools {
 
@@ -28,34 +35,74 @@ public class FileTools {
     // ================================================================
     // read_file
     // ================================================================
+
     /**
      * 创建 read_file 工具：读取文件内容，支持按行分段（offset/limit）。风险 SAFE，无需批准。
      *
      * @return read_file 工具实例
      */
     public static Tool readFile() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "read_file",
-                    "读取指定文件的内容。支持分段读取大文件（通过 offset 和 limit 参数）。",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "path", Map.of("type", "string", "description", "文件路径（相对于项目根目录）"),
-                            "offset", Map.of("type", "number", "description", "起始行号（从 1 开始）"),
-                            "limit", Map.of("type", "number", "description", "读取的最大行数")
-                        ),
-                        "required", List.of("path")
-                    )
+                        "read_file",
+                        "读取指定文件的内容。支持分段读取大文件（通过 offset 和 limit 参数）。",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "path", Map.of("type", "string", "description", "文件路径（相对于项目根目录）"),
+                                        "offset", Map.of("type", "number", "description", "起始行号（从 1 开始）"),
+                                        "limit", Map.of("type", "number", "description", "读取的最大行数")
+                                ),
+                                "required", List.of("path")
+                        )
                 ));
             }
 
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String filePath = (String) params.get("path");
                 int offset = params.containsKey("offset") ? ((Number) params.get("offset")).intValue() : 0;
@@ -77,8 +124,8 @@ public class FileTools {
 
                     StringBuilder sb = new StringBuilder();
                     sb.append("文件: ").append(filePath)
-                      .append(" (共 ").append(lines.size()).append(" 行, 显示 ")
-                      .append(start + 1).append("-").append(end).append(" 行)\n\n");
+                            .append(" (共 ").append(lines.size()).append(" 行, 显示 ")
+                            .append(start + 1).append("-").append(end).append(" 行)\n\n");
                     for (int i = 0; i < selected.size(); i++) {
                         sb.append(start + i + 1).append(": ").append(selected.get(i)).append("\n");
                     }
@@ -93,33 +140,73 @@ public class FileTools {
     // ================================================================
     // write_file
     // ================================================================
+
     /**
      * 创建 write_file 工具：创建新文件或覆盖写入已有文件（风险 MODERATE，需批准）。
      *
      * @return write_file 工具实例
      */
     public static Tool writeFile() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "write_file",
-                    "创建新文件或覆盖写入已有文件。注意：会覆盖已有文件的所有内容。",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "path", Map.of("type", "string", "description", "文件路径"),
-                            "content", Map.of("type", "string", "description", "要写入的文件内容")
-                        ),
-                        "required", List.of("path", "content")
-                    )
+                        "write_file",
+                        "创建新文件或覆盖写入已有文件。注意：会覆盖已有文件的所有内容。",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "path", Map.of("type", "string", "description", "文件路径"),
+                                        "content", Map.of("type", "string", "description", "要写入的文件内容")
+                                ),
+                                "required", List.of("path", "content")
+                        )
                 ));
             }
 
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return true; }
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String filePath = (String) params.get("path");
                 String content = (String) params.get("content");
@@ -141,34 +228,74 @@ public class FileTools {
     // ================================================================
     // edit_file
     // ================================================================
+
     /**
      * 创建 edit_file 工具：在文件中精确替换首个匹配的字符串（风险 MODERATE，需批准）。
      *
      * @return edit_file 工具实例
      */
     public static Tool editFile() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "edit_file",
-                    "在文件中精确替换指定字符串。每次替换第一个匹配项。",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "path", Map.of("type", "string", "description", "文件路径"),
-                            "oldString", Map.of("type", "string", "description", "要替换的原始字符串"),
-                            "newString", Map.of("type", "string", "description", "替换后的新字符串")
-                        ),
-                        "required", List.of("path", "oldString", "newString")
-                    )
+                        "edit_file",
+                        "在文件中精确替换指定字符串。每次替换第一个匹配项。",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "path", Map.of("type", "string", "description", "文件路径"),
+                                        "oldString", Map.of("type", "string", "description", "要替换的原始字符串"),
+                                        "newString", Map.of("type", "string", "description", "替换后的新字符串")
+                                ),
+                                "required", List.of("path", "oldString", "newString")
+                        )
                 ));
             }
 
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return true; }
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String filePath = (String) params.get("path");
                 String oldString = (String) params.get("oldString");
@@ -186,11 +313,13 @@ public class FileTools {
                     }
 
                     String newContent = content.replaceFirst(
-                            java.util.regex.Pattern.quote(oldString),
-                            java.util.regex.Matcher.quoteReplacement(newString)
+                            Pattern.quote(oldString),
+                            Matcher.quoteReplacement(newString)
                     );
                     Files.writeString(absolutePath, newContent);
-                    return new ToolResult(true, "已编辑文件: " + filePath, null);
+                    String ctx = editContext(newContent, newString);
+                    return new ToolResult(true, "已编辑文件: " + filePath
+                            + "\n变更附近内容（请核实）:\n" + ctx, null);
                 } catch (Exception e) {
                     return new ToolResult(false, "", e.getMessage());
                 }
@@ -201,32 +330,72 @@ public class FileTools {
     // ================================================================
     // list_files
     // ================================================================
+
     /**
      * 创建 list_files 工具：列出目录下的文件与子目录（风险 SAFE，无需批准）。
      *
      * @return list_files 工具实例
      */
     public static Tool listFiles() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "list_files",
-                    "列出指定目录下的文件和子目录。",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "path", Map.of("type", "string", "description", "目录路径，不传则列出根目录")
-                        ),
-                        "required", List.of()
-                    )
+                        "list_files",
+                        "列出指定目录下的文件和子目录。",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "path", Map.of("type", "string", "description", "目录路径，不传则列出根目录")
+                                ),
+                                "required", List.of()
+                        )
                 ));
             }
 
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String dirPath = params.getOrDefault("path", ".").toString();
                 try {
@@ -260,32 +429,72 @@ public class FileTools {
     // ================================================================
     // delete_file
     // ================================================================
+
     /**
      * 创建 delete_file 工具：删除指定文件，操作不可逆（风险 DANGEROUS，需批准）。
      *
      * @return delete_file 工具实例
      */
     public static Tool deleteFile() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "delete_file",
-                    "删除指定文件。此操作不可逆，需要用户确认。",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "path", Map.of("type", "string", "description", "要删除的文件路径")
-                        ),
-                        "required", List.of("path")
-                    )
+                        "delete_file",
+                        "删除指定文件。此操作不可逆，需要用户确认。",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "path", Map.of("type", "string", "description", "要删除的文件路径")
+                                ),
+                                "required", List.of("path")
+                        )
                 ));
             }
 
-            @Override public RiskLevel riskLevel() { return RiskLevel.DANGEROUS; }
-            @Override public boolean requiresApproval() { return true; }
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.DANGEROUS;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String filePath = (String) params.get("path");
                 if (filePath == null || filePath.isEmpty()) {
@@ -305,6 +514,34 @@ public class FileTools {
         };
     }
 
+    /**
+     * 返回 anchor 首次出现位置前后各 3 行的上下文，便于 Agent 核实编辑是否真正生效。
+     *
+     * @param content 编辑后的完整文件内容
+     * @param anchor  新写入的字符串锚点
+     * @return 带行号的上下文片段
+     */
+    private static String editContext(String content, String anchor) {
+        String[] lines = content.split("\n", -1);
+        int idx = content.indexOf(anchor);
+        if (idx < 0) return "(未找到锚点，无法展示上下文)";
+        int pos = 0, lineNo = 0;
+        for (int i = 0; i < lines.length; i++) {
+            if (pos + lines[i].length() >= idx) {
+                lineNo = i;
+                break;
+            }
+            pos += lines[i].length() + 1;
+        }
+        int start = Math.max(0, lineNo - 3);
+        int end = Math.min(lines.length, lineNo + 4);
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < end; i++) {
+            sb.append(i + 1).append(": ").append(lines[i]).append("\n");
+        }
+        return sb.toString().trim();
+    }
+
     // ================================================================
     // 路径安全校验
     // ================================================================
@@ -314,23 +551,23 @@ public class FileTools {
      * AWS/GCP 凭证、service-account 等），无论读/写/删操作一律拒绝，
      * 避免 Agent 意外泄露或破坏用户凭证。
      */
-    private static final java.util.List<java.util.regex.Pattern> PROTECTED_PATTERNS = List.of(
-        java.util.regex.Pattern.compile("/\\.git/config$"),
-        java.util.regex.Pattern.compile("/\\.git-credentials$"),
-        java.util.regex.Pattern.compile("/\\.netrc$"),
-        java.util.regex.Pattern.compile("/\\.npmrc$"),
-        java.util.regex.Pattern.compile("/\\.env$"),
-        java.util.regex.Pattern.compile("/\\.env\\."),
-        java.util.regex.Pattern.compile("/\\.ssh/"),
-        java.util.regex.Pattern.compile("/\\.gnupg/"),
-        java.util.regex.Pattern.compile("/\\.aws/credentials$"),
-        java.util.regex.Pattern.compile("/\\.aws/config$"),
-        java.util.regex.Pattern.compile("/\\.kube/config$"),
-        java.util.regex.Pattern.compile("/\\.docker/config\\.json$"),
-        java.util.regex.Pattern.compile("/credentials\\.json$"),
-        java.util.regex.Pattern.compile("/secrets/"),
-        java.util.regex.Pattern.compile("/\\.secret$"),
-        java.util.regex.Pattern.compile("/service-account\\.json$")
+    private static final List<Pattern> PROTECTED_PATTERNS = List.of(
+            Pattern.compile("/\\.git/config$"),
+            Pattern.compile("/\\.git-credentials$"),
+            Pattern.compile("/\\.netrc$"),
+            Pattern.compile("/\\.npmrc$"),
+            Pattern.compile("/\\.env$"),
+            Pattern.compile("/\\.env\\."),
+            Pattern.compile("/\\.ssh/"),
+            Pattern.compile("/\\.gnupg/"),
+            Pattern.compile("/\\.aws/credentials$"),
+            Pattern.compile("/\\.aws/config$"),
+            Pattern.compile("/\\.kube/config$"),
+            Pattern.compile("/\\.docker/config\\.json$"),
+            Pattern.compile("/credentials\\.json$"),
+            Pattern.compile("/secrets/"),
+            Pattern.compile("/\\.secret$"),
+            Pattern.compile("/service-account\\.json$")
     );
 
     /**
