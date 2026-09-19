@@ -9,12 +9,16 @@ package com.aitool.core.agent;
  * @param status    步骤状态
  * @param detail    详情（如重试原因）
  * @param result    结果说明
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public record TaskStepEvent(
-    String planId,
-    String stepId,
-    int stepIndex,
-    String status,
-    String detail,
-    String result
-) implements AgentEvent {}
+        String planId,
+        String stepId,
+        int stepIndex,
+        String status,
+        String detail,
+        String result
+) implements AgentEvent {
+}

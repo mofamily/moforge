@@ -7,10 +7,13 @@ import java.util.List;
  *
  * @param planId 计划标识
  * @param steps  步骤信息列表（见 {@link TaskStepInfo}）
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public record TaskPlanEvent(
-    String planId,
-    List<TaskStepInfo> steps
+        String planId,
+        List<TaskStepInfo> steps
 ) implements AgentEvent {
 
     /**
@@ -25,12 +28,13 @@ public record TaskPlanEvent(
      * @param dependencies 依赖的前置步骤标识列表
      */
     public record TaskStepInfo(
-        String id,
-        int index,
-        String title,
-        String description,
-        String safety,
-        String complexity,
-        List<String> dependencies
-    ) {}
+            String id,
+            int index,
+            String title,
+            String description,
+            String safety,
+            String complexity,
+            List<String> dependencies
+    ) {
+    }
 }
