@@ -7,6 +7,7 @@
         <!-- 问题7：状态徽章 — 移除重复的 WorkspaceIndicator（输入卡 toolbar 已显示 workspace 路径） -->
       </div>
       <div class="cp-actions">
+        <ContextUsageBar class="cp-ctxbar" />
         <el-button text size="small" :icon="Clock" :type="historyOpen ? 'primary' : 'default'" @click="historyOpen = !historyOpen">
           聊天记录
         </el-button>
@@ -15,6 +16,8 @@
     </div>
 
     <div class="cp-body">
+      <!-- #40：非滚动包裹层 —— 跳顶/跳底按钮挂这里（.cp-messages 内部滚动，按钮不随内容滚走） -->
+      <div class="cp-msgs-wrap">
       <div class="cp-messages" ref="scrollRef" @scroll="onScroll" @keydown="onKeydown" tabindex="0">
 
         <div v-if="!chatStore.messages.length && !agent.isRunning.value" class="cp-empty">
@@ -26,7 +29,7 @@
               <circle cx="44" cy="39" r="5" fill="#16161e" />
             </svg>
           </div>
-          <h2 class="cp-empty-title">开始与 WorkBuddy 对话</h2>
+          <h2 class="cp-empty-title">开始与 {{ BRAND.name }} 对话</h2>
           <p class="cp-empty-sub">描述你的需求，Agent 会自动规划任务、调用工具并完成编码。</p>
 
           <div class="cp-empty-suggestions">
@@ -44,51 +47,73 @@
           <p class="cp-empty-hint">提示：底部输入框按 Enter 发送，Shift + Enter 换行</p>
         </div>
 
-        <!-- §4.1 重构：有任务时，承载 STEP/SUMMARY 标记的"脏"assistant 气泡由下方 TaskCard + 最终总结气泡替代，
-             不再拍平在对话末尾（这正是之前"步骤在最后 / 输出不对齐 / 授权位置错"的根因）。 -->
+        <!-- 取代任务卡方案：对话区 = 用户提问 + 助手「思考/工具按发生顺序交错」的执行流 + 本轮总结。
+             每条 assistant 消息若存在执行流（activity store 按消息 id 归类），就渲染交错执行流，
+             否则回退 MessageBubbleV2（历史兼容）；工具调用/文件改动随事件自然内联，不再堆在对话末尾。 -->
         <div
-          v-for="m in visibleMessages"
+          v-for="m in chatStore.messages"
           :key="m.id"
           :data-mid="m.id"
           class="cp-msg"
           :class="m.role"
         >
-          <template v-if="m.role === 'user' || m.role === 'assistant'">
-            <div class="cp-msg-main">
-              <MessageBubbleV2 :msg="m" :active-tool-calls="activeToolCalls" />
-              <MessageActionMenu
-                v-if="m.role === 'assistant'"
-                class="cp-msg-action"
-                :msg="m"
-                @regenerate="onRegenerate"
-                @copy="() => {}"
+          <!-- 用户消息：气泡下方常驻显示「复制内容 / 重新生成」操作条（不再藏在 … 里） -->
+          <div v-if="m.role === 'user'" class="cp-msg-main">
+            <MessageBubbleV2 :msg="m" :active-tool-calls="[]" :collapsed="collapsedQuestions[m.id]" />
+            <MessageActionMenu
+              class="cp-msg-action-inline"
+              :msg="m"
+              :show-regenerate="true"
+              :show-fold="true"
+              :folded="collapsedQuestions[m.id]"
+              @regenerate="onRegenerateUser(m)"
+              @toggle-fold="toggleFoldQuestion(m.id)"
+              @copy="() => {}"
+            />
+          </div>
+
+          <!-- 助手消息：有执行流则渲染交错执行流，否则回退气泡（历史兼容） -->
+          <div v-else-if="m.role === 'assistant'" class="cp-msg-main">
+            <template v-if="activity.get(m.id).length">
+              <div class="cp-flow-head">
+                <button class="cp-flow-toggle" @click="toggleFlow(m.id)" title="展开/收起 Agent 执行过程">
+                  <el-icon class="cp-flow-caret" :class="{ open: !collapsedFlows[m.id] }"><ArrowRight /></el-icon>
+                  Agent 执行过程
+                </button>
+                <button class="cp-flow-collapse" @click="toggleFlow(m.id)">{{ collapsedFlows[m.id] ? '展开' : '收起' }}</button>
+              </div>
+              <AgentActivity
+                v-show="!collapsedFlows[m.id]"
+                :segments="activity.get(m.id)"
+                :streaming="m.streaming"
               />
-            </div>
-          </template>
+              <div v-if="collapsedFlows[m.id]" class="cp-flow-collapsed">
+                {{ flowSummary(m.id) }}
+              </div>
+            </template>
+            <MessageBubbleV2 v-else :msg="cleanMsg(m)" :active-tool-calls="[]" />
+            <!-- 助手消息：保留「复制内容」（复制回答），常驻可见、不再用 … 下拉 -->
+            <MessageActionMenu
+              v-if="activity.get(m.id).length"
+              class="cp-msg-action-inline"
+              :msg="m"
+              :show-regenerate="false"
+              @copy="() => {}"
+            />
+            <!-- Issue C：逐轮结果汇总卡，按本回合助手消息 id 从逐轮容器取，渲染在该回合末尾（非全局末张） -->
+            <TaskSummaryCard
+              v-if="taskStore.roundSummaries.get(m.id)"
+              :summary="taskStore.roundSummaries.get(m.id)"
+              class="cp-msg assistant"
+            />
+          </div>
 
-          <template v-else-if="m.role === 'tool'">
-            <div class="cp-tool-msg">
-              <span class="cp-tool-label">工具</span>
-              <pre><code>{{ m.content }}</code></pre>
-            </div>
-          </template>
+          <!-- 工具气泡一律隐藏：工具调用已内联进执行流/右栏轨迹，不再单列 -->
+          <div v-else-if="m.role === 'tool'"></div>
 
-          <template v-else>
-            <div class="cp-system-msg">{{ m.content }}</div>
-          </template>
+          <!-- 系统消息（错误/暂停/确认引导等） -->
+          <div v-else class="cp-system-msg">{{ m.content }}</div>
         </div>
-
-        <!-- §4.1 主对话流任务卡：思考 → 步骤 → 子任务 → 行内命令 + Response → 行内授权（取代末尾拍平）。
-             步骤内的命令/输出由 TaskStepNode→ToolCallGroup→ToolCommandRow 按 stepId 对齐展示。 -->
-        <TaskCard v-if="hasActiveTask" />
-
-        <!-- 最终总结气泡（§4.1：任务卡结束后出现）：优先 taskStore.summary.overview，回退 SUMMARY 标记尾部文本。 -->
-        <MessageBubbleV2
-          v-if="finalSummary"
-          :msg="syntheticSummaryMsg"
-          :active-tool-calls="[]"
-          class="cp-msg assistant"
-        />
 
         <!-- 问题3/§4.3 + §4.6：HITL 中断卡置于任务流最底部（不再飘在步骤之前），由 tool_start 的 toolCallId 锚定。 -->
         <InterruptCard
@@ -97,31 +122,20 @@
           class="cp-interrupt-inline"
         />
 
-        <!-- 问题6：规划/执行状态指示器（替换原右上角浮动条）—
-             贴对话流最底部：规划期展示「正在分析需求…」，其下方紧跟「Agent 正在执行…」，
-             对话结束后随 isRunning 置 false 自动消失，不再残留。 -->
-        <div v-if="agent.isRunning.value" class="cp-planning-block">
-          <div v-if="agent.planningStatus.value" class="cp-planning-line">
-            <el-icon class="is-loading"><Loading /></el-icon>
-            <span>{{ agent.planningStatus.value }}</span>
-          </div>
-          <div class="cp-running-line">
-            <el-icon class="is-loading"><Loading /></el-icon>
-            <span :class="{ 'is-error': agent.error?.value }">{{ agent.error?.value ? '执行出错' : 'Agent 正在执行…' }}</span>
-          </div>
-        </div>
+      </div>
 
-        <!-- 问题13/§4.13：浮动跳顶/跳底按钮（仅需要时出现，smooth scroll） -->
-        <transition name="cp-fade">
-          <div v-if="showJumpTop" class="cp-jump-btn cp-jump-top" @click="jumpToTop" title="跳到顶部 (Ctrl+Home)">
-            <el-icon><Top /></el-icon>
-          </div>
-        </transition>
-        <transition name="cp-fade">
-          <div v-if="showJumpBottom" class="cp-jump-btn cp-jump-bottom" @click="jumpToBottom" title="跳到底部 (Ctrl+End)">
-            <el-icon><Bottom /></el-icon>
-          </div>
-        </transition>
+      <!-- 问题13/§4.13 · #40 修复：跳顶/跳底按钮改挂在「非滚动的」.cp-msgs-wrap 上（而非滚动容器 .cp-messages）。
+           挂在滚动容器内且容器设了 position:relative 时，绝对定位会锚定到滚动内容 → 按钮随内容滚出视口，表现为"消失"。 -->
+      <transition name="cp-fade">
+        <div v-if="showJumpTop" class="cp-jump-btn cp-jump-top" @click="jumpToTop" title="跳到顶部 (Ctrl+Home)">
+          <el-icon><Top /></el-icon>
+        </div>
+      </transition>
+      <transition name="cp-fade">
+        <div v-if="showJumpBottom" class="cp-jump-btn cp-jump-bottom" @click="jumpToBottom" title="跳到底部 (Ctrl+End)">
+          <el-icon><Bottom /></el-icon>
+        </div>
+      </transition>
       </div>
 
       <ChatHistoryPanel
@@ -133,7 +147,13 @@
       />
     </div>
 
-    <div class="cp-input">
+    <!-- #24 待发送消息队列：运行中也可累积/指定发送，当前任务结束自动补发 -->
+    <MessageQueuePanel
+      v-if="sessionStore.activeSessionId"
+      :session-id="sessionStore.activeSessionId"
+      @send-now="(id: string) => agent.sendNow(id)"
+    />
+    <div class="cp-input" :class="{ 'is-streaming': agent.isRunning.value }">
       <TaskInputCard
         :model-id="settingsStore.activeProvider?.model || ''"
         :models="modelOptions"
@@ -143,6 +163,7 @@
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
         @send="(c: string, imgs?: { dataUrl: string }[]) => onSend(c, imgs)"
         @stop="agent.cancelRequest()"
+        @send-now="(c: string, imgs?: { dataUrl: string }[]) => onSendNow(c, imgs)"
         @update:model-id="(v: string) => settingsStore.setActiveModel(v)"
         @pick-workspace="workspacePickerVisible = true"
         @attach="onStub('附件')"
@@ -164,9 +185,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from "vue";
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
+import { BRAND } from "../config/brand";
 import { ElMessage } from "element-plus";
-import { ChatDotRound, Clock, Download, Loading, Top, Bottom, MagicStick } from "@element-plus/icons-vue";
+import { ChatDotRound, Clock, Download, Top, Bottom, MagicStick, ArrowRight } from "@element-plus/icons-vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import MessageActionMenu from "./MessageActionMenu.vue";
 import ChatHistoryPanel from "./ChatHistoryPanel.vue";
@@ -175,13 +197,17 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import WorkspacePicker from "./WorkspacePicker.vue";
 import ExportDialog from "./ExportDialog.vue";
 import InterruptCard from "./InterruptCard.vue";
-import TaskCard from "./TaskCard.vue";
+import ContextUsageBar from "./ContextUsageBar.vue";
+import AgentActivity from "./AgentActivity.vue";
+import MessageQueuePanel from "./MessageQueuePanel.vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 import { useTaskStore } from "../stores/task";
+import { useActivityStore } from "../stores/activity";
 import { useAgent } from "../composables/useAgent";
+import { useMessageQueueStore } from "../stores/messageQueue";
 import type { ChatMessage } from "../types/chat";
 
 /**
@@ -196,7 +222,94 @@ const settingsStore = useSettingsStore();
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
+const queueStore = useMessageQueueStore();
+const activity = useActivityStore();
 const agent = useAgent();
+
+/** 每条助手消息的执行流可单独收起（默认展开），避免过长过程淹没最终结果；收起不影响既有功能 */
+const collapsedFlows = ref<Record<string, boolean>>({});
+/** 用户手动展开/收起过的消息 id：自动收起时跳过，
+ *  避免「下一轮总结到达」把用户刚手动展开的上一轮又收回去（代码审查发现的 UX 缺陷）。 */
+const manualFlows = ref<Record<string, boolean>>({});
+function toggleFlow(id: string) {
+  collapsedFlows.value[id] = !collapsedFlows.value[id];
+  manualFlows.value[id] = true;
+}
+/** 用户提问折叠状态（按消息 id）：点击「折叠问题」把超长提问截断为 3 行，再点展开 */
+const collapsedQuestions = reactive<Record<string, boolean>>({});
+function toggleFoldQuestion(id: string) {
+  collapsedQuestions[id] = !collapsedQuestions[id];
+}
+function flowSummary(id: string): string {
+  const segs = activity.get(id);
+  const tools = segs.filter((s) => s.kind === "tool").length;
+  const files = segs.filter((s) => s.kind === "file").length;
+  return `已收起 ${segs.length} 个执行步骤 · ${tools} 次工具调用 · ${files} 个文件改动（点击展开查看）`;
+}
+
+/** 本轮执行流是否含「实质执行细节」：工具调用 / 文件改动 / 深度思考。
+ *  用于决定轮次结束或刷新后是否默认折叠——有细节的轮次保持展开（用户直接看到工具/LLM 内容），
+ *  仅纯文本轮次默认折叠（保持对话紧凑）。这是「问题1：执行过程看不到工具调用 / LLM 输出」的修复。 */
+function hasExecutionDetail(id: string): boolean {
+  return activity.get(id).some(
+    (s) => s.kind === "tool" || s.kind === "file" || s.kind === "thinking",
+  );
+}
+
+// 用户反馈：本轮对话总结输出时，自动收起上方「Agent 执行过程」，让最终结果（总结卡）更突出
+// 注意：Pinia setup store 会自动解包 ref —— taskStore.roundSummaries 直接就是 Map（不是 ref），
+// 之前写成 roundSummaries.value 恒为 undefined，watch 永不触发（本轮总结出现时不收起）。
+// 修正：watch Map 本身；setRoundSummary 每次替换为新 Map → 引用变化触发本 watch。
+watch(
+  () => taskStore.roundSummaries,
+  (next) => {
+    if (!next) return;
+    for (const id of next.keys()) {
+      // 用户已手动展开/收起过的轮次不再自动收起，尊重用户操作
+      if (manualFlows.value[id]) continue;
+      // 问题1：仅当本轮执行流无实质细节（纯文本）时才默认折叠；含工具/文件/思考则保持展开
+      if (activity.get(id).length && !hasExecutionDetail(id)) collapsedFlows.value[id] = true;
+    }
+  }
+);
+
+// 刷新 / 切会话后：历史「Agent 执行过程」默认折叠（用户要求）。
+// 同时依赖 messages 与 activity.streams：两者由 session.ts:118 与 activity.load 各自异步加载、顺序不保，
+// 单一依赖会出现竞态导致刷新后仍不折叠；用 m.streaming 跳过实时流式轮次，避免输出中被误折叠。
+// 用户手动展开/收起过（manualFlows）的轮次尊重其操作；已折叠过的（collapsedFlows 非 undefined）不再重复处理。
+watch(
+  () => [chatStore.messages, activity.streams],
+  () => {
+    for (const m of chatStore.messages) {
+      if (m.role !== "assistant") continue;
+      if (m.streaming) continue;
+      if (manualFlows.value[m.id]) continue;
+      // 问题1：刷新 / 切会话后，仅纯文本轮次默认折叠；含工具/文件/思考的轮次保持展开
+      if (activity.get(m.id).length && collapsedFlows.value[m.id] === undefined && !hasExecutionDetail(m.id)) {
+        collapsedFlows.value[m.id] = true;
+      }
+    }
+  },
+  { deep: true },
+);
+
+// 能力 B-2：切会话 / 首屏时从服务端回放历史执行流（刷新不丢「Agent 执行过程」，替代原 localStorage 方案）。
+// 整体替换内存缓冲（切会话时无在途轮次，安全）；实时 WS 事件仍会向 activity.streams 追加新轮次。
+watch(
+  () => sessionStore.activeSessionId,
+  (id) => {
+    if (id) void activity.load(id);
+    else activity.reset();
+  },
+  { immediate: true },
+);
+
+// #24 切会话时从 localStorage 加载该会话的待发送队列
+watch(
+  () => sessionStore.activeSessionId,
+  (id) => { if (id) queueStore.load(id); },
+  { immediate: true },
+);
 
 /** 首屏欢迎页的示例提示，点击直接发送 */
 const suggestions = [
@@ -223,6 +336,26 @@ const showJumpBottom = ref(false);
 // 问题8/§4.8：组件挂载时拉取当前 Provider 的模型列表
 onMounted(() => {
   settingsStore.fetchModels();
+  // 问题（用户反馈 #2）：流式回答文本写进消息内部的 activity 段，chatStore.messages.length 不变，
+  // 原仅监听 length 的 watcher 不触发滚动。用 MutationObserver 监听 .cp-messages 内容增长，
+  // 用户贴底时自动滚到底（翻看历史时 isPinnedToBottom=false 不打断）。
+  const el = scrollRef.value;
+  if (el && "MutationObserver" in window) {
+    const mo = new MutationObserver(() => {
+      if (isPinnedToBottom.value) el.scrollTop = el.scrollHeight;
+      // #40：内容变化后立即重算跳转按钮显隐（不能只依赖用户手动滚动）
+      updateJumpButtons();
+    });
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    onUnmounted(() => mo.disconnect());
+  }
+  // #40：首屏 + 容器尺寸变化时重算（历史会话加载后按钮也应出现）
+  nextTick(updateJumpButtons);
+  if (el && "ResizeObserver" in window) {
+    const ro = new ResizeObserver(() => updateJumpButtons());
+    ro.observe(el);
+    onUnmounted(() => ro.disconnect());
+  }
 });
 // 问题8/§4.8：切换 Provider 时重新拉取模型列表
 watch(() => settingsStore.settings.activeProvider, (pid) => {
@@ -247,55 +380,22 @@ const currentSessionName = computed(() => {
   return s?.name || "新对话";
 });
 
-const activeToolCalls = computed(() =>
-  chatStore.activeToolCalls.map((t) => ({ id: t.id, name: t.name, status: t.status }))
-);
+// §4.1 重构 + 多任务修复：逐轮结果汇总由各回合助手消息 id 归档到 taskStore.roundSummaries，
+// 由对话区该回合末尾的 TaskSummaryCard 渲染（见上方 assistant 分支），不再依赖全局单值 summary / SUMMARY 文本回退。
 
-// §4.1 重构 + 多任务修复：有任务时，承载结构化 STEP/SUMMARY 标记的"脏"assistant 气泡
-// 由 TaskCard（步骤 + 行内命令/输出）+ 下方最终总结气泡替代。
-// 关键修复：脏气泡按"任务响应消息 id"精确隐藏（taskStore.taskMessageIds 集合），而非按内容 find——
-// 这样同会话连续多任务时，历史任务的脏气泡也始终隐藏，最新任务的原始文本不会漏显。
-const SUMMARY_MARK = "\u2063SUMMARY\u2063";
-/** 是否处于任务流模式（有 plan 或步骤树） */
-const hasActiveTask = computed(() => !!taskStore.plan || taskStore.steps.length > 0);
-/** 当前活动任务的脏气泡消息：按 useAgent 登记的 activeTaskMessageId 精确匹配（多任务安全） */
-const taskAssistantMsg = computed(() => {
-  const id = taskStore.activeTaskMessageId;
-  if (!id) return undefined;
-  return chatStore.messages.find((m) => m.id === id);
-});
-/** 任务流模式下，隐藏所有已登记的任务脏气泡（含历史任务的），仅渲染用户/系统/普通文本 */
-const visibleMessages = computed(() =>
-  hasActiveTask.value
-    ? chatStore.messages.filter((m) => !taskStore.taskMessageIds.has(m.id))
-    : chatStore.messages,
-);
-/** 最终总结文本：优先结构化 taskStore.summary.overview，回退当前活动脏气泡中 SUMMARY 标记之后的尾部文本 */
-const finalSummary = computed(() => {
-  if (taskStore.summary?.overview) return taskStore.summary.overview;
-  const raw = taskAssistantMsg.value?.content || "";
-  const idx = raw.indexOf(SUMMARY_MARK);
-  if (idx >= 0) return raw.slice(idx + SUMMARY_MARK.length).trim();
-  return "";
-});
-/** 最终总结气泡用的合成消息对象（供 MessageBubbleV2 渲染干净的回答） */
-const syntheticSummaryMsg = computed<ChatMessage>(() => ({
-  id: "task-final-summary",
-  role: "assistant",
-  content: finalSummary.value,
-  timestamp: Date.now(),
-  streaming: false,
-  toolCalls: [],
-}));
-
-/** 问题13/§4.13：滚动事件 — 记录贴底状态 + 控制跳顶/跳底按钮显隐 */
-function onScroll() {
+/** 问题13/§4.13：记录贴底状态 + 控制跳顶/跳底按钮显隐。
+ *  #40：抽成独立函数 —— 除滚动外，还需在挂载 / 内容变化 / 尺寸变化时重算，
+ *  否则首屏或历史会话加载后按钮一直不出现（旧实现只在 @scroll 里赋值）。 */
+function updateJumpButtons() {
   const el = scrollRef.value;
   if (!el) return;
   const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
   isPinnedToBottom.value = distFromBottom < 50;
   showJumpTop.value = el.scrollTop > 200;
   showJumpBottom.value = distFromBottom > 200;
+}
+function onScroll() {
+  updateJumpButtons();
 }
 
 /** 问题13/§4.13：smooth 跳顶/跳底 */
@@ -318,10 +418,11 @@ function onKeydown(e: KeyboardEvent) {
 watch(
   () => chatStore.messages.length,
   () => {
-    if (!isPinnedToBottom.value) return;
     nextTick(() => {
       const el = scrollRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el && isPinnedToBottom.value) el.scrollTop = el.scrollHeight;
+      // #40：消息增删后重算按钮显隐
+      updateJumpButtons();
     });
   }
 );
@@ -337,9 +438,19 @@ async function onSend(content: string, images?: { dataUrl: string }[]) {
   await agent.sendMessage(content, images);
 }
 
-/** 重新生成：复用 useAgent.regenerate（以最近一次用户消息重发） */
-async function onRegenerate() {
-  await agent.regenerate();
+/** #24 指定发送（来自输入卡闪电键）：空闲直接发；运行中插队队首（当前轮结束后优先发） */
+async function onSendNow(content: string, images?: { dataUrl: string }[]) {
+  if (!sessionStore.activeSessionId || !projectStore.rootPath) {
+    pendingSend.value = { content, images };
+    workspacePickerVisible.value = true;
+    return;
+  }
+  await agent.sendNowContent(content, images);
+}
+
+/** 重新生成：针对被点击的那条用户提问重发，触发 Agent 重新回答 */
+async function onRegenerateUser(m: ChatMessage) {
+  await agent.regenerate(m.content);
 }
 
 /** 危险工具确认：同意 */
@@ -395,6 +506,18 @@ function scrollToMessage(messageId: string) {
   const el = scrollRef.value?.querySelector(`[data-mid="${messageId}"]`);
   if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
 }
+
+/** 历史兼容：执行流缺失（如会话切换后 activity 被 reset）的助手消息回退气泡时，
+ *  剥掉 STEP/SUMMARY 结构化标记，避免把控制字符拍平到对话区。 */
+function cleanMsg(m: ChatMessage): ChatMessage {
+  if (m.role !== "assistant") return m;
+  const content = m.content
+    .replace(/\u2063STEP\u2063[\s\S]*?\u2063/g, "")
+    .replace(/\u2063SUMMARY\u2063/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { ...m, content };
+}
 </script>
 
 <style scoped>
@@ -433,6 +556,16 @@ function scrollToMessage(messageId: string) {
   overflow: hidden;
   min-height: 0;
 }
+/* #40：非滚动的定位包裹层。跳顶/跳底按钮的定位祖先必须是「不滚动」的容器，
+   否则（祖先为滚动容器时）绝对定位会锚定到滚动内容、按钮随内容滚出视口 → 看似消失。 */
+.cp-msgs-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .cp-messages {
   flex: 1;
   overflow-y: auto;
@@ -446,7 +579,7 @@ function scrollToMessage(messageId: string) {
   flex-direction: column;
 }
 /* 贴底技巧：首个在流子元素吃掉顶部剩余空间；溢出时归零 → 可正常上滚 */
-.cp-messages > :first-child:not(.cp-jump-btn) {
+.cp-messages > :first-child {
   margin-top: auto;
 }
 .cp-empty {
@@ -525,15 +658,52 @@ function scrollToMessage(messageId: string) {
 .cp-msg-main {
   position: relative;
 }
-.cp-msg-action {
-  position: absolute;
-  top: -4px;
-  right: 0;
-  opacity: 0;
-  transition: opacity 0.15s;
+/* 用户/助手消息下方的常驻操作条：正常流、始终可见（不再 hover 才出现、不再用 … 下拉） */
+:root .cp-msg-action-inline {
+  margin-top: 6px;
 }
-.cp-msg-main:hover .cp-msg-action {
-  opacity: 1;
+.cp-flow-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 4px;
+}
+.cp-flow-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cp-flow-caret {
+  color: var(--text-muted);
+  transition: transform 0.15s;
+}
+.cp-flow-caret.open { transform: rotate(90deg); }
+.cp-flow-collapse {
+  margin-left: auto;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.cp-flow-collapse:hover { border-color: var(--accent); color: var(--text-primary); }
+.cp-flow-collapsed {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
 }
 .cp-tool-msg {
   display: flex;
@@ -561,34 +731,6 @@ function scrollToMessage(messageId: string) {
   border-left: 2px solid var(--border);
   padding: 6px 10px;
   border-radius: 4px;
-}
-.cp-planning-block {
-  /* 问题6：规划/执行状态指示器 — 内联于对话流底部，紧贴消息，不浮动到右上角。 */
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 4px 0 2px;
-  padding: 8px 12px;
-  background: var(--bg-secondary, #f5f7fa);
-  border: 1px solid var(--border, #e4e7ed);
-  border-radius: 8px;
-  align-self: flex-start;
-  max-width: 90%;
-}
-.cp-planning-line,
-.cp-running-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary, #909399);
-}
-.cp-running-line {
-  color: var(--accent, #409eff);
-}
-.cp-running-line .is-error {
-  color: #f56c6c;
-  font-weight: 600;
 }
 .cp-input {
   flex-shrink: 0;
@@ -627,11 +769,15 @@ function scrollToMessage(messageId: string) {
 .cp-jump-bottom {
   bottom: 12px;
 }
-/* 问题3/§4.3：对话区内联 InterruptCard 样式（贴左对齐 assistant，微微高亮） */
+/* 问题3/§4.3：对话区内联 InterruptCard 样式。
+   2026-09-13 用户反馈：授权卡此前 `align-self:flex-start` + `max-width:85%`，
+   会使 flex 子项收缩到「内容宽度」，实测仅占对话区约六成、命令/影响说明横向空间不足。
+   改为撑满对话区（与消息行同宽），让命令片段与授权操作有足够宽度。 */
 .cp-interrupt-inline {
   margin: 8px 0;
-  align-self: flex-start;
-  max-width: 85%;
+  align-self: stretch;
+  max-width: none;
+  width: 100%;
 }
 
 .cp-fade-enter-active, .cp-fade-leave-active {
@@ -639,5 +785,33 @@ function scrollToMessage(messageId: string) {
 }
 .cp-fade-enter-from, .cp-fade-leave-to {
   opacity: 0;
+}
+
+/* 执行中扫光（对标 V2 输入区）：顶部扫光条 + 柔和光晕，agent 处理过程中始终可见 */
+.cp-input.is-streaming {
+  position: relative;
+  box-shadow: 0 -2px 20px -6px var(--accent);
+}
+.cp-input.is-streaming::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  background-size: 50% 100%;
+  animation: cp-scan 1.5s linear infinite;
+  z-index: 5;
+}
+.cp-ctxbar {
+  margin-right: 8px;
+}
+@keyframes cp-scan {
+  0% { background-position: -100% 0; }
+  100% { background-position: 200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cp-input.is-streaming::before { animation: none; }
 }
 </style>

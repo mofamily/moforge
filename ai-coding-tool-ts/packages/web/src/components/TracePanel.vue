@@ -1,0 +1,713 @@
+<template>
+  <div class="trace-panel">
+    <!-- 头部：标题 / 轮数 / 四类筛选 / 展开·收起全部 / 清空 -->
+    <div class="tp-header">
+      <span class="tp-title">Agent 循环轨迹</span>
+      <span v-if="groupCount" class="tp-count">{{ groupCount }} 轮</span>
+      <div class="tp-actions">
+        <el-select v-model="kindFilter" size="small" class="tp-filter">
+          <el-option label="全部" value="all" />
+          <el-option label="上下文" value="context" />
+          <el-option label="请求" value="llm_request" />
+          <el-option label="响应" value="llm_response" />
+          <el-option label="工具" value="tool" />
+        </el-select>
+        <button class="tp-btn" title="展开全部轮次与节点" @click="expandAll">展开全部</button>
+        <button class="tp-btn" title="收起全部轮次与节点" @click="collapseAll">收起全部</button>
+        <button class="tp-btn" title="清空本会话本地轨迹（不影响后端落库）" @click="clearLocal">清空</button>
+      </div>
+    </div>
+
+    <!-- 图例 -->
+    <div class="tp-legend">
+      <span class="tp-tag tag-context">上下文</span>
+      <span class="tp-tag tag-llm_request">请求</span>
+      <span class="tp-tag tag-llm_response">响应</span>
+      <span class="tp-tag tag-tool">工具</span>
+      <span class="tp-tag tag-fail">失败</span>
+    </div>
+
+    <!-- 本会话汇总（§7.4） -->
+    <div v-if="allTraces.length" class="tp-session-stat">
+      轮次 {{ sessionStat.rounds }} · 工具 {{ sessionStat.toolCalls }} 次 ·
+      token 输入 {{ sessionStat.prompt }} / 输出 {{ sessionStat.completion }} / 合计 {{ sessionStat.total }}<template v-if="sessionStat.cache"> · 缓存命中 {{ sessionStat.cache }}</template>
+    </div>
+
+    <!-- 轨迹体（滚动区）：包一层不滚动的定位祖先 .tp-body-wrap，跳顶/跳底按钮相对它定位（固定可视、不随内容滚动） -->
+    <div class="tp-body-wrap">
+    <div ref="bodyRef" class="tp-body" @scroll="onScroll">
+      <div v-if="groups.length === 0" class="tp-empty">
+        {{ allTraces.length === 0 ? "暂无轨迹，运行任务后将实时记录 Agent 循环" : "无该类型的轨迹" }}
+      </div>
+
+      <div
+        v-for="g in groups"
+        :key="g.round"
+        class="tp-group"
+        :class="{ open: isGroupOpen(g.round) }"
+      >
+        <!-- 组头：本轮用户提问（点击展开/折叠该轮轨迹）。round 有效才显示 #N 角标，避免出现「第0轮」占位 -->
+        <div class="tp-group-head" @click="toggleGroup(g.round)">
+          <span class="tp-group-caret">{{ isGroupOpen(g.round) ? '▾' : '▸' }}</span>
+          <span v-if="!g.isHistory" class="tp-group-turn">#{{ g.round }}</span>
+          <span class="tp-group-q" :title="g.question">{{ g.question }}</span>
+          <span v-if="g.lastTs" class="tp-group-time">{{ fmtTime(g.lastTs) }}</span>
+          <span class="tp-group-count">{{ g.count }}</span>
+        </div>
+
+        <!-- 组内：树状节点，每个节点对应一条日志记录（上下文 / 调用 / 游离工具） -->
+        <div v-show="isGroupOpen(g.round)" class="tp-group-body">
+          <template v-for="(n, idx) in g.nodes" :key="idx">
+            <!-- 上下文节点 -->
+            <div v-if="n.kind === 'context'" class="tp-node ctx">
+              <div class="tp-node-head" @click="toggleNode(g.round, idx)">
+                <span class="tp-badge tag-context">上下文</span>
+                <span class="tp-meta">记忆 {{ n.entry.memoryCount ?? 0 }} · 近期 {{ n.entry.recentCount ?? 0 }}</span>
+                <span class="tp-time">{{ fmtTime(n.entry.ts) }}</span>
+                <span class="tp-chevron" :class="{ open: isNodeOpen(g.round, idx) }">▸</span>
+              </div>
+              <div v-show="isNodeOpen(g.round, idx)" class="tp-node-detail">
+                <pre v-if="n.entry.systemPromptPreview" class="tp-pre">{{ n.entry.systemPromptPreview }}</pre>
+                <div v-if="n.entry.tokenBreakdown" class="tp-kv">
+                  <span>token 拆解：近期 {{ n.entry.tokenBreakdown.recentMessages }} · 记忆 {{ n.entry.tokenBreakdown.memoryTurns }} · 系统词 {{ n.entry.tokenBreakdown.systemPrompt }} · 主题 {{ n.entry.tokenBreakdown.topicSummaries }} · 当前 {{ n.entry.tokenBreakdown.currentMessage }} · 合计 {{ n.entry.tokenBreakdown.total }}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 游离工具节点（不属于任何请求/响应对） -->
+            <div v-else-if="n.kind === 'tool'" class="tp-node tl">
+              <div class="tp-node-head" @click="toggleNode(g.round, idx)">
+                <span class="tp-badge tag-tool">工具</span>
+                <b :class="n.entry.success === false ? 'tp-fail' : 'tp-ok'">{{ n.entry.toolName }}</b>
+                <span v-if="n.entry.durationMs != null" class="tp-meta">{{ n.entry.durationMs }}ms</span>
+                <span class="tp-time">{{ fmtTime(n.entry.ts) }}</span>
+                <span class="tp-chevron" :class="{ open: isNodeOpen(g.round, idx) }">▸</span>
+              </div>
+              <div v-show="isNodeOpen(g.round, idx)" class="tp-node-detail">
+                <pre v-if="n.entry.params" class="tp-pre sm">{{ n.entry.params }}</pre>
+                <pre v-if="n.entry.result" class="tp-pre sm">{{ n.entry.result }}</pre>
+              </div>
+            </div>
+
+            <!-- 调用节点：请求 + 响应 + 期间工具 合并为一棵子树 -->
+            <div v-else class="tp-node call" :class="{ failed: isCallFailed(n) }">
+              <div class="tp-node-head" @click="toggleNode(g.round, idx)">
+                <span class="tp-badge tag-llm_request">调用</span>
+                <span v-if="n.request" class="tp-meta">{{ n.request.model }} · 工具 {{ n.request.toolsCount ?? 0 }} 个</span>
+                <span v-if="n.response" class="tp-meta">
+                  {{ n.response.finishReason }}
+                  <span v-if="n.response.tokenUsage"> · tok {{ n.response.tokenUsage.prompt }}+{{ n.response.tokenUsage.completion }}={{ n.response.tokenUsage.total }}<template v-if="n.response.tokenUsage.cache"> · 缓存 {{ n.response.tokenUsage.cache }}</template><template v-if="n.response.tokenUsage.estimated"> · 估算</template></span>
+                  <span v-if="n.response.toolCallsCount"> · 工具调用 {{ n.response.toolCallsCount }}</span>
+                </span>
+                <span v-if="n.request && !n.response && n.tools.length === 0" class="tp-meta tp-fail">（无响应）</span>
+                <span v-if="isCallFailed(n)" class="tp-badge tag-fail">失败</span>
+                <span class="tp-time">{{ fmtTime(n.request?.ts || n.response?.ts || '') }}</span>
+                <span class="tp-chevron" :class="{ open: isNodeOpen(g.round, idx) }">▸</span>
+              </div>
+              <div v-show="isNodeOpen(g.round, idx)" class="tp-node-detail">
+                <!-- 请求 -->
+                <div v-if="n.request" class="tp-sub">
+                  <div class="tp-sub-head"><span class="tp-badge tag-llm_request">请求</span></div>
+                  <pre v-if="n.request.promptPreview" class="tp-pre">{{ n.request.promptPreview }}</pre>
+                </div>
+                <!-- 响应（含失败场景：finishReason=error 带 error 原文） -->
+                <div v-if="n.response" class="tp-sub">
+                  <div class="tp-sub-head">
+                    <span class="tp-badge tag-llm_response">响应</span>
+                    <span v-if="isCallFailed(n)" class="tp-fail">调用失败</span>
+                  </div>
+                  <div v-if="n.response.tokenUsage" class="tp-token-line">token：输入 {{ n.response.tokenUsage.prompt }} · 输出 {{ n.response.tokenUsage.completion }} · 合计 {{ n.response.tokenUsage.total }}<template v-if="n.response.tokenUsage.cache"> · 缓存命中 {{ n.response.tokenUsage.cache }}</template><template v-if="n.response.tokenUsage.estimated"> · 估算（Provider 未回传真实用量）</template></div>
+                  <div v-else class="tp-noresp">（本次响应未返回 token 用量）</div>
+                  <pre v-if="n.response.error" class="tp-pre tp-err">{{ n.response.error }}</pre>
+                  <pre v-else-if="n.response.completionPreview" class="tp-pre">{{ n.response.completionPreview }}</pre>
+                  <!-- 工具调用轮次模型无正文：旧回放数据缺 completionPreview，给出可读兜底，避免「响应」节点空内容 -->
+                  <div v-else class="tp-noresp">
+                    （本轮无正文输出{{ n.response.toolCallsCount ? `，模型请求调用 ${n.response.toolCallsCount} 个工具` : "" }}）
+                  </div>
+                </div>
+                <!-- 工具们 -->
+                <div v-for="(t, ti) in n.tools" :key="'t' + ti" class="tp-sub">
+                  <div class="tp-sub-head">
+                    <span class="tp-badge tag-tool">工具</span>
+                    <b :class="t.success === false ? 'tp-fail' : 'tp-ok'">{{ t.toolName }}</b>
+                    <span v-if="t.durationMs != null" class="tp-meta">{{ t.durationMs }}ms</span>
+                    <span v-if="t.success === false" class="tp-fail"> · 失败</span>
+                  </div>
+                  <pre v-if="t.params" class="tp-pre sm">{{ t.params }}</pre>
+                  <pre v-if="t.result" class="tp-pre sm">{{ t.result }}</pre>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+      <!-- 跳顶/跳底按钮（§4.13，与对话区一致）：相对 .tp-body-wrap 绝对定位，固定可视不随内容滚动 -->
+      <transition name="tp-fade">
+        <div v-if="showJumpTop" class="tp-jump-btn tp-jump-top" @click="jumpToTop" title="跳到顶部">▲</div>
+      </transition>
+      <transition name="tp-fade">
+        <div v-if="showJumpBottom" class="tp-jump-btn tp-jump-bottom" @click="jumpToBottom" title="跳到底部">▼</div>
+      </transition>
+    </div>
+
+    <!-- 用量：移出独立标签页、置于轨迹下方，与本会话绑定（用户反馈 2026-09-14） -->
+    <div class="tp-usage">
+      <UsagePanel />
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, reactive, watch, nextTick } from "vue";
+import type { TraceEntry } from "@ai-tool/core";
+import { traceBySession, getTraces, clearTrace, loadTrace } from "../composables/traceStore";
+import { useSessionStore } from "../stores/session";
+import { useChatStore } from "../stores/chat";
+import UsagePanel from "./UsagePanel.vue";
+
+const sessionStore = useSessionStore();
+const chatStore = useChatStore();
+const kindFilter = ref("all");
+const bodyRef = ref<HTMLElement | null>(null);
+
+// 展开态：默认全部收起（用户反馈 #4）
+const groupExpanded = reactive<Record<number, boolean>>({});
+const nodeExpanded = reactive<Record<string, boolean>>({});
+
+const sessionId = computed(() => sessionStore.activeSessionId || "");
+const allTraces = computed<TraceEntry[]>(() => getTraces(sessionId.value));
+
+/** 该会话用户消息列表（用于取每轮提问文本作组头） */
+const userQuestions = computed(() =>
+  chatStore.messages
+    .filter((m) => m.role === "user")
+    .map((m) => (typeof m.content === "string" ? m.content : ""))
+    .filter(Boolean),
+);
+
+// 先按筛选裁剪，再按 round（第几轮用户对话）分组
+const filteredEntries = computed<TraceEntry[]>(() => {
+  if (kindFilter.value === "all") return allTraces.value;
+  return allTraces.value.filter((e) => e.kind === kindFilter.value);
+});
+
+interface GroupNodeCtx { kind: "context"; entry: TraceEntry; }
+interface GroupNodeTool { kind: "tool"; entry: TraceEntry; }
+interface GroupNodeCall { kind: "call"; request: TraceEntry | null; response: TraceEntry | null; tools: TraceEntry[]; }
+type GroupNode = GroupNodeCtx | GroupNodeTool | GroupNodeCall;
+
+/** 调用节点是否失败：响应 finishReason=error 或带 error 原文（LLM 调用抛错场景，如 API 访问被拒绝）。 */
+function isCallFailed(n: GroupNode): boolean {
+  if (n.kind !== "call" || !n.response) return false;
+  return n.response.finishReason === "error" || !!n.response.error;
+}
+
+interface TraceGroup {
+  round: number;
+  isHistory: boolean;
+  question: string;
+  count: number;
+  lastTs?: string;
+  nodes: GroupNode[];
+}
+
+/** 取组头提问文本：优先用第 round 轮用户消息原文；缺失时回退首条请求/上下文预览；都不存在则用「历史轨迹/用户对话 #N」。 */
+function questionFor(round: number, entries: TraceEntry[]): string {
+  // 优先用 core 随轨迹下发的本轮真实提问（userQuestion），彻底避免把脱敏后的
+  // promptPreview / 系统提示 JSON 当组头渲染（问题2）。
+  const eq = entries.find((e) => e.userQuestion && e.userQuestion.trim());
+  if (eq?.userQuestion) {
+    const q = eq.userQuestion.trim();
+    return q.length > 80 ? q.slice(0, 80) + "…" : q;
+  }
+  // 次级回退：本会话第 round 条用户消息原文
+  if (round > 0 && userQuestions.value[round - 1]) {
+    const q = userQuestions.value[round - 1].trim();
+    if (q) return q.length > 80 ? q.slice(0, 80) + "…" : q;
+  }
+  // 兜底：取不到合适提问时交给组头回退为「用户对话 #N」（绝不渲染 raw JSON）。
+  return "";
+}
+
+const groups = computed<TraceGroup[]>(() => {
+  // 按「第几轮用户对话」(round) 分组：一次用户提问触发的一整轮 agent 循环（含计划模式多步骤）同属一组。
+  // round 缺失（旧回放数据）归到一组 round=0（标记 isHistory），避免出现「第0轮对话」占位（用户反馈 #1）。
+  const map = new Map<number, TraceEntry[]>();
+  for (const e of filteredEntries.value) {
+    const round = e.round ?? 0;
+    if (!map.has(round)) map.set(round, []);
+    map.get(round)!.push(e);
+  }
+  // 倒序：最新一轮在前；round=0（历史）沉底（用户反馈 #2）
+  const out: TraceGroup[] = [];
+  for (const round of [...map.keys()].sort((a, b) => b - a)) {
+    const entries = map.get(round)!;
+    // 构建树状节点：按发生顺序展开每条日志记录；连续的 request→response→tool 合并为「调用」子树（用户反馈 #3）
+    const nodes: GroupNode[] = [];
+    let cur: GroupNodeCall | null = null;
+    for (const e of entries) {
+      if (e.kind === "context") {
+        nodes.push({ kind: "context", entry: e });
+        cur = null;
+      } else if (e.kind === "llm_request") {
+        cur = { kind: "call", request: e, response: null, tools: [] };
+        nodes.push(cur);
+      } else if (e.kind === "llm_response") {
+        if (cur) cur.response = e;
+        else nodes.push({ kind: "call", request: null, response: e, tools: [] });
+        cur = null;
+      } else if (e.kind === "tool") {
+        if (cur) cur.tools.push(e);
+        else nodes.push({ kind: "tool", entry: e });
+      }
+    }
+    const q = questionFor(round, entries);
+    const question = q || (round > 0 ? `用户对话 #${round}` : "历史轨迹");
+    const lastEntry = entries[entries.length - 1];
+    const lastTs = lastEntry?.ts;
+    out.push({ round, isHistory: round === 0, question, count: entries.length, lastTs, nodes });
+  }
+  return out;
+});
+
+const groupCount = computed(() => groups.value.length);
+
+/** 本会话汇总（§7.4）：轮次 / 工具次数 / token 输入·输出·合计（由各 llm_response 的层1 tokenUsage 累加） */
+const sessionStat = computed(() => {
+  let prompt = 0;
+  let completion = 0;
+  let cache = 0;
+  let toolCalls = 0;
+  const rounds = new Set<number>();
+  for (const e of allTraces.value) {
+    if (e.kind === "llm_response" && e.tokenUsage) {
+      prompt += e.tokenUsage.prompt || 0;
+      completion += e.tokenUsage.completion || 0;
+      cache += e.tokenUsage.cache || 0;
+    }
+    if (e.kind === "tool") toolCalls++;
+    if (e.round && e.round > 0) rounds.add(e.round);
+  }
+  const roundCount = rounds.size || groups.value.length;
+  return { prompt, completion, total: prompt + completion, cache, toolCalls, rounds: roundCount };
+});
+
+function isGroupOpen(round: number): boolean {
+  return round in groupExpanded ? groupExpanded[round] : false;
+}
+function toggleGroup(round: number) {
+  groupExpanded[round] = !isGroupOpen(round);
+}
+function nodeKey(round: number, idx: number): string {
+  return `${round}:${idx}`;
+}
+function isNodeOpen(round: number, idx: number): boolean {
+  const k = nodeKey(round, idx);
+  return k in nodeExpanded ? nodeExpanded[k] : false;
+}
+function toggleNode(round: number, idx: number) {
+  const k = nodeKey(round, idx);
+  nodeExpanded[k] = !isNodeOpen(round, idx);
+}
+
+/** 展开全部轮次与节点（用户反馈 #5） */
+function expandAll() {
+  for (const g of groups.value) {
+    groupExpanded[g.round] = true;
+    g.nodes.forEach((_, i) => { nodeExpanded[nodeKey(g.round, i)] = true; });
+  }
+}
+/** 收起全部轮次与节点 */
+function collapseAll() {
+  for (const k of Object.keys(groupExpanded)) delete groupExpanded[k];
+  for (const k of Object.keys(nodeExpanded)) delete nodeExpanded[k];
+}
+
+function clearLocal() {
+  clearTrace(sessionId.value);
+}
+
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// 跳顶/跳底（§4.13）
+const showJumpTop = ref(false);
+const showJumpBottom = ref(false);
+function onScroll() {
+  const el = bodyRef.value;
+  if (!el) return;
+  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  showJumpTop.value = el.scrollTop > 200;
+  showJumpBottom.value = distFromBottom > 200;
+}
+function jumpToTop() {
+  bodyRef.value?.scrollTo({ top: 0, behavior: "smooth" });
+}
+function jumpToBottom() {
+  const el = bodyRef.value;
+  if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+}
+
+// 切会话时：拉取该会话历史轨迹（回放）+ 清空展开态
+watch(
+  sessionId,
+  (id) => {
+    if (id) loadTrace(id);
+    for (const k of Object.keys(groupExpanded)) delete groupExpanded[k];
+    for (const k of Object.keys(nodeExpanded)) delete nodeExpanded[k];
+    nextTick(() => jumpToTop());
+  },
+  { immediate: true },
+);
+
+// 新的一轮出现（倒序下最新轮在顶部）时自动贴顶，便于观察正在进行的 agent 循环
+watch(
+  () => groups.value.length,
+  (n, o) => {
+    if (n > o) {
+      nextTick(() => jumpToTop());
+    }
+  },
+);
+
+// 让 traceBySession 的响应式在 script 中可见（避免未使用告警）
+void traceBySession;
+</script>
+
+<style scoped>
+.trace-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  min-height: 0;
+  /* 面板变窄时允许内部收缩，避免最右文字被父级 overflow:hidden 裁掉 */
+  min-width: 0;
+  overflow-x: hidden;
+}
+.tp-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.tp-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.tp-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border-radius: 10px;
+  padding: 0 6px;
+  line-height: 18px;
+}
+.tp-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tp-filter {
+  width: 90px;
+  flex-shrink: 0;
+}
+.tp-btn {
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  /* 面板较窄时按钮换行而非被压缩截断「展开全部」等文案 */
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.tp-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+.tp-legend {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.tp-session-stat {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.tp-tag {
+  font-size: 10px;
+  border-radius: 3px;
+  padding: 1px 6px;
+  line-height: 16px;
+}
+/* 图例与节点徽标共用同一套配色。用「组合选择器」把特异性提到 2 个类，
+   稳定压过 .tp-badge 的基础灰底（历史 bug：.tp-badge 与 .tag-* 同特异性且声明更晚，
+   导致节点徽标被灰底覆盖、与图例颜色对不上）。 */
+.tp-tag.tag-context, .tp-badge.tag-context { background: #2a4d6e; color: #cfe6ff; }
+.tp-tag.tag-llm_request, .tp-badge.tag-llm_request { background: #4a3d6e; color: #e0d4ff; }
+.tp-tag.tag-llm_response, .tp-badge.tag-llm_response { background: #2a6e4d; color: #cfffe6; }
+.tp-tag.tag-tool, .tp-badge.tag-tool { background: #6e5a2a; color: #ffe9c0; }
+.tp-tag.tag-fail, .tp-badge.tag-fail { background: #6e2a2a; color: #ffd0d0; }
+
+.tp-body-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.tp-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 与对话区一致的内边距，内容不贴边（用户反馈：整个区域应有内边距） */
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.tp-empty {
+  color: var(--text-muted);
+  text-align: center;
+  padding: 24px 0;
+}
+
+/* 分组（每轮对话） */
+.tp-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+.tp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  background: var(--bg-input);
+}
+.tp-group-head:hover {
+  background: rgba(var(--accent-rgb), 0.06);
+}
+.tp-group-caret {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.tp-group-turn {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.tp-group-q {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tp-group-count {
+  font-size: 10px;
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  border-radius: 999px;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
+.tp-group-body {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 树节点（每条日志记录） */
+.tp-node {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-primary);
+}
+.tp-node.call { border-left-color: #4a3d6e; }
+.tp-node.call.failed { border-left-color: #6e2a2a; }
+.tp-node.ctx { border-left-color: #2a4d6e; }
+.tp-node.tl { border-left-color: #6e5a2a; }
+.tp-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.tp-badge {
+  font-size: 10px;
+  border-radius: 3px;
+  padding: 0 5px;
+  line-height: 16px;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+:root .tp-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 0;
+  /* 2026-09-16：改「不换行+省略」为「自动换行」，避免「工具 35 个 · stop」被截断成「工具 3…」这类断裂展示 */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+.tp-time {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.tp-chevron {
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+.tp-chevron.open {
+  transform: rotate(90deg);
+}
+.tp-node-detail {
+  border-top: 1px dashed var(--border);
+  padding: 4px 8px 6px;
+}
+/* 调用子树内部的子节点（请求/响应/工具） */
+.tp-sub {
+  border-left: 2px solid var(--border);
+  padding-left: 6px;
+  margin: 4px 0;
+}
+.tp-sub-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.tp-kv {
+  display: flex;
+  gap: 6px;
+  color: var(--text-secondary);
+  margin: 4px 0 2px;
+  font-size: 11px;
+}
+.tp-pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono, "Cascadia Code", "Consolas", monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--bg-input);
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin: 2px 0 6px;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--text-primary);
+}
+.tp-pre.sm {
+  max-height: 160px;
+  font-size: 10.5px;
+  padding: 4px 6px;
+}
+.tp-pre.tp-err {
+  color: #ff9d9d;
+  border: 1px solid #6e2a2a;
+  background: rgba(110, 42, 42, 0.12);
+}
+.tp-ok { color: #6fcf97; }
+.tp-fail { color: #ff9d9d; }
+:root .tp-noresp {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 0 6px;
+}
+.tp-token-line {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin: 2px 0 6px;
+  font-family: var(--font-mono, "Cascadia Code", "Consolas", monospace);
+}
+
+
+/* 跳顶/跳底按钮 */
+.tp-jump-btn {
+  position: absolute;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--bg-elevated, var(--bg-input));
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: opacity 0.2s;
+  z-index: 10;
+  color: var(--text-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  font-size: 12px;
+}
+.tp-jump-btn:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.tp-jump-top { top: 12px; }
+.tp-jump-bottom { bottom: 12px; }
+
+/* 用量区：移出独立标签页、置于轨迹下方，固定高度可滚动，与本会话绑定 */
+.tp-usage {
+  flex-shrink: 0;
+  max-height: 42%;
+  min-height: 0;
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+.tp-usage > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.tp-fade-enter-active, .tp-fade-leave-active { transition: opacity 0.2s; }
+.tp-fade-enter-from, .tp-fade-leave-to { opacity: 0; }
+
+.tp-body::-webkit-scrollbar { width: 8px; }
+.tp-body::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+</style>
