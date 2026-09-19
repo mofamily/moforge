@@ -32,6 +32,8 @@
   --radius: 8px;
   --radius-lg: 16px;
   --radius-pill: 20px;
+  /* 会话内容字号（设置「字号大小」写入此变量，MessageBubbleV2 消费） */
+  --chat-font-size: 14px;
   --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.35);
   --shadow-glow: 0 0 0 2px rgba(122, 162, 247, 0.25);
   --transition: 0.2s ease;

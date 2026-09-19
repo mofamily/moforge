@@ -1,7 +1,7 @@
 <template>
   <div class="message-row" :class="msg.role">
     <div v-if="msg.role === 'user'" class="user-bubble">
-      <div class="bubble-content">{{ msg.content }}</div>
+      <div class="bubble-content" :class="{ collapsed: collapsed && msg.role === 'user' }">{{ msg.content }}</div>
       <span class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
     </div>
 
@@ -64,6 +64,8 @@ import { renderMarkdown } from "../utils/markdown";
 const props = defineProps<{
   msg: ChatMessage;
   activeToolCalls?: { id: string; name: string; status: string }[];
+  /** 折叠用户提问：仅对 user 角色生效，把气泡内容截断为 3 行（配合「折叠问题」按钮） */
+  collapsed?: boolean;
 }>();
 
 /**
@@ -144,14 +146,22 @@ function getToolResult(toolName: string) {
   color: var(--text-primary);
   border-radius: 16px 16px 4px 16px;
   padding: 10px 16px;
-  font-size: 14px;
+  font-size: var(--chat-font-size, 14px);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* 折叠用户提问：仅保留前 3 行，避免超长输入刷屏（配合「折叠问题」按钮展开） */
+.user-bubble .bubble-content.collapsed {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 
 .assistant-block {
   max-width: 85%;
+  font-size: var(--chat-font-size, 14px);
 }
 
 /* 问题1/§4.1.3：streaming 占位（虚线框 + 跳动光标），避免空白等待 */
@@ -182,7 +192,7 @@ function getToolResult(toolName: string) {
 
 .assistant-block :deep(p) {
   margin-bottom: 4px;
-  font-size: 14px;
+  font-size: var(--chat-font-size, 14px);
   line-height: 1.7;
   color: var(--text-primary);
 }
@@ -239,7 +249,7 @@ function getToolResult(toolName: string) {
 .assistant-block :deep(ol) {
   margin: 4px 0 8px;
   padding-left: 1.5em;
-  font-size: 14px;
+  font-size: var(--chat-font-size, 14px);
   line-height: 1.7;
   color: var(--text-primary);
 }
@@ -254,7 +264,7 @@ function getToolResult(toolName: string) {
   color: var(--text-secondary);
   background: var(--bg-input);
   border-radius: 0 var(--radius) var(--radius) 0;
-  font-size: 14px;
+  font-size: var(--chat-font-size, 14px);
 }
 
 .assistant-block :deep(table) {

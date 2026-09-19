@@ -243,14 +243,34 @@ function submitInput() {
   border: 1px solid rgba(239, 68, 68, 0.5);
 }
 .impact-risky {
-  color: #fde68a;
-  background: rgba(251, 191, 36, 0.14);
-  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: #5c3a00;
+  background: rgba(251, 191, 36, 0.25);
+  border: 1px solid rgba(180, 130, 0, 0.6);
+  font-weight: 600;
 }
 .impact-safe {
   color: var(--text-secondary);
   background: rgba(34, 197, 94, 0.12);
   border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+/* 对比度修复（2026-09-13 用户反馈「橘黄底看不清命令」+ 2026-09-16 用户反馈深色主题黄框仍看不清）。
+   三档 impact 统一改为「深字 + 不透明琥珀/红底」：深色主题下不再用浅字(#fde68a/#fecaca)叠半透明底，
+   而是深棕字(#5c3a00/#7a4a03)叠 25%~30% 琥珀底，浅色主题再用更深一档，两主题均清晰可读。 */
+:global([data-theme="light"]) .impact-risky {
+  color: #7a4a03;
+  background: rgba(251, 191, 36, 0.3);
+  border-color: rgba(180, 83, 9, 0.5);
+}
+:global([data-theme="light"]) .impact-dangerous {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(220, 38, 38, 0.45);
+}
+:global([data-theme="light"]) .impact-safe {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(22, 163, 74, 0.4);
 }
 
 .ic-remember {

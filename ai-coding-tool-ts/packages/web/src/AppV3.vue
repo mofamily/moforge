@@ -8,12 +8,17 @@
     />
 
     <div class="resize-handle" v-if="!sidebarCollapsed" @mousedown="startResize('sidebar', $event)" />
-    <div class="sidebar-toggle sidebar-toggle-left" @click="sidebarCollapsed = !sidebarCollapsed">
-      {{ sidebarCollapsed ? '>' : '<' }}
-    </div>
 
     <main class="main-area">
-      <StatusBar />
+      <!-- 面板收起/展开按钮改置于顶部状态栏左右两端（show-panel-toggles），
+           避免悬浮胶囊遮挡内容、且侧栏收起后仍可用 -->
+      <StatusBar
+        show-panel-toggles
+        :sidebar-collapsed="sidebarCollapsed"
+        :right-collapsed="rightCollapsed"
+        @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
+        @toggle-right="rightCollapsed = !rightCollapsed"
+      />
       <div class="main-content">
         <ChatPanelV3 />
       </div>
@@ -21,9 +26,6 @@
     </main>
 
     <div class="resize-handle" v-if="!rightCollapsed" @mousedown="startResize('right', $event)" />
-    <div class="sidebar-toggle sidebar-toggle-right" @click="rightCollapsed = !rightCollapsed">
-      {{ rightCollapsed ? '<' : '>' }}
-    </div>
 
     <RightPanelV3
       :width="rightWidth"
@@ -37,7 +39,8 @@
       :file-path="projectStore.selectedFile || ''"
       @close="projectStore.selectedFile = null"
     />
-    <!-- 启动时若无 rootPath → FileTree emit('request-picker') 触发自动弹窗，强制用户选择工作目录。
+    <!-- 工作目录选择器：仅在「发送消息时当前会话尚未绑定目录」等场景按需弹出（ChatPanelV3 内触发），
+         初始化页面不再强制弹窗；目录正常由「会话」绑定或「新任务」时选定。
          避免之前硬编码 /workspace（本机不存在的容器路径）作为占位符导致所有文件读取打空。 -->
     <WorkspacePicker
       v-model:visible="workspacePickerOpen"
@@ -312,31 +315,6 @@ onUnmounted(() => {
   background: var(--accent);
   opacity: 0.6;
 }
-
-.sidebar-toggle {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 16px;
-  height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-  z-index: 20;
-  transition: color 0.15s, background 0.15s;
-}
-.sidebar-toggle:hover {
-  color: var(--text-primary);
-  background: var(--bg-input);
-}
-.sidebar-toggle-left { left: 0; }
-.sidebar-toggle-right { right: 0; }
 
 .main-area {
   flex: 1;

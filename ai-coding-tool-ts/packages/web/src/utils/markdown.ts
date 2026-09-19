@@ -42,6 +42,7 @@ export function parseMarkdown(src: string): MDBlock[] {
   let i = 0;
 
   while (i < lines.length) {
+    const iStart = i; // 安全阀基准：本次循环若 i 未前进，强制 +1 避免死循环
     const line = lines[i];
 
     // 1. code fence: ```lang ... ```
@@ -91,13 +92,15 @@ export function parseMarkdown(src: string): MDBlock[] {
     }
 
     // 5. list: - / * / + / 1.
-    const ulMatch = line.match(/^[-*+]\s+(.+)/);
-    const olMatch = line.match(/^\d+\.\s+(.+)/);
+    // 注意：捕获组用 .* 而非 .+ —— 允许「marker 后无内容」的行（如裸 "- " / "1. "），
+    // 否则这类行既不被列表分支消费、又被段落分支当块起始排除，会导致 i 不前进而死循环。
+    const ulMatch = line.match(/^[-*+]\s+(.*)/);
+    const olMatch = line.match(/^\d+\.\s+(.*)/);
     if (ulMatch || olMatch) {
       const ordered = !!olMatch;
       const items: string[] = [];
       while (i < lines.length) {
-        const m = ordered ? lines[i].match(/^\d+\.\s+(.+)/) : lines[i].match(/^[-*+]\s+(.+)/);
+        const m = ordered ? lines[i].match(/^\d+\.\s+(.*)/) : lines[i].match(/^[-*+]\s+(.*)/);
         if (m) {
           items.push(m[1]);
           i++;
@@ -159,6 +162,9 @@ export function parseMarkdown(src: string): MDBlock[] {
       i++;
     }
     blocks.push({ type: "paragraph", text: escapeHtml(paraLines.join("\n")), raw: paraLines.join("\n") });
+
+    // 安全阀：任何情况下都保证 i 前进，杜绝个别内容触发的死循环（防御性兜底）
+    if (i === iStart) i++;
   }
 
   return blocks;

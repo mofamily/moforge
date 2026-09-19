@@ -5,7 +5,7 @@
  * 其余字段为各类事件携带的可选载荷。新增事件类型时在此处补充对应字段。
  */
 // 单一权威「计划步骤」类型来自 core（根治 steps 路径 as any，§4.1.1）
-import type { TaskPlanStep, TaskSummary, InterruptResponse } from "@ai-tool/core";
+import type { TaskPlanStep, TaskSummary, InterruptResponse, TraceEntry } from "@ai-tool/core";
 
 export interface TrustGrant {
   /** 授权项唯一标识 */
@@ -62,7 +62,15 @@ export interface WSMessage {
   /** 信任管理面板数据回传（§4.8.2）：授权渐进信任列表 */
   | "trust_list"
   /** P0 实时日志流：后端运行时日志（logger 落盘 + 广播），供前端 LogPanel 展示 */
-  | "server_log";
+  | "server_log"
+  /** 能力 B：Agent 循环轨迹（context / llm_request / llm_response / tool 四类），后端实时下发，前端 TracePanel 回放 */
+  | "trace"
+  /** 本轮对话结构化总结（问题1：后端轮末真正调用大模型生成，前端写入逐轮容器渲染汇总卡） */
+  | "round_summary"
+  /** #24 实时注入（运行中指定发送）请求回执：ok=core 是否接受（agent 未运行则 false，前端据此回退入队） */
+  | "inject_ack"
+  /** #24 用户中途实时补充（运行中指定发送）：core 接收后并入下一轮上下文，前端据此即时渲染用户气泡 */
+  | "injection";
   /** 文本内容（text 事件） */
   content?: string;
   /** 工具名称 */
@@ -213,6 +221,14 @@ export interface WSMessage {
   level?: string;
   /** P0 实时日志流（server_log）：ISO 时间戳 */
   timestamp?: string;
+  /** 能力 B：Agent 循环轨迹条目（trace 事件）：一条 context / llm_request / llm_response / tool 轨迹，结构与 @ai-tool/core 的 TraceEntry 一致 */
+  entry?: TraceEntry;
+  /** 本轮对话序号（round_summary 事件锚定前端逐轮容器） */
+  round?: number;
+  /** #24 实时注入回执（inject_ack 事件）：是否已被 core 接受（agent 未运行则 false） */
+  ok?: boolean;
+  /** 关联助手消息 id（round_summary 事件：写入对应轮次汇总卡） */
+  messageId?: string;
 }
 
 /** 当前正在进行的工具调用（状态栏/进行中工具列表展示用） */
