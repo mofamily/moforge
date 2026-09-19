@@ -2,7 +2,9 @@ package com.aitool.core.memory;
 
 import com.aitool.core.rag.RagService;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -15,23 +17,43 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li><b>主题线程</b>：用 ThreadManager 按主题聚合历史消息，提供「同主题相关记忆」作为补充上下文。</li>
  * </ol>
  * 两路均失败安全（embedding 异常或空结果都不阻断主流程）。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class MemoryRetriever {
 
     private final RagService ragService; // 可为 null（无 embedding 时退化为纯主题检索）
+    /**
+     * threadManager。
+     */
     private final ThreadManager threadManager = new ThreadManager();
+    /**
+     * 本次检索涉及的消息文本列表（用于向量化与召回）
+     */
     private final Map<String, String> messageTexts = new ConcurrentHashMap<>();
+    /**
+     * 当前会话轮次计数器（从 0 递增，标记消息所属轮）
+     */
     private final AtomicInteger turnCounter = new AtomicInteger(0);
 
+    /**
+     * Memory Retriever。
+     *
+     * @param ragService rag Service
+     */
     public MemoryRetriever(RagService ragService) {
         this.ragService = ragService;
     }
 
-    /** 记住一条消息：记录主题线程 + 缓存文本 + 可选语义索引。 */
+    /**
+     * 记住一条消息：记录主题线程 + 缓存文本 + 可选语义索引。
+     */
     public void remember(String messageId, String text) {
         threadManager.addMessage(messageId, text);
         if (text != null) messageTexts.put(messageId, text);
-        if (ragService != null) {
+        if (this.ragService != null) {
             try {
                 int turn = turnCounter.incrementAndGet();
                 ragService.indexTurn(turn, text == null ? "" : text, "");
@@ -41,7 +63,9 @@ public class MemoryRetriever {
         }
     }
 
-    /** 语义检索：返回与查询最相关的历史片段（依赖 RagService）。 */
+    /**
+     * 语义检索：返回与查询最相关的历史片段（依赖 RagService）。
+     */
     public List<String> retrieveSemantic(String query, int k) {
         if (ragService == null) return List.of();
         try {
@@ -51,7 +75,9 @@ public class MemoryRetriever {
         }
     }
 
-    /** 主题相关记忆：返回与查询同主题的历史消息文本（最近 max 条）。 */
+    /**
+     * 主题相关记忆：返回与查询同主题的历史消息文本（最近 max 条）。
+     */
     public List<String> retrieveByTopic(String query, int max) {
         List<String> ids = threadManager.getRelatedMessageIds(query);
         List<String> out = new ArrayList<>();
@@ -63,14 +89,24 @@ public class MemoryRetriever {
         return out;
     }
 
+    /**
+     * 执行 threads 操作。
+     *
+     * @return ThreadManager 结果
+     */
+
     public ThreadManager threads() {
-        return threadManager;
+        return this.threadManager;
     }
+
+    /**
+     * 清空操作。
+     */
 
     public void clear() {
         threadManager.clear();
         messageTexts.clear();
         turnCounter.set(0);
-        if (ragService != null) ragService.clear();
+        if (this.ragService != null) ragService.clear();
     }
 }

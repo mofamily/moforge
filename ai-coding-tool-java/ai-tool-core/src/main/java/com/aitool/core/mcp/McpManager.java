@@ -4,28 +4,50 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-import java.io.*;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * MCP Stdio Transport -- 通过子进程 stdio 与 MCP 服务器通信 (JSON-RPC 2.0)。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 class McpStdioTransport {
-    /** 启动的 MCP 服务器子进程 */
+    /**
+     * 启动的 MCP 服务器子进程
+     */
     private Process proc;
-    /** 自增请求 ID 生成器；每条 JSON-RPC 请求携带唯一 id 以便匹配响应 */
+    /**
+     * 自增请求 ID 生成器；每条 JSON-RPC 请求携带唯一 id 以便匹配响应
+     */
     private int requestId = 0;
-    /** 未决请求表：请求 id → 对应的 CompletableFuture，响应到达后据此唤醒调用方 */
+    /**
+     * 未决请求表：请求 id → 对应的 CompletableFuture，响应到达后据此唤醒调用方
+     */
     private final Map<Integer, CompletableFuture<JsonNode>> pending = new LinkedHashMap<>();
-    /** JSON 序列化器 */
+    /**
+     * JSON 序列化器
+     */
     private final ObjectMapper mapper = new ObjectMapper();
-    /** 子进程 stdout 行读取缓冲（按行解析 JSON-RPC 帧） */
+    /**
+     * 子进程 stdout 行读取缓冲（按行解析 JSON-RPC 帧）
+     */
     private final StringBuilder buffer = new StringBuilder();
 
-    /** 启动 MCP 子进程并拉起后台读取线程，持续消费 stdout 中的 JSON-RPC 行帧。 */
+    /**
+     * 启动 MCP 子进程并拉起后台读取线程，持续消费 stdout 中的 JSON-RPC 行帧。
+     */
     void start(String command) throws IOException {
         String[] parts = parseCommand(command);
         ProcessBuilder pb = new ProcessBuilder(parts);
@@ -42,7 +64,8 @@ class McpStdioTransport {
                     if (line.startsWith("Content-Type:")) continue;
                     dispatch(line.trim());
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException ignored) {
+            }
         });
         reader.setDaemon(true);
         reader.start();
@@ -59,7 +82,7 @@ class McpStdioTransport {
      * @return 承载响应的 Future（可能以异常完成，如管道断开）
      */
     synchronized CompletableFuture<JsonNode> request(String method, JsonNode params) {
-        int id = ++requestId;
+        int id = ++this.requestId;
         ObjectNode req = mapper.createObjectNode();
         req.put("jsonrpc", "2.0");
         req.put("id", id);
@@ -81,6 +104,12 @@ class McpStdioTransport {
         return future;
     }
 
+    /**
+     * 分发操作。
+     *
+     * @param line line
+     */
+
     private void dispatch(String line) {
         try {
             JsonNode msg = mapper.readTree(line);
@@ -93,11 +122,20 @@ class McpStdioTransport {
                 CompletableFuture<JsonNode> f = pending.remove(id);
                 if (f != null) f.complete(msg);
             }
-        } catch (IOException ignored) { }
+        } catch (IOException ignored) {
+        }
     }
 
+    /**
+     * 停止。
+     *
+     * @return 无返回值
+     */
     void stop() {
-        try { proc.destroyForcibly(); } catch (Exception ignored) { }
+        try {
+            proc.destroyForcibly();
+        } catch (Exception ignored) {
+        }
         for (CompletableFuture<JsonNode> f : pending.values()) {
             f.completeExceptionally(new IOException("Transport stopped"));
         }
@@ -127,7 +165,10 @@ class McpStdioTransport {
                 inQuote = true;
                 quoteChar = ch;
             } else if (ch == ' ' || ch == '\t') {
-                if (current.length() > 0) { parts.add(current.toString()); current.setLength(0); }
+                if (current.length() > 0) {
+                    parts.add(current.toString());
+                    current.setLength(0);
+                }
             } else {
                 current.append(ch);
             }
@@ -141,22 +182,46 @@ class McpStdioTransport {
  * MCP Client -- 在 transport 之上提供 MCP 协议操作。
  */
 class McpClient {
-    /** 服务器逻辑名（来自 .aitoolrc 配置键） */
+    /**
+     * 服务器逻辑名（来自 .aitoolrc 配置键）
+     */
     final String name;
-    /** 启动该服务器的命令行 */
+    /**
+     * 启动该服务器的命令行
+     */
     final String command;
-    /** 底层 stdio 传输层 */
+    /**
+     * 底层 stdio 传输层
+     */
     private final McpStdioTransport transport = new McpStdioTransport();
-    /** JSON 序列化器 */
+    /**
+     * JSON 序列化器
+     */
     private final ObjectMapper mapper = new ObjectMapper();
-    /** 是否已成功完成 initialize 握手 */
+    /**
+     * 是否已成功完成 initialize 握手
+     */
     private boolean connected = false;
-    /** 服务器自报信息（名称 + 版本），用于日志展示 */
+    /**
+     * 服务器自报信息（名称 + 版本），用于日志展示
+     */
     private String serverInfo = "";
 
-    McpClient(String name, String command) { this.name = name; this.command = command; }
+    /**
+     * Mcp Client。
+     *
+     * @param name    name
+     * @param command command
+     * @return 执行结果
+     */
+    McpClient(String name, String command) {
+        this.name = name;
+        this.command = command;
+    }
 
-    /** 启动传输层并发送 initialize 握手（带 10s 超时）；成功后将 connected 置 true。 */
+    /**
+     * 启动传输层并发送 initialize 握手（带 10s 超时）；成功后将 connected 置 true。
+     */
     void connect() throws Exception {
         transport.start(command);
         ObjectNode params = mapper.createObjectNode();
@@ -174,7 +239,9 @@ class McpClient {
         connected = true;
     }
 
-    /** 列出服务器暴露的全部工具（tools/list，10s 超时），返回工具定义节点列表。 */
+    /**
+     * 列出服务器暴露的全部工具（tools/list，10s 超时），返回工具定义节点列表。
+     */
     List<JsonNode> listTools() throws Exception {
         JsonNode resp = transport.request("tools/list", null).get(10, TimeUnit.SECONDS);
         if (resp.has("error")) throw new IOException("MCP tools/list failed: " + resp.get("error"));
@@ -184,7 +251,9 @@ class McpClient {
         return tools;
     }
 
-    /** 调用指定工具（tools/call，30s 超时）；arguments 为工具入参，返回完整响应节点。 */
+    /**
+     * 调用指定工具（tools/call，30s 超时）；arguments 为工具入参，返回完整响应节点。
+     */
     JsonNode callTool(String toolName, JsonNode arguments) throws Exception {
         ObjectNode params = mapper.createObjectNode();
         params.put("name", toolName);
@@ -192,20 +261,48 @@ class McpClient {
         return transport.request("tools/call", params).get(30, TimeUnit.SECONDS);
     }
 
-    void disconnect() { connected = false; transport.stop(); }
-    boolean isConnected() { return connected; }
-    String getServerInfo() { return serverInfo; }
+    /**
+     * disconnect。
+     *
+     * @return 无返回值
+     */
+    void disconnect() {
+        connected = false;
+        transport.stop();
+    }
+
+    /**
+     * is Connected。
+     *
+     * @return 执行结果
+     */
+    boolean isConnected() {
+        return connected;
+    }
+
+    /**
+     * get Server Info。
+     *
+     * @return 执行结果
+     */
+    String getServerInfo() {
+        return serverInfo;
+    }
 }
 
 /**
  * MCP Manager -- 管理多个 MCP 服务器连接，提供工具代理。
- *
+ * <p>
  * 配置来源: .aitoolrc 中的 # MCP Servers 段。
  */
 public class McpManager {
-    /** 服务器名 → 客户端实例 的注册表；未连接成功的也可能暂存，调用前以 isConnected 校验 */
+    /**
+     * 服务器名 → 客户端实例 的注册表；未连接成功的也可能暂存，调用前以 isConnected 校验
+     */
     private final Map<String, McpClient> clients = new LinkedHashMap<>();
-    /** JSON 序列化器（用于工具调用参数构造） */
+    /**
+     * JSON 序列化器（用于工具调用参数构造）
+     */
     private final ObjectMapper mapper = new ObjectMapper();
 
     /**
@@ -289,6 +386,15 @@ public class McpManager {
         return tools;
     }
 
+    /**
+     * 执行 wrapTool 操作。
+     *
+     * @param client     客户端
+     * @param serverName serverName
+     * @param tool       工具
+     * @return Map<String, Object> 结果
+     */
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> wrapTool(McpClient client, String serverName, JsonNode tool) {
         Map<String, Object> def = new LinkedHashMap<>();
@@ -300,7 +406,7 @@ public class McpManager {
         def.put("server", serverName);
         def.put("originalTool", tool.get("name").asText());
 
-        def.put("handler", (java.util.function.Function<Map<String, Object>, Map<String, Object>>) params -> {
+        def.put("handler", (Function<Map<String, Object>, Map<String, Object>>) params -> {
             try {
                 ObjectNode args = mapper.createObjectNode();
                 // MCP 工具入参统一以字符串传递，故将所有值转为字符串后再下发
@@ -337,12 +443,19 @@ public class McpManager {
         return def;
     }
 
-    /** 断开所有连接 */
+    /**
+     * 断开所有连接
+     */
     public void disconnectAll() {
         clients.values().forEach(McpClient::disconnect);
         clients.clear();
     }
 
+    /**
+     * get Connected Servers。
+     *
+     * @return 执行结果
+     */
     public List<String> getConnectedServers() {
         List<String> names = new ArrayList<>();
         for (var e : clients.entrySet()) {

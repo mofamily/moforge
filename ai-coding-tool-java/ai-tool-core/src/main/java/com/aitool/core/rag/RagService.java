@@ -1,6 +1,8 @@
 package com.aitool.core.rag;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -10,31 +12,53 @@ import java.util.concurrent.ConcurrentHashMap;
  * 实现对话记忆的存储与检索，作为 Agent 的「语义记忆」层。
  * 典型用法：每轮对话结束后调用 {@link #indexTurn(int, String, String)} 写记忆，
  * 回答前调用 {@link #search(String, int)} 取回相关历史片段拼进上下文。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class RagService {
 
-    /** 文本→向量 接口，由具体厂商实现（如 OpenAICompatibleEmbeddingProvider）。 */
+    /**
+     * 文本→向量 接口，由具体厂商实现（如 OpenAICompatibleEmbeddingProvider）。
+     */
     public interface EmbeddingProvider {
-        /** 批量将文本转为向量，返回与输入等长的二维数组（每行一个向量）。 */
+        /**
+         * 批量将文本转为向量，返回与输入等长的二维数组（每行一个向量）。
+         */
         double[][] embed(String[] texts) throws Exception;
 
-        /** 该提供者的向量维度（如 OpenAI 1536、Qwen 1024），决定底层存储维度。 */
+        /**
+         * 该提供者的向量维度（如 OpenAI 1536、Qwen 1024），决定底层存储维度。
+         */
         int dimension();
 
-        /** 提供者标识（模型名或厂商名），仅用于诊断与日志。 */
+        /**
+         * 提供者标识（模型名或厂商名），仅用于诊断与日志。
+         */
         String model();
     }
 
-    /** 底层向量存储（内存 + Cosine 检索）。 */
+    /**
+     * 底层向量存储（内存 + Cosine 检索）。
+     */
     private final VectorStore store;
-    /** 文本向量化提供者；为 null 时整个 RAG 退化为不可用。 */
+    /**
+     * 文本向量化提供者；为 null 时整个 RAG 退化为不可用。
+     */
     private final EmbeddingProvider embedder;
-    /** 长文本分块器（按段落/句子切片，带重叠）。 */
+    /**
+     * 长文本分块器（按段落/句子切片，带重叠）。
+     */
     private final TextChunker chunker;
-    /** 轮次序号 → 该轮产生的 chunk id 列表，便于整体清空与回溯。 */
+    /**
+     * 轮次序号 → 该轮产生的 chunk id 列表，便于整体清空与回溯。
+     */
     private final Map<Integer, List<String>> turnIndex = new ConcurrentHashMap<>();
 
-    /** 默认分块大小（1024 字符）构造。 */
+    /**
+     * 默认分块大小（1024 字符）构造。
+     */
     public RagService(EmbeddingProvider embedder) {
         this(embedder, 1024);
     }
@@ -67,7 +91,7 @@ public class RagService {
         List<String> chunkIds = new ArrayList<>();
         try {
             for (TextChunker.Chunk c : chunks) {
-                double[][] emb = embedder.embed(new String[] {c.text});
+                double[][] emb = embedder.embed(new String[]{c.text});
                 String id = "turn_" + turn + "_" + c.paragraphIndex + "_" + c.sentenceIndex;
                 store.put(id, c.text, emb[0]);
                 chunkIds.add(id);
@@ -89,7 +113,7 @@ public class RagService {
      */
     public List<String> search(String queryText, int k) {
         try {
-            double[][] qEmb = embedder.embed(new String[] {queryText});
+            double[][] qEmb = embedder.embed(new String[]{queryText});
             List<VectorStore.Entry> results = store.search(qEmb[0], k);
             return results.stream().map(e -> e.text).toList();
         } catch (Exception e) {
@@ -97,18 +121,24 @@ public class RagService {
         }
     }
 
-    /** 清空所有索引数据与轮次映射。 */
+    /**
+     * 清空所有索引数据与轮次映射。
+     */
     public void clear() {
         store.clear();
         turnIndex.clear();
     }
 
-    /** @return 存储中的 chunk 总数。 */
+    /**
+     * @return 存储中的 chunk 总数。
+     */
     public int indexSize() {
         return store.size();
     }
 
-    /** @return 已索引的轮次总数。 */
+    /**
+     * @return 已索引的轮次总数。
+     */
     public int turnCount() {
         return turnIndex.size();
     }

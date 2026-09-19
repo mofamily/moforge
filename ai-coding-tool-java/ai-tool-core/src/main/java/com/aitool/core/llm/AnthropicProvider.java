@@ -4,7 +4,6 @@ import com.aitool.core.model.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
@@ -12,15 +11,17 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
 
 /**
  * Anthropic Messages API Provider (Claude 系列模型)。
- *
+ * <p>
  * Anthropic 使用独立的 Messages API，不同于 OpenAI 兼容协议。
  * 关键差异：
  * - 端点: POST https://api.anthropic.com/v1/messages
@@ -28,21 +29,37 @@ import java.util.concurrent.SubmissionPublisher;
  * - 版本头: anthropic-version: 2023-06-01
  * - system 提示词是独立字段，不在 messages 数组内
  * - 工具定义使用 input_schema 格式
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class AnthropicProvider implements LLMProvider {
 
-    /** Anthropic Messages API 端点（固定常量）。 */
+    /**
+     * Anthropic Messages API 端点（固定常量）。
+     */
     private static final String API_URL = "https://api.anthropic.com/v1/messages";
-    /** Anthropic API 版本头，固定为 2023-06-01。 */
+    /**
+     * Anthropic API 版本头，固定为 2023-06-01。
+     */
     private static final String ANTHROPIC_VERSION = "2023-06-01";
 
-    /** 复用的 HTTP 客户端（含 30s 连接超时与可选代理）。 */
+    /**
+     * 复用的 HTTP 客户端（含 30s 连接超时与可选代理）。
+     */
     private final HttpClient httpClient;
-    /** JSON 序列化/反序列化工具。 */
+    /**
+     * JSON 序列化/反序列化工具。
+     */
     private final ObjectMapper objectMapper;
-    /** API 密钥（通过 x-api-key 请求头鉴权）。 */
+    /**
+     * API 密钥（通过 x-api-key 请求头鉴权）。
+     */
     private final String apiKey;
-    /** 默认模型名；未显式指定时回落到 claude-sonnet-4-20250514。 */
+    /**
+     * 默认模型名；未显式指定时回落到 claude-sonnet-4-20250514。
+     */
     private final String defaultModel;
 
     /**
@@ -80,12 +97,13 @@ public class AnthropicProvider implements LLMProvider {
         var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30));
         String proxyUrl = proxy != null ? proxy
                 : System.getenv().getOrDefault("HTTPS_PROXY",
-                        System.getenv().getOrDefault("HTTP_PROXY", null));
+                System.getenv().getOrDefault("HTTP_PROXY", null));
         if (proxyUrl != null && !proxyUrl.isEmpty()) {
             try {
                 URI uri = URI.create(proxyUrl);
                 builder.proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(), uri.getPort())));
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+            }
         }
         return builder.build();
     }
@@ -107,7 +125,7 @@ public class AnthropicProvider implements LLMProvider {
         SubmissionPublisher<ChatChunk> publisher = new SubmissionPublisher<>();
         Thread thread = new Thread(() -> {
             try {
-                String model = options.model() != null ? options.model() : defaultModel;
+                String model = options.model() != null ? options.model() : this.defaultModel;
 
                 // 提取 system prompt 并转换消息格式
                 StringBuilder systemPrompt = new StringBuilder();
@@ -120,7 +138,7 @@ public class AnthropicProvider implements LLMProvider {
                         String role = "assistant".equals(m.role()) ? "assistant" : "user";
                         if (!anthropicMessages.isEmpty()
                                 && anthropicMessages.get(anthropicMessages.size() - 1)
-                                        .get("role").equals(role)) {
+                                .get("role").equals(role)) {
                             String prev = anthropicMessages.get(anthropicMessages.size() - 1).get("content");
                             anthropicMessages.get(anthropicMessages.size() - 1)
                                     .put("content", prev + "\n" + mContent);
@@ -155,7 +173,7 @@ public class AnthropicProvider implements LLMProvider {
                 HttpRequest request = HttpRequest.newBuilder()
                         .uri(URI.create(API_URL))
                         .header("Content-Type", "application/json")
-                        .header("x-api-key", apiKey)
+                        .header("x-api-key", this.apiKey)
                         .header("anthropic-version", ANTHROPIC_VERSION)
                         .timeout(Duration.ofMinutes(5))
                         .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -165,7 +183,7 @@ public class AnthropicProvider implements LLMProvider {
                         HttpResponse.BodyHandlers.ofString());
 
                 if (response.statusCode() >= 400) {
-                    publisher.submit(new ChatChunk(null, null, "stop"));
+                    publisher.submit(new ChatChunk(null, null, "stop", null));
                     publisher.close();
                     return;
                 }
@@ -199,7 +217,7 @@ public class AnthropicProvider implements LLMProvider {
                             if ("text_delta".equals(delta.get("type"))) {
                                 String text = (String) delta.get("text");
                                 fullText.append(text);
-                                publisher.submit(new ChatChunk(text, null, null));
+                                publisher.submit(new ChatChunk(text, null, null, null));
                             } else if ("input_json_delta".equals(delta.get("type"))) {
                                 int index = ((Number) event.getOrDefault("index", 0)).intValue();
                                 StringBuilder sb = toolInputs.get(index);
@@ -216,21 +234,23 @@ public class AnthropicProvider implements LLMProvider {
                                         toolCalls.add(new ToolCall(
                                                 toolIds.getOrDefault(i, ""),
                                                 new ToolCallFunction(name, inputSb.toString())));
-                                    } catch (Exception ignored) { }
+                                    } catch (Exception ignored) {
+                                    }
                                 }
                             }
                             String content = fullText.toString();
                             if (!toolCalls.isEmpty()) {
-                                publisher.submit(new ChatChunk(content, toolCalls, "tool_calls"));
+                                publisher.submit(new ChatChunk(content, toolCalls, "tool_calls", null));
                             } else {
-                                publisher.submit(new ChatChunk(content, null, "stop"));
+                                publisher.submit(new ChatChunk(content, null, "stop", null));
                             }
                         }
-                    } catch (Exception ignored) { }
+                    } catch (Exception ignored) {
+                    }
                 }
                 publisher.close();
             } catch (Exception e) {
-                publisher.submit(new ChatChunk(null, null, "stop"));
+                publisher.submit(new ChatChunk(null, null, "stop", null));
                 publisher.close();
             }
         });

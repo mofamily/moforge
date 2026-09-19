@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
@@ -14,63 +15,80 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
 
 /**
  * OpenAI 兼容协议的 LLM Provider 实现。
- *
+ * <p>
  * 使用 Java 11 内置的 java.net.http.HttpClient 发送 HTTP 请求，
  * 不依赖任何第三方 HTTP 客户端库。
- *
+ * <p>
  * 关键设计：
  * - 统一 OpenAI 兼容协议，通过 baseURL 区分不同服务商
  * - 支持流式响应（SSE - Server-Sent Events）
  * - Java 11 HttpClient 原生支持异步和流式处理
- *
+ * <p>
  * 国内支持的服务商：
  * - 通义千问 (Qwen)：    https://dashscope.aliyuncs.com/compatible-mode/v1
  * - DeepSeek：           https://api.deepseek.com/v1
  * - 智谱 GLM：           https://open.bigmodel.cn/api/paas/v4
  * - Moonshot (Kimi)：    https://api.moonshot.cn/v1
- *
+ * <p>
  * 参考：
  * - Java 11 HttpClient：https://docs.oracle.com/en/java/javase/11/docs/api/java.net.http/java/net/http/HttpClient.html
  * - SSE 规范：           https://html.spec.whatwg.org/multipage/server-sent-events.html
  * - OpenAI API 参考：    https://platform.openai.com/docs/api-reference/chat
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class OpenAICompatibleProvider implements LLMProvider {
 
-    /** HTTP 客户端实例，全局复用 */
+    /**
+     * HTTP 客户端实例，全局复用
+     */
     private final HttpClient httpClient;
 
-    /** JSON 序列化/反序列化 */
+    /**
+     * JSON 序列化/反序列化
+     */
     private final ObjectMapper objectMapper;
 
-    /** API 密钥（Bearer Token 鉴权） */
+    /**
+     * API 密钥（Bearer Token 鉴权）
+     */
     private final String apiKey;
 
-    /** API 端点基础 URL */
+    /**
+     * API 端点基础 URL
+     */
     private final String baseURL;
 
-    /** 默认模型名称 */
+    /**
+     * 默认模型名称
+     */
     private final String defaultModel;
 
     /**
-     * @param apiKey     API 密钥
-     * @param baseURL    API 端点（如 https://api.deepseek.com/v1）
-     * @param model      默认模型名
+     * @param apiKey  API 密钥
+     * @param baseURL API 端点（如 https://api.deepseek.com/v1）
+     * @param model   默认模型名
      */
     public OpenAICompatibleProvider(String apiKey, String baseURL, String model) {
         this(apiKey, baseURL, model, null);
     }
 
     /**
-     * @param apiKey     API 密钥
-     * @param baseURL    API 端点（如 https://api.deepseek.com/v1）
-     * @param model      默认模型名
-     * @param proxy      代理 URL（如 http://proxy.company.com:8080）
+     * @param apiKey  API 密钥
+     * @param baseURL API 端点（如 https://api.deepseek.com/v1）
+     * @param model   默认模型名
+     * @param proxy   代理 URL（如 http://proxy.company.com:8080）
      */
     public OpenAICompatibleProvider(String apiKey, String baseURL, String model, String proxy) {
         this.apiKey = apiKey;
@@ -81,12 +99,13 @@ public class OpenAICompatibleProvider implements LLMProvider {
         // 代理支持：构造参数 > 环境变量
         String proxyUrl = proxy != null ? proxy
                 : System.getenv().getOrDefault("HTTPS_PROXY",
-                        System.getenv().getOrDefault("HTTP_PROXY", null));
+                System.getenv().getOrDefault("HTTP_PROXY", null));
         if (proxyUrl != null && !proxyUrl.isEmpty()) {
             try {
                 URI uri = URI.create(proxyUrl);
                 builder.proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(), uri.getPort())));
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+            }
         }
         this.httpClient = builder.build();
         this.objectMapper = new ObjectMapper();
@@ -94,20 +113,20 @@ public class OpenAICompatibleProvider implements LLMProvider {
 
     /**
      * 流式对话。
-     *
+     * <p>
      * 通过 Java 9+ 的 Flow API (Reactive Streams) 实现流式响应。
      * 调用方通过 Flow.Subscriber 订阅事件，逐块接收 LLM 输出。
-     *
+     * <p>
      * 实现原理：
      * 1. 发送 HTTP POST 请求，设置 stream=true
      * 2. 服务端返回 SSE（Server-Sent Events）格式的流式数据
      * 3. 解析 SSE 的每一行，提取 data: {...} 中的 JSON
      * 4. 通过 SubmissionPublisher 发布给订阅者
-     *
+     * <p>
      * SSE 数据格式示例：
-     *   data: {"choices":[{"delta":{"content":"你"},"index":0}]}
-     *   data: {"choices":[{"delta":{"content":"好"},"index":0}]}
-     *   data: [DONE]  ← 表示流结束
+     * data: {"choices":[{"delta":{"content":"你"},"index":0}]}
+     * data: {"choices":[{"delta":{"content":"好"},"index":0}]}
+     * data: [DONE]  ← 表示流结束
      */
     @Override
     public Flow.Publisher<ChatChunk> chat(List<Message> messages, ChatOptions options) {
@@ -123,16 +142,16 @@ public class OpenAICompatibleProvider implements LLMProvider {
 
                 // 构造 HTTP 请求
                 HttpRequest request = HttpRequest.newBuilder()
-                        .uri(URI.create(baseURL + "/chat/completions"))
+                        .uri(URI.create(this.baseURL + "/chat/completions"))
                         .header("Content-Type", "application/json")
-                        .header("Authorization", "Bearer " + apiKey)
+                        .header("Authorization", "Bearer " + this.apiKey)
                         .POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8))
                         .timeout(Duration.ofMinutes(5))
                         .build();
 
                 // 发送请求，获取流式响应体
                 // 使用 ofInputStream 获取原始字节流，再包装为 BufferedReader 逐行解析 SSE
-                HttpResponse<java.io.InputStream> response = httpClient.send(
+                HttpResponse<InputStream> response = httpClient.send(
                         request,
                         HttpResponse.BodyHandlers.ofInputStream()
                 );
@@ -141,7 +160,7 @@ public class OpenAICompatibleProvider implements LLMProvider {
                 if (statusCode != 200) {
                     // 非 200 状态码说明请求失败，读取完整错误信息
                     String errorBody = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
-                    publisher.submit(new ChatChunk("", null, "error"));
+                    publisher.submit(new ChatChunk("", null, "error", null));
                     // 通过 closeExceptionally 通知订阅者发生错误
                     publisher.closeExceptionally(
                             new RuntimeException("HTTP " + statusCode + ": " + errorBody)
@@ -177,7 +196,7 @@ public class OpenAICompatibleProvider implements LLMProvider {
 
                     // SSE 结束标记
                     if ("[DONE]".equals(data)) {
-                        publisher.submit(new ChatChunk("", null, "stop"));
+                        publisher.submit(new ChatChunk("", null, "stop", null));
                         break;
                     }
 
@@ -226,7 +245,10 @@ public class OpenAICompatibleProvider implements LLMProvider {
                             }
                         }
 
-                        publisher.submit(new ChatChunk(content, toolCalls, finishReason));
+                        // 提取 token 用量（usage 可能在 delta.usage 或顶层 usage，仅最终块携带）
+                        TokenUsage usage = parseUsage(chunk, delta);
+
+                        publisher.submit(new ChatChunk(content, toolCalls, finishReason, usage));
 
                     } catch (Exception e) {
                         // JSON 解析失败，跳过这块数据
@@ -246,7 +268,7 @@ public class OpenAICompatibleProvider implements LLMProvider {
 
     /**
      * 非流式对话。
-     *
+     * <p>
      * 发送一次请求，等待完整响应后返回。
      * 适用于不需要实时展示的场景。
      */
@@ -258,9 +280,9 @@ public class OpenAICompatibleProvider implements LLMProvider {
                             options.temperature(), options.tools(), false)); // stream=false
 
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseURL + "/chat/completions"))
+                    .uri(URI.create(this.baseURL + "/chat/completions"))
                     .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + apiKey)
+                    .header("Authorization", "Bearer " + this.apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8))
                     .timeout(Duration.ofMinutes(5))
                     .build();
@@ -295,7 +317,10 @@ public class OpenAICompatibleProvider implements LLMProvider {
                 }
             }
 
-            return new ChatResponse(content, toolCalls);
+            TokenUsage usage = parseUsage(json, json.get("choices") != null && json.get("choices").get(0) != null
+                    ? json.get("choices").get(0).get("message") : null);
+
+            return new ChatResponse(content, toolCalls, usage);
 
         } catch (Exception e) {
             throw new RuntimeException("LLM API 调用失败", e);
@@ -328,21 +353,21 @@ public class OpenAICompatibleProvider implements LLMProvider {
 
     /**
      * 构造 OpenAI 兼容的请求体 JSON。
-     *
+     * <p>
      * 请求体格式：
      * {
-     *   "model": "qwen-plus",
-     *   "messages": [{"role":"user","content":"你好"}],
-     *   "stream": true,
-     *   "max_tokens": 4096,
-     *   "temperature": 0.7,
-     *   "tools": [...]  // 可选，Function Calling 时使用
+     * "model": "qwen-plus",
+     * "messages": [{"role":"user","content":"你好"}],
+     * "stream": true,
+     * "max_tokens": 4096,
+     * "temperature": 0.7,
+     * "tools": [...]  // 可选，Function Calling 时使用
      * }
      */
     private String buildRequestBody(List<Message> messages, ChatOptions options) {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("model", options.model() != null ? options.model() : defaultModel);
+            body.put("model", options.model() != null ? options.model() : this.defaultModel);
             body.put("stream", options.stream());
             body.put("max_tokens", options.maxTokens());
             body.put("temperature", options.temperature());
@@ -374,6 +399,12 @@ public class OpenAICompatibleProvider implements LLMProvider {
             }
             body.put("messages", msgs);
 
+            // 要求流式响应在 [DONE] 之前额外返回一块 usage（OpenAI 兼容协议标准字段）。
+            // 不设置此项时，deepseek/qwen/glm 等不会在 SSE 末块携带 token 用量，导致上层无法采集 token 统计。
+            if (options.stream()) {
+                body.put("stream_options", Map.of("include_usage", true));
+            }
+
             // 构建 tools 数组（Function Calling 工具定义）
             if (options.tools() != null && !options.tools().isEmpty()) {
                 List<Map<String, Object>> tools = new ArrayList<>();
@@ -390,6 +421,32 @@ public class OpenAICompatibleProvider implements LLMProvider {
         } catch (Exception e) {
             throw new RuntimeException("构建请求体失败", e);
         }
+    }
+
+    /**
+     * 从 OpenAI 兼容协议的 SSE 末块 / 非流式响应中解析 token 用量。
+     *
+     * <p>usage 可能出现在两个位置：
+     * <ul>
+     *   <li>流式：开启 {@code stream_options.include_usage} 后，[DONE] 之前的最后一块
+     *       {@code choices[0].delta.usage}（delta 通常仅有 usage 字段）</li>
+     *   <li>非流式：{@code choices[0].message.usage}</li>
+     * </ul>
+     * 兼容两种位置，缺失或为空时返回 null（上层据此跳过 token 统计）。</p>
+     *
+     * @param chunk          顶层 JSON 节点（流式时为单块，非流式时为完整响应）
+     * @param deltaOrMessage 流式的 delta 节点或非流式的 message 节点
+     * @return 解析到的 TokenUsage，无用量时为 null
+     */
+    private TokenUsage parseUsage(JsonNode chunk, JsonNode deltaOrMessage) {
+        JsonNode u = (deltaOrMessage != null && deltaOrMessage.has("usage")) ? deltaOrMessage.get("usage")
+                : (chunk != null && chunk.has("usage")) ? chunk.get("usage") : null;
+        if (u == null || u.isNull()) {
+            return null;
+        }
+        int p = u.has("prompt_tokens") ? u.get("prompt_tokens").asInt() : 0;
+        int c = u.has("completion_tokens") ? u.get("completion_tokens").asInt() : 0;
+        return new TokenUsage(p, c, p + c);
     }
 
     // ---- 工厂方法：创建常用服务商的 Provider ----
@@ -418,10 +475,13 @@ public class OpenAICompatibleProvider implements LLMProvider {
             return new OpenAICompatibleProvider(apiKey, customBaseURL, model != null ? model : "gpt-3.5-turbo");
         }
         switch (providerName != null ? providerName : "deepseek") {
-            case "zhipu": return zhipu(apiKey, model);
-            case "qwen": return qwen(apiKey, model);
+            case "zhipu":
+                return zhipu(apiKey, model);
+            case "qwen":
+                return qwen(apiKey, model);
             case "deepseek":
-            default: return deepseek(apiKey, model);
+            default:
+                return deepseek(apiKey, model);
         }
     }
 
@@ -472,12 +532,12 @@ public class OpenAICompatibleProvider implements LLMProvider {
 
     /**
      * 创建 Ollama 本地模型 Provider。
-     *
+     * <p>
      * Ollama 默认无需 API Key，传入任意非空占位符即可（如 "ollama"）。
      * 模型名使用 Ollama 格式（如 qwen2.5:7b、llama3:8b）。
-     *
+     * <p>
      * 自定义 Ollama 地址：设置 OLLAMA_HOST 环境变量
-     *   export OLLAMA_HOST=192.168.1.100:11434
+     * export OLLAMA_HOST=192.168.1.100:11434
      */
     public static OpenAICompatibleProvider ollama(String model) {
         return new OpenAICompatibleProvider("ollama",
@@ -496,13 +556,13 @@ public class OpenAICompatibleProvider implements LLMProvider {
      * 列出所有预置 Provider 信息
      */
     public static String[][] listProviders() {
-        return new String[][] {
-            {"qwen", "通义千问 (Qwen)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
-            {"deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"},
-            {"zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"},
-            {"moonshot", "Moonshot (Kimi)", "https://api.moonshot.cn/v1", "moonshot-v1-8k"},
-            {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
-            {"ollama", "Ollama (本地)", getOllamaBaseURL(), "qwen2.5:7b"},
+        return new String[][]{
+                {"qwen", "通义千问 (Qwen)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
+                {"deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"},
+                {"zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"},
+                {"moonshot", "Moonshot (Kimi)", "https://api.moonshot.cn/v1", "moonshot-v1-8k"},
+                {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
+                {"ollama", "Ollama (本地)", getOllamaBaseURL(), "qwen2.5:7b"},
         };
     }
 }
