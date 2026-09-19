@@ -30,6 +30,7 @@ import {
   createProjectTools,
   createGitExtendedTools,
   createTaskTools,
+  createAskUserTools,
   createEnvCheckTool,
   previewTool,
   AgentLoop,
@@ -44,10 +45,11 @@ import {
   IntentAnalyzer,
   TaskPlanner,
 } from '@ai-tool/core';
-import type { LLMProviderName, AitoolrcConfig } from '@ai-tool/core';
+import type { LLMProviderName, MofangrcConfig } from '@ai-tool/core';
+import { dataPath } from "@ai-tool/core";
 
 /** 历史文件路径 */
-const HISTORY_FILE = path.join(os.homedir(), '.ai-coding-tool', 'history');
+const HISTORY_FILE = dataPath('history');
 
 /** 会话元数据 */
 interface SessionState {
@@ -208,6 +210,8 @@ export async function startChatLoop(options: {
     toolRegistry.registerAll(createProjectTools());
     toolRegistry.registerAll(createGitExtendedTools());
     toolRegistry.registerAll(createTaskTools());
+    // #33 用户交互：ask_user（执行中主动向用户提问，choice/input 中断）
+    toolRegistry.registerAll(createAskUserTools());
     toolRegistry.registerAll(createEnvCheckTool());
     toolRegistry.register(previewTool);
 
@@ -307,7 +311,7 @@ export async function startChatLoop(options: {
       ['/session', '列出所有会话'],
       ['/session new', '创建新会话'],
       ['/session <id>', '切换到指定会话'],
-      ['/rules', '显示当前项目 .aitoolrc 规则'],
+      ['/rules', '显示当前项目 .mofangrc 规则'],
       ['/mcp', '列出 MCP 服务器连接状态'],
       ['/help', '显示此帮助'],
       ['Ctrl+C', '中断 Agent 运行'],
@@ -599,25 +603,25 @@ export async function startChatLoop(options: {
           const icon = f.exists ? chalk.green('[存在]') : chalk.gray('[不存在]');
           console.log(`  ${icon} ${chalk.cyan(f.fileName.padEnd(18))} ${chalk.gray(`(${f.size} bytes)`)}`);
         }
-        const aitoolrc = await ctx.loadAitoolrc();
-        if (aitoolrc && aitoolrc.behavior) {
+        const mofangrc = await ctx.loadMofangrc();
+        if (mofangrc && mofangrc.behavior) {
           console.log(chalk.bold('\n行为规则 (注入 System Prompt):'));
-          for (const line of aitoolrc.behavior.split('\n')) {
+          for (const line of mofangrc.behavior.split('\n')) {
             if (line.trim()) console.log(`  ${chalk.gray('|')} ${chalk.white(line.trim())}`);
           }
         }
-        if (aitoolrc?.allowedCommands?.length) {
-          console.log(chalk.bold('\n额外允许的命令:'), chalk.white(aitoolrc.allowedCommands.join(', ')));
+        if (mofangrc?.allowedCommands?.length) {
+          console.log(chalk.bold('\n额外允许的命令:'), chalk.white(mofangrc.allowedCommands.join(', ')));
         }
-        if (aitoolrc?.allowedPaths?.length) {
-          console.log(chalk.bold('额外允许的路径:'), chalk.white(aitoolrc.allowedPaths.join(', ')));
+        if (mofangrc?.allowedPaths?.length) {
+          console.log(chalk.bold('额外允许的路径:'), chalk.white(mofangrc.allowedPaths.join(', ')));
         }
-        if (aitoolrc?.model) {
-          console.log(chalk.bold('项目指定模型:'), chalk.white(aitoolrc.model));
+        if (mofangrc?.model) {
+          console.log(chalk.bold('项目指定模型:'), chalk.white(mofangrc.model));
         }
-        if (!aitoolrc || (!aitoolrc.behavior && !aitoolrc.allowedCommands?.length && !aitoolrc.allowedPaths?.length && !aitoolrc.model)) {
-          console.log(chalk.gray('\n(未检测到 .aitoolrc 配置，或规则为空)'));
-          console.log(chalk.gray('在项目根目录创建 .aitoolrc 文件即可自定义 AI 规则。'));
+        if (!mofangrc || (!mofangrc.behavior && !mofangrc.allowedCommands?.length && !mofangrc.allowedPaths?.length && !mofangrc.model)) {
+          console.log(chalk.gray('\n(未检测到 .mofangrc 配置，或规则为空)'));
+          console.log(chalk.gray('在项目根目录创建 .mofangrc 文件即可自定义 AI 规则。'));
         }
       } catch (e) {
         console.log(chalk.red(`读取规则失败: ${e instanceof Error ? e.message : String(e)}`));
@@ -633,7 +637,7 @@ export async function startChatLoop(options: {
         const servers = mcp.getConnectedServers();
         if (servers.length === 0) {
           console.log(chalk.gray('\n无已连接的 MCP 服务器。'));
-          console.log(chalk.gray('在 .aitoolrc 或 config.json 中配置 mcp_servers 字段即可启用。'));
+          console.log(chalk.gray('在 .mofangrc 或 config.json 中配置 mcp_servers 字段即可启用。'));
         } else {
           console.log(chalk.bold('\n已连接的 MCP 服务器:'));
           for (const name of servers) {

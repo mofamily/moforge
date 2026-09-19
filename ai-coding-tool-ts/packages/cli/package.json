@@ -1,10 +1,10 @@
 {
   "name": "@ai-tool/cli",
   "version": "0.1.0",
-  "description": "AI 编程助手 CLI 终端界面",
+  "description": "墨坊 CLI 终端界面",
   "main": "dist/index.js",
   "bin": {
-    "aitool": "dist/index.js"
+    "mofang": "dist/index.js"
   },
   "files": [
     "dist/",

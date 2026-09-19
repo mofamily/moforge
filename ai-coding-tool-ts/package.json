@@ -2,7 +2,7 @@
   "name": "ai-coding-tool-ts",
   "version": "0.1.0",
   "private": true,
-  "description": "AI 编程助手 - TypeScript 实现（CLI 优先，后续封装 Tauri 桌面应用）",
+  "description": "墨坊 - TypeScript 实现（本地 AI 编程工坊，后续封装 Tauri 桌面应用）",
   "workspaces": [
     "packages/core",
     "packages/cli",

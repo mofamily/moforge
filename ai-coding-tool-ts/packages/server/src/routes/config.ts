@@ -1,7 +1,7 @@
 /**
  * 配置路由 (/api/config) — 管理浏览器端的 LLM 供应商与界面偏好。
  *
- * 配置以 JSON 文件持久化在用户主目录下（~/.ai-coding-tool/web-settings.json），
+ * 配置以 JSON 文件持久化在用户主目录下（~/.mofang/web-settings.json），
  * 与 Agent Core 内部的会话存储相互独立，仅服务前端设置面板。
  */
 
@@ -9,9 +9,10 @@ import { Router, Request, Response } from "express";
 import { writeFile, readFile, mkdir } from "fs/promises";
 import { join } from "path";
 import { homedir } from "os";
+import { dataPath } from "@ai-tool/core";
 
 // 配置根目录：用户级配置，与具体项目无关
-const CONFIG_DIR = join(homedir(), ".ai-coding-tool");
+const CONFIG_DIR = dataPath();
 // 设置文件名：所有偏好集中存于此 JSON
 const WEB_CONFIG_FILE = join(CONFIG_DIR, "web-settings.json");
 

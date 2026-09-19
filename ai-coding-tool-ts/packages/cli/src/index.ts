@@ -5,8 +5,8 @@
  * 命令行入口，使用 Commander.js 解析命令行参数。
  *
  * 当前支持的子命令：
- *   aitool chat      - 启动交互式对话（Phase 1 交付形式）
- *   aitool chat --model qwen-plus --key sk-xxx
+ *   mofang chat      - 启动交互式对话（Phase 1 交付形式）
+ *   mofang chat --model qwen-plus --key sk-xxx
  *
  * 后续 Phase 将扩展：
  *   aitool agent     - Agent 模式（带工具调用）
@@ -21,7 +21,7 @@ const program = new Command();
 
 program
   .name('aitool')
-  .description('AI 编程助手 - 命令行工具')
+  .description('墨坊 - 命令行工具')
   .version('0.1.0');
 
 program
@@ -33,7 +33,7 @@ program
   .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
   .option('--rag', '启用 RAG 语义代码搜索和会话记忆')
   .action(async (options) => {
-    // 优先级：命令行参数 > 环境变量 > 配置文件 (~/.ai-coding-tool/config.json)
+    // 优先级：命令行参数 > 环境变量 > 配置文件 (~/.mofang/config.json)
     let providerName = (options.provider || null) as LLMProviderName | null;
     let apiKey = options.key || null;
     let model = options.model || null;
@@ -70,7 +70,7 @@ program
       console.log('提示：未找到 API Key。');
       console.log('你可以先进入应用，然后使用 /model 命令配置 API Key。');
       console.log('配置方式：');
-      console.log('  1. 命令行参数: aitool chat --key sk-xxx');
+      console.log('  1. 命令行参数: mofang chat --key sk-xxx');
       console.log('  2. 环境变量:   export QWEN_API_KEY=sk-xxx');
       console.log('  3. 配置文件:   ' + configStore.getConfigPath());
       console.log('  4. 应用内命令: /model <服务商> <API Key>');

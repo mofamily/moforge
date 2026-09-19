@@ -6,7 +6,7 @@
 
 import { Router, Request, Response } from "express";
 import { readdir, stat, readFile } from "fs/promises";
-import { join, resolve } from "path";
+import { join, resolve, relative, sep } from "path";
 
 const router: Router = Router();
 
@@ -14,17 +14,23 @@ const router: Router = Router();
 const WORKSPACE_PATH = process.cwd();
 
 /**
- * 递归列举目录为树结构。
+ * 将绝对路径转为相对工作空间根的 POSIX 相对路径（去盘符、去前导分隔符、反斜杠→/）。
+ * 例如 C:\ws\src\a.ts → "src/a.ts"，供前端 /files?path= 逐层拉取与路径匹配。
+ */
+function toRel(absPath: string): string {
+  return relative(WORKSPACE_PATH, absPath).split(sep).join("/");
+}
+
+/**
+ * 仅列举目录的**直接子项**（非递归），用于前端懒加载：
+ * 点开目录时再请求 /files?path=<相对路径> 拉取下级，避免一次性递归整棵大树拖垮响应。
  *
- * 仅展开普通文件/目录，跳过隐藏目录、node_modules、构建产物等噪声；
- * 最大递归深度限制为 3 层，避免大仓库拖垮响应。
+ * 目录节点不预载 children（children: []、loaded: false），由前端在展开时按需拉取。
  *
  * @param dirPath 待列举的目录绝对路径
- * @param depth 当前递归深度，超过 3 即停止
- * @returns 目录树节点数组
+ * @returns 直接子项数组（文件 + 目录）
  */
-async function listDir(dirPath: string, depth: number): Promise<unknown[]> {
-  if (depth > 3) return [];
+async function listDir(dirPath: string): Promise<unknown[]> {
   const entries: unknown[] = [];
   try {
     const items = await readdir(dirPath, { withFileTypes: true });
@@ -38,13 +44,18 @@ async function listDir(dirPath: string, depth: number): Promise<unknown[]> {
         entries.push({
           name: item.name,
           type: "directory",
-          children: await listDir(fullPath, depth + 1),
+          // POSIX 相对路径（去盘符、统一 /），前端按此 path 逐层请求 /files?path=
+          path: toRel(fullPath),
+          // 不预载子级：前端懒加载（点开才拉）。loaded=false 标记尚未拉取。
+          children: [],
+          loaded: false,
+          expanded: false,
         });
       } else {
         entries.push({
           name: item.name,
           type: "file",
-          path: fullPath.replace(WORKSPACE_PATH, ""),
+          path: toRel(fullPath),
         });
       }
     }
@@ -104,8 +115,8 @@ router.get("/files", async (req: Request, res: Response) => {
   }
 
   try {
-    const tree = await listDir(dirPath, 0);
-    res.json({ tree, root: dirPath.replace(WORKSPACE_PATH, "") });
+    const tree = await listDir(dirPath);
+    res.json({ tree, root: toRel(dirPath) });
   } catch (error: unknown) {
     const errMsg = error instanceof Error ? error.message : String(error);
     res.status(500).json({ error: errMsg });

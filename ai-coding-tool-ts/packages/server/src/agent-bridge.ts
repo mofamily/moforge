@@ -75,6 +75,18 @@ export class AgentBridge {
   }
 
   /**
+   * #24 实时注入（运行中指定发送）：把用户补充信息推给 core AgentLoop（场景1 实时补充/纠错）。
+   * 仅在 agent 正在运行时接受；空闲态返回 false，调用方应改为普通发送。
+   *
+   * @param content 用户补充文本
+   * @returns 是否接受
+   */
+  injectMessage(content: string): boolean {
+    if (!this.agentLoop) return false;
+    return this.agentLoop.injectUserMessage(content);
+  }
+
+  /**
    * 运行一次 Agent 对话。
    *
    * 创建 provider 与 AgentLoop，注入「工具审批」回调（等待前端响应），
