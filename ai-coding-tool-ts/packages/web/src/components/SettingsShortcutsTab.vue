@@ -33,7 +33,8 @@ const shortcuts = [
 
 .shortcut-grid {
   list-style: none;
-  padding: 16px 20px;
+  /* SettingCard 的 .sc-body 已统一提供内边距，避免双倍留白 */
+  padding: 0;
   margin: 0;
   display: grid;
   grid-template-columns: repeat(2, 1fr);

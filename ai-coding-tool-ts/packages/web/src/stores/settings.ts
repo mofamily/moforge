@@ -54,22 +54,19 @@ export interface AppSettings {
   maxTurns: number;
   /** 单个工具调用超时（秒） */
   toolTimeout: number;
-  /** 执行策略分组 */
+  /** 上下文窗口预算（token）：超出 85% 自动裁剪历史、超出 90% 压缩为摘要（§4.7 上下文编排） */
+  maxContextTokens: number;
+  /**
+   * 执行模式（plan/direct 覆盖，默认 auto 由意图分析自动决定）：
+   * - auto   ：LLM 意图分析判复杂度，复杂任务先出计划、简单任务直接执行（推荐默认）
+   * - direct ：跳过计划直接执行（适合明确的小改动）
+   * - plan   ：强制先出多步计划再执行（适合大型/高风险任务）
+   * 权限相关（确认/监督/信任渐进）由 permissionPreset + supervision + toolPermissions 真正驱动，
+   * 不再保留 execution 下的 autoConfirm* / complexityThreshold / interruptEnabled / autoSuggest /
+   * maxIterations 等只读镜像字段——此前它们从不被 core 读取，属于「设置了没用」的死设置。
+   */
   execution: {
-    /** 执行模式：直接执行 / 先出计划 */
-    mode: "direct" | "plan";
-    /** 是否自动确认安全操作 */
-    autoConfirmSafe: boolean;
-    /** 是否自动确认破坏性操作 */
-    autoConfirmDestructive: boolean;
-    /** 复杂度阈值（超过需人工确认） */
-    complexityThreshold: number;
-    /** 是否允许 Agent 主动中断征询用户 */
-    interruptEnabled: boolean;
-    /** 是否自动给出下一步建议 */
-    autoSuggest: boolean;
-    /** 最大迭代次数 */
-    maxIterations: number;
+    mode: "auto" | "direct" | "plan";
   };
   /**
    * §4.8.1 权限预设档位（四档杠杆，真正驱动 core 工具门禁）：
@@ -84,6 +81,14 @@ export interface AppSettings {
    * off=不额外加强 / step=计划模式每步确认（默认）/ risky-only=风险步骤与工具强制确认 / full=每个工具都确认
    */
   supervision: 'off' | 'step' | 'risky-only' | 'full';
+  /**
+   * §4.8 各命令细项权限覆盖（"各命令细项开关"）：按工具名覆盖档位裁决。
+   * - allow：该工具直接放行（仍受硬底线约束，删除 / git push 等永远确认）
+   * - deny ：该工具每次确认、不可「记住」
+   * - ask  ：该工具每次确认、可「记住」（信任渐进）
+   * 未列出的工具走 permissionPreset 档位。键为工具名（如 file_write / bash / git_push）。
+   */
+  toolPermissions: Record<string, 'allow' | 'deny' | 'ask'>;
 }
 
 /**
@@ -140,17 +145,13 @@ export const useSettingsStore = defineStore("settings", () => {
     fontSize: 14,
     maxTurns: 30,
     toolTimeout: 120,
+    maxContextTokens: 8192,
     execution: {
-      mode: "direct",
-      autoConfirmSafe: true,
-      autoConfirmDestructive: false,
-      complexityThreshold: 3,
-      interruptEnabled: true,
-      autoSuggest: true,
-      maxIterations: 3,
+      mode: "auto",
     },
     permissionPreset: 'balanced',
     supervision: 'step',
+    toolPermissions: {},
   });
 
   const activeProvider = computed(() =>
@@ -163,7 +164,14 @@ export const useSettingsStore = defineStore("settings", () => {
   async function loadFromServer() {
     // 优先从 localStorage 恢复（更快）
     try {
-      const cached = localStorage.getItem("aitool-config");
+      // 品牌改名（2026-09-17）：存储键 aitool-config → mofang-config。
+      // 首次启动做一次性迁移，避免用户已保存的 API Key / 厂商配置丢失。
+      const legacy = localStorage.getItem("mofang-config");
+      if (legacy && !localStorage.getItem("mofang-config")) {
+        localStorage.setItem("mofang-config", legacy);
+        localStorage.removeItem("mofang-config");
+      }
+      const cached = localStorage.getItem("mofang-config");
       if (cached) {
         const parsed = JSON.parse(cached);
         settings.value = { ...settings.value, ...parsed };
@@ -186,8 +194,9 @@ export const useSettingsStore = defineStore("settings", () => {
     fetchModels();
 
     applyTheme();
+    applyFontSize();
     try {
-      localStorage.setItem("aitool-config", JSON.stringify(settings.value));
+      localStorage.setItem("mofang-config", JSON.stringify(settings.value));
     } catch { /* ignore */ }
     initialized.value = true;
   }
@@ -195,7 +204,7 @@ export const useSettingsStore = defineStore("settings", () => {
   /** 将当前设置写入 localStorage 并同步到后端配置接口 */
   async function saveToServer() {
     try {
-      localStorage.setItem("aitool-config", JSON.stringify(settings.value));
+      localStorage.setItem("mofang-config", JSON.stringify(settings.value));
     } catch { /* ignore */ }
     try {
       await fetch("/api/config", {
@@ -236,6 +245,16 @@ export const useSettingsStore = defineStore("settings", () => {
       document.documentElement.classList.remove("dark");
     }
     localStorage.setItem("ai-tool-theme", storedTheme);
+  }
+
+  /**
+   * 将「字号大小」写入根节点的 --chat-font-size CSS 变量，
+   * 供会话区（MessageBubbleV2 等）按用户设置缩放文字，使该设置真正生效。
+   * 不依赖任何主题，浅色/深色均适用。
+   */
+  function applyFontSize() {
+    const size = settings.value.fontSize || 14;
+    document.documentElement.style.setProperty("--chat-font-size", `${size}px`);
   }
 
   /** 在 dark → light → system 之间循环切换，并立即生效与保存 */
@@ -348,6 +367,7 @@ export const useSettingsStore = defineStore("settings", () => {
     closeSettings,
     toggleSettings,
     applyTheme,
+    applyFontSize,
     toggleTheme,
     initTheme,
     updateSettings,

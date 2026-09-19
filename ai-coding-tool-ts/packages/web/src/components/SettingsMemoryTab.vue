@@ -15,8 +15,9 @@ import SettingCard from "./SettingCard.vue";
 
 <style scoped>
 .memory-tab { display: flex; flex-direction: column; gap: 20px; }
+/* SettingCard 的 .sc-body 已统一提供内边距，这里不再重复，避免双倍留白 */
 .memory-body {
-  padding: 16px 20px;
+  padding: 0;
 }
 /* MemoryPanel 内部元素在卡片内统一边距 */
 .memory-body :deep(.mp-root) {

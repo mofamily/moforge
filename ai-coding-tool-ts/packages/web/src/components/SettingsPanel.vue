@@ -81,7 +81,7 @@ import SettingsAboutTab from "./SettingsAboutTab.vue";
 
 /**
  * SettingsPanel —— 设置主壳（左侧分组导航 + 右侧动态内容）。
- * 参考 WorkBuddy / 现代桌面应用：左侧菜单分组，右侧卡片式表单。
+ * 参考 墨坊 / 现代桌面应用：左侧菜单分组，右侧卡片式表单。
  */
 const emit = defineEmits<{ close: [] }>();
 
@@ -126,7 +126,7 @@ async function handleSave() {
   saving.value = true;
   saveStatus.value = "";
   try {
-    localStorage.setItem("aitool-config", JSON.stringify(settingsStore.settings));
+    localStorage.setItem("mofang-config", JSON.stringify(settingsStore.settings));
     await settingsStore.saveToServer();
     saveStatus.value = "success";
     setTimeout(() => {
@@ -155,8 +155,8 @@ async function handleSave() {
 }
 
 .settings-panel {
-  width: min(860px, 90vw);
-  height: min(680px, 84vh);
+  width: min(1120px, 95vw);
+  height: min(860px, 92vh);
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: 16px;

@@ -1,6 +1,6 @@
 <template>
   <div class="about-tab">
-    <SettingCard title="关于" desc="ai-coding-tool — 类 Claude Code 的本地 AI 编程助手">
+    <SettingCard title="关于" desc="{{ BRAND.full }} — 类 Claude Code 的本地 AI 编程工坊">
       <div class="about-content">
         <div class="about-logo">
           <svg width="48" height="48" viewBox="0 0 64 64" fill="none">
@@ -10,15 +10,15 @@
             <circle cx="44" cy="39" r="5" fill="#16161e" />
           </svg>
           <div class="about-title">
-            <strong>ai-coding-tool</strong>
-            <span>WorkBuddy V3</span>
+            <strong>{{ BRAND.full }}</strong>
+            <span>{{ BRAND.name }} V3</span>
           </div>
         </div>
 
         <div class="about-info">
           <div class="info-row"><span>版本</span><strong>v0.1.0</strong></div>
           <div class="info-row"><span>运行模式</span><strong>本地优先</strong></div>
-          <div class="info-row"><span>数据存储</span><strong>~/.ai-coding-tool（不上云）</strong></div>
+          <div class="info-row"><span>数据存储</span><strong>~/.mofang（不上云）</strong></div>
           <div class="info-row"><span>UI 主题</span><strong>{{ themeLabel }}</strong></div>
         </div>
 
@@ -38,6 +38,7 @@
 </template>
 
 <script setup lang="ts">
+import { BRAND } from "../config/brand";
 import { computed } from "vue";
 import { useSettingsStore } from "../stores/settings";
 import SettingCard from "./SettingCard.vue";
@@ -59,7 +60,8 @@ const themeLabel = computed(() => {
   flex-direction: column;
   align-items: center;
   gap: 20px;
-  padding: 12px 20px 24px;
+  /* 水平留白交由 SettingCard 的 .sc-body 统一提供，这里只调垂直节奏 */
+  padding: 4px 0 6px;
   text-align: center;
 }
 

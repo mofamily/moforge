@@ -80,6 +80,7 @@ function handleThemeChange(theme: "dark" | "light" | "system") {
 function handleFontSizeChange(v: string) {
   const n = Math.min(20, Math.max(12, parseInt(v, 10) || 14));
   settingsStore.updateSettings({ fontSize: n });
+  settingsStore.applyFontSize();
   settingsStore.saveToServer();
 }
 

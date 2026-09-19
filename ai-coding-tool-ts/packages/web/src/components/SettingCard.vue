@@ -15,7 +15,7 @@
 <script setup lang="ts">
 /**
  * SettingCard —— 设置页通用卡片容器
- * 参考 WorkBuddy / 现代 macOS 设置：圆角卡片、顶部标题区、内容区分行。
+ * 参考 墨坊 / 现代 macOS 设置：圆角卡片、顶部标题区、内容区分行。
  */
 defineProps<{ title?: string; desc?: string }>();
 </script>
@@ -45,8 +45,19 @@ defineProps<{ title?: string; desc?: string }>();
   margin: 4px 0 0;
   line-height: 1.5;
 }
+/* 卡片内容区统一内边距：此前为 0，导致不使用 SettingRow 的自定义块
+   （单选列表 / 命令表 / 说明文字等）贴着卡片边缘，观感破碎。 */
 .sc-body {
   display: flex;
   flex-direction: column;
+  padding: 12px 20px 18px;
+}
+/* SettingRow 自带 14px 20px 内边距；卡片 body 已提供水平 20px 留白，
+   这里让行「反向撑满」到卡片边缘，避免双倍留白：
+   - 行内文字仍落在 20px 处，与卡片标题左对齐；
+   - 行分隔线 / hover 高亮保持通栏（与改动前一致）。 */
+.sc-body :deep(.setting-row) {
+  margin-left: -20px;
+  margin-right: -20px;
 }
 </style>

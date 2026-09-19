@@ -22,6 +22,18 @@
           max="600"
         />
       </SettingRow>
+
+      <SettingRow title="上下文窗口（token）" desc="上下文预算上限，超出 85% 自动裁剪历史、超出 90% 压缩为摘要；值越大保留的对话越长、消耗越高">
+        <input
+          type="number"
+          class="modern-input"
+          :value="settingsStore.settings.maxContextTokens"
+          @input="(e) => handleMaxContextTokensChange((e.target as HTMLInputElement).value)"
+          min="2048"
+          max="128000"
+          step="1024"
+        />
+      </SettingRow>
     </SettingCard>
   </div>
 </template>
@@ -38,6 +50,10 @@ function handleMaxTurnsChange(v: string) {
 }
 function handleToolTimeoutChange(v: string) {
   settingsStore.updateSettings({ toolTimeout: parseInt(v) || 120 });
+}
+function handleMaxContextTokensChange(v: string) {
+  const n = parseInt(v);
+  settingsStore.updateSettings({ maxContextTokens: (Number.isFinite(n) && n >= 2048 ? n : 8192) });
 }
 </script>
 
