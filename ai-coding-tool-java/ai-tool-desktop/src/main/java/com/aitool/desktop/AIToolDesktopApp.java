@@ -1,8 +1,12 @@
 /**
  * AI 编程助手 - JavaFX 桌面应用入口
- *
+ * <p>
  * 启动 JavaFX 桌面窗口，加载主界面。
  * 通过 AgentService 桥接 Agent Core 引擎。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 package com.aitool.desktop;
 
@@ -12,6 +16,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class AIToolDesktopApp extends Application {
+    /**
+     * 日志记录器。
+     */
 
     private static final Logger log = LoggerFactory.getLogger(AIToolDesktopApp.class);
 

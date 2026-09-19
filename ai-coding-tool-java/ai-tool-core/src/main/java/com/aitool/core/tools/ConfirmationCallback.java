@@ -2,11 +2,15 @@ package com.aitool.core.tools;
 
 /**
  * 工具执行确认回调接口
- *
+ * <p>
  * 当工具标记为 requiresApproval 时，
  * Agent 在执行前调用此接口等待用户确认。
- *
+ * <p>
  * 返回 true 表示批准执行，false 表示拒绝。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 @FunctionalInterface
 public interface ConfirmationCallback {

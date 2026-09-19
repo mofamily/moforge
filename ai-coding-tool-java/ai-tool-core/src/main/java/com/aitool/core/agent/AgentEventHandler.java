@@ -5,6 +5,10 @@ package com.aitool.core.agent;
  *
  * <p>所有 {@link AgentEvent} 子类（文本、工具调用、错误、任务计划等）均通过
  * {@link #onEvent(AgentEvent)} 单方法回调，调用方据此更新 UI 或落库。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 @FunctionalInterface
 public interface AgentEventHandler {

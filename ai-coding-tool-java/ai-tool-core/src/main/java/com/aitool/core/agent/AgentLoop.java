@@ -6,6 +6,10 @@ package com.aitool.core.agent;
  * <p>实现类（{@link AgentLoopImpl}）采用 ReAct 模式：把用户消息与工具列表交给 LLM，
  * 流式接收模型输出（文本或工具调用），执行工具并把结果回填历史，循环直至产出最终回复或出错。
  * 调用方通过 {@link AgentEventHandler} 异步接收过程中产生的各类事件。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public interface AgentLoop {
     /**

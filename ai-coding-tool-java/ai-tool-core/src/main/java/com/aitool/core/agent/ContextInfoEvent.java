@@ -9,9 +9,13 @@ import java.util.Map;
  * @param topicsReferenced 引用到的主题列表
  * @param turnsRetrieved   召回所依据的历史轮次序号
  * @param tokenBreakdown   各上下文组成部分的 token 占用统计
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public record ContextInfoEvent(
-    List<String> topicsReferenced,
-    List<Integer> turnsRetrieved,
-    Map<String, Integer> tokenBreakdown
-) implements AgentEvent {}
+        List<String> topicsReferenced,
+        List<Integer> turnsRetrieved,
+        Map<String, Integer> tokenBreakdown
+) implements AgentEvent {
+}

@@ -5,8 +5,12 @@ package com.aitool.core.agent;
  *
  * @param planId 计划标识
  * @param status 结束状态：completed 或 cancelled
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public record TaskDoneEvent(
-    String planId,
-    String status
-) implements AgentEvent {}
+        String planId,
+        String status
+) implements AgentEvent {
+}

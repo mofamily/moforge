@@ -1,14 +1,24 @@
 package com.aitool.core.memory;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 主题检测器 — 基于关键词规则将消息归类到预定义主题。
  *
  * <p>不依赖 LLM，离线可用。用途：线程分组（ThreadManager）与记忆检索
  * （MemoryRetriever）的主题过滤。规则与 ContextComposer 的 TOPIC_KEYWORDS 保持一致。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class TopicDetector {
+    /**
+     * 用于话题/主题识别的关键词集合（辅助会话话题摘要）
+     */
 
     @SuppressWarnings("serial")
     private static final Map<String, List<String>> TOPIC_KEYWORDS = new HashMap<>() {{
@@ -26,7 +36,9 @@ public class TopicDetector {
         put("重构", List.of("refactor", "重构", "cleanup", "simplify", "extract"));
     }};
 
-    /** 检测消息主题；无命中返回「通用讨论」。 */
+    /**
+     * 检测消息主题；无命中返回「通用讨论」。
+     */
     public String detect(String text) {
         if (text == null || text.isEmpty()) return "通用讨论";
         String lower = text.toLowerCase();
@@ -38,7 +50,9 @@ public class TopicDetector {
         return "通用讨论";
     }
 
-    /** 返回所有已知主题（供调试/展示）。 */
+    /**
+     * 返回所有已知主题（供调试/展示）。
+     */
     public List<String> topics() {
         return new ArrayList<>(TOPIC_KEYWORDS.keySet());
     }
