@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { mkdirSync, readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
-import { join, basename, dirname, resolve as resolvePath, sep } from "path";
+import { join, basename, dirname, resolve as resolvePath, relative, sep } from "path";
 import { homedir, platform } from "os";
 import { execFileSync, spawn } from "child_process";
 import { getSessionManager, configStore } from "@ai-tool/core";
@@ -40,27 +40,34 @@ const MAX_DEPTH = 3;
  * @param depth 当前递归深度，达 MAX_DEPTH 即停止
  * @returns 文件树节点数组（含子目录 children）
  */
-function buildFileTree(dir: string, basePath: string, depth: number = 0): any[] {
-  if (depth >= MAX_DEPTH) return [];
-  const entries = readdirSync(dir, { withFileTypes: true });
+function buildFileTree(dir: string, basePath: string, depth: number = 0, maxDepth: number = MAX_DEPTH): any[] {
+  if (depth >= maxDepth) return [];
+  let entries: any[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
   return entries
-    .filter((e) => !e.name.startsWith(".") && !SKIP_DIRS.has(e.name))
-    .map((e) => {
+    .filter((e: any) => !e.name.startsWith(".") && !SKIP_DIRS.has(e.name))
+    .map((e: any) => {
       const fullPath = join(dir, e.name);
-      const relativePath = fullPath.replace(basePath + "/", "");
+      // 修复（问题1）：Windows 下 fullPath 用反斜杠、而 `basePath + "/"` 是正斜杠，字符串 replace 永远匹配不上，
+      // 会回退成「绝对路径」写入 node.path，导致前端 findNode 按相对路径匹配失败、展开错位、目录树与真实目录不一致。
+      // 改用 path.relative 统一计算相对路径（自动适配 OS 分隔符）。
+      const relativePath = relative(basePath, fullPath);
       if (e.isDirectory()) {
-        try {
-          const children = buildFileTree(fullPath, basePath, depth + 1);
-          return {
-            path: relativePath,
-            name: e.name,
-            type: "directory",
-            children,
-            expanded: depth < 1 && children.length < 20,
-          };
-        } catch {
-          return { path: relativePath, name: e.name, type: "directory", children: [], expanded: false };
-        }
+        const recurse = depth + 1 < maxDepth;
+        const children = recurse ? buildFileTree(fullPath, basePath, depth + 1, maxDepth) : [];
+        return {
+          path: relativePath,
+          name: e.name,
+          type: "directory",
+          children,
+          expanded: false,
+          // 已递归填充则视为已加载（前端不再重复拉）；到达 maxDepth 上限留空 children，由前端懒加载更深层级
+          loaded: recurse,
+        };
       }
       return { path: relativePath, name: e.name, type: "file" };
     });
@@ -114,7 +121,9 @@ function getWorkspace(sessionId: string): WorkspaceEntry {
   if (cached && cached.rootPath) return cached;
   try {
     const meta = sessionManager.getSessionMeta(sessionId);
-    const root = meta?.projectPath;
+    // 用户明确：选中的目录即 agent 工作空间，文件树根 = projectPath（选中的目录）。
+    // agent 的 workspacePath 同样落在 projectPath，二者一致，不再出现「文件树显示父目录」的错位。
+    const root = meta?.projectPath?.trim();
     if (root) {
       const entry: WorkspaceEntry = {
         rootPath: root,
@@ -265,49 +274,62 @@ projectRouter.post("/init", (req, res) => {
   const { path, workspaceId } = req.body || {};
   if (!path) return res.status(400).json({ error: "path is required" });
   try {
-    if (!existsSync(path)) {
-      mkdirSync(path, { recursive: true });
-    }
+    const meta = workspaceId ? sessionManager.getSessionMeta(workspaceId) : undefined;
+    // 问题2 修复（用户澄清）：文件树构建根 = 选中的目录（层1 projectPath）= agent cwd，二者严格一致。
+    // 入参 path 即前端选中的目录；workspaceDir（层2 任务子目录）仅作逻辑分组记录，不作为文件树根/cwd。
+    const buildRoot = path;
+    if (!existsSync(buildRoot)) mkdirSync(buildRoot, { recursive: true });
     const entry: WorkspaceEntry = {
-      rootPath: path,
-      name: basename(path),
+      rootPath: buildRoot,
+      name: basename(buildRoot),
       type: "default",
     };
     if (workspaceId) {
       workspaceMap.set(workspaceId, entry);
-      const meta = sessionManager.getSessionMeta(workspaceId);
-      if (meta) {
+      const m = sessionManager.getSessionMeta(workspaceId);
+      if (m) {
         const messages = sessionManager.loadSession(workspaceId);
         // F5: 仅当 projectPath 真正变化时才重写 workspaceDir;旧子目录指向旧目录,失效则重置为空,
         // 让 guardedRun 回退新 projectPath 并懒重建任务隔离子目录。
-        const projectChanged = !!meta.projectPath && meta.projectPath !== path;
-        const newWorkspaceDir = projectChanged ? '' : (meta.workspaceDir ?? undefined);
+        const projectChanged = !!m.projectPath && m.projectPath !== path;
+        const newWorkspaceDir = projectChanged ? '' : (m.workspaceDir ?? undefined);
         sessionManager.saveSession(
           workspaceId,
-          meta.name,
+          m.name,
           messages,
           path,
-          meta.model,
+          m.model,
           newWorkspaceDir,
         );
       }
     }
-    const files = buildFileTree(path, path);
+    const files = buildFileTree(buildRoot, buildRoot, 0, MAX_DEPTH);
     res.json({ ...entry, files });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-/** GET /files?workspaceId= — 返回工作区当前文件树（失败安全：返回空数组）。 */
+/** GET /files?workspaceId= — 返回工作区当前文件树（失败安全：返回空数组）。
+ *  - 不带 path：返回根目录 MAX_DEPTH 层文件树（node.path 为相对根的路径）。
+ *  - 带 path（前端懒加载展开目录时）：返回该子目录的直接子项（单层），目录节点 loaded:false，
+ *    由前端继续按需懒加载更深层级。path 经 resolveWithinRoot 约束在工作区内，越界返回空数组。 */
 projectRouter.get("/files", (req, res) => {
   const sessionId = req.query.workspaceId as string;
+  const subPath = req.query.path as string | undefined;
   const ws = getWorkspace(sessionId);
   const rootPath = ws.rootPath;
   if (!rootPath || !existsSync(rootPath)) return res.json([]);
   try {
-    const files = buildFileTree(rootPath, rootPath);
-    res.json(files);
+    if (subPath) {
+      const full = resolveWithinRoot(rootPath, subPath);
+      if (!full) return res.json([]);
+      const tree = buildFileTree(full, rootPath, 0, 1);
+      res.json(tree);
+    } else {
+      const files = buildFileTree(rootPath, rootPath, 0, MAX_DEPTH);
+      res.json(files);
+    }
   } catch {
     res.json([]);
   }

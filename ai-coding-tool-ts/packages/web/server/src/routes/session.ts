@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { mkdirSync, existsSync } from "fs";
-import { join } from "path";
 import { agentService } from "../services/agent-service.js";
 import { getSessionManager } from "@ai-tool/core";
 import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js";
@@ -9,34 +8,13 @@ import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js"
  * 工作区（会话）相关的 REST 路由处理器集合。
  *
  * 会话 = 一个独立的 Agent 对话上下文，绑定一个项目目录（projectPath）。
- * 两层目录模型（v2.1）：层1 = projectPath（agent 绑定层）；层2 = workspaceDir
- * （任务隔离子目录 `YYYYMMDD-HHMMSS-<slug>/`，每次新建任务自动生成）。
+ * 工作空间策略（用户明确「选中的目录即 agent 工作空间」）：不再自动生成任务隔离子目录，
+ * 直接使用用户选中的 projectPath 作为 agent cwd 与文件树根；workspaceDir 字段保留为空，
+ * 运行时由 guardedRun / project.ts 回退 projectPath。
  */
 export const sessionRouter: Router = Router();
 
 const sessionManager = getSessionManager();
-
-/**
- * 生成任务隔离子目录（层2，§2.2/2.4）。
- *
- * 形如 `<projectPath>/task-YYYYMMDD-HHMMSS-<slug>/`，其中 slug 取 name 的短缩写或时间戳暂位。
- * 仅当新建会话且未显式传入 workspaceDir 时调用（懒生成）。旧会话 workspaceDir 空 → 回退 projectPath。
- *
- * @param projectPath 层1 项目工作根
- * @param slug 任务短标识（通常来自任务名/首条消息摘要）
- * @returns 层2 任务子目录绝对路径
- */
-function genWorkspaceDir(projectPath: string, slug: string): string {
-  const now = new Date();
-  const date = now.toISOString().slice(0, 10).replace(/-/g, "");
-  const time = now.toTimeString().slice(0, 8).replace(/:/g, "");
-  const cleanSlug = (slug || "task")
-    .toLowerCase()
-    .replace(/[^a-z0-9一-龥]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 24) || "task";
-  return join(projectPath, `task-${date}-${time}-${cleanSlug}`);
-}
 
 /** GET / — 列出所有工作区（会话）元信息。 */
 sessionRouter.get("/", (_req, res) => {
@@ -48,13 +26,12 @@ sessionRouter.post("/", (req, res) => {
   const { name, projectPath, model, workspaceDir } = req.body;
   const id = sessionManager.generateId();
   const effectivePath = projectPath || "/workspace";
-  // 层2 任务子目录：优先用前端传入，否则按 项目根+时间+slug 懒生成（§2.4）。
-  // "/workspace" 是容器占位路径（本机不存在），不在其下生成子目录，留空走 projectPath 回退。
+  // 工作空间策略：直接使用用户选中的目录作为工作空间，不再自动生成 task-<时间> 子目录
+  // （与 guardedRun / project.ts 一致：选中目录即 agent cwd）。未显式传入 workspaceDir 时留空，
+  // 运行时由 guardedRun 回退 projectPath。
   const effectiveWsDir = (workspaceDir && String(workspaceDir).trim())
     ? String(workspaceDir).trim()
-    : (effectivePath !== "/workspace"
-        ? genWorkspaceDir(effectivePath, name || `会话 ${sessionManager.listSessions().length + 1}`)
-        : "");
+    : "";
   sessionManager.saveSession(
     id,
     name || `会话 ${sessionManager.listSessions().length + 1}`,
@@ -97,9 +74,9 @@ sessionRouter.post("/open", (req, res) => {
   const id = sessionManager.generateId();
   const parts = projectPath.replace(/\\/g, "/").split("/").filter(Boolean);
   const wsName = name || parts[parts.length - 1] || `会话 ${sessionManager.listSessions().length + 1}`;
-  // 新建会话时同步生成层2 任务隔离子目录（§2.4）；复用分支（上方）不动旧会话的 workspaceDir
-  const wsDir = genWorkspaceDir(projectPath, wsName);
-  sessionManager.saveSession(id, wsName, [], projectPath, model || "unknown", wsDir);
+  // 工作空间策略：选中目录即工作空间，不再生成/创建 task-<时间> 子目录。
+  // projectPath 已在上方 ensure 存在（line 84-86）；workspaceDir 留空，运行时回退 projectPath。
+  sessionManager.saveSession(id, wsName, [], projectPath, model || "unknown", "");
   setWorkspaceForSession(id, projectPath, wsName);
   const meta = sessionManager.getSessionMeta(id);
   res.json({ ...meta, reused: false });

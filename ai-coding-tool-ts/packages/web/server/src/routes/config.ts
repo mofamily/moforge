@@ -3,17 +3,18 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, chmodSy
 import { join } from "path";
 import { homedir } from "os";
 import { logger } from "../logger.js";
+import { dataPath } from "@ai-tool/core";
 
 /**
  * 配置相关的 REST 路由处理器集合。
  *
  * 提供 GET / 读取配置、PUT / 更新配置，配置持久化在用户主目录
- * ~/.ai-coding-tool/config.json。
+ * ~/.mofang/config.json。
  */
 export const configRouter: Router = Router();
 
-/** 配置目录：~/.ai-coding-tool */
-const CONFIG_DIR = join(homedir(), ".ai-coding-tool");
+/** 配置目录：~/.mofang */
+const CONFIG_DIR = dataPath();
 /** 配置文件完整路径 */
 const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 
@@ -73,7 +74,7 @@ function loadConfig(): typeof defaultConfig {
  * 持久化配置到 config.json（UTF-8，2 空格缩进）。
  *
  * F5 凭证加固：配置含各 Provider 的 apiKey（敏感）。落盘策略：
- * 1. 配置目录 `~/.ai-coding-tool` 创建时权限 0o700（仅属主可读写）；
+ * 1. 配置目录 `~/.mofang` 创建时权限 0o700（仅属主可读写）；
  * 2. 先写入临时文件并设 0o600，再原子 rename 替换，避免半写/并发读到损坏内容；
  * 3. 最终文件 chmod 0o600，确保**仅当前用户**可读，杜绝同机其它用户读取明文凭证。
  *

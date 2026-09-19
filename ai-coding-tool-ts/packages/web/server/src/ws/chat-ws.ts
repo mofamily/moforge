@@ -115,6 +115,11 @@ export function setupWebSocket(httpServer: Server) {
         if (msg.type === "interrupt_result") {
           agentService.resolveInterrupt(sessionId, msg.interruptId, msg.result);
         }
+        // #24 实时注入（运行中指定发送）：把用户补充信息推给 Agent，并入下一轮上下文重新推理
+        if (msg.type === "inject") {
+          const ok = agentService.injectMessage(sessionId, msg.content);
+          ws.send(JSON.stringify({ type: "inject_ack", ok: !!ok, content: msg.content }));
+        }
         // 信任管理（§4.8.2）：列出/收回「记住的授权」
         if (msg.type === "trust_list") {
           ws.send(JSON.stringify({

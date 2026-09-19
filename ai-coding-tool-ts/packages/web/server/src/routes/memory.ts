@@ -9,15 +9,43 @@ import { agentService } from "../services/agent-service.js";
  */
 export const memoryRouter: Router = Router();
 
-/** GET /profile — 列出全部用户画像条目（记忆面板展示） */
+/** GET /profile — 列出全部用户画像条目（记忆面板展示）。
+ *  以结构化 SQLite（user_profile 表）为真相源，始终可读；
+ *  同时合并向量集合中已存在、但结构化表尚未覆盖的历史条目（平滑迁移）。 */
 memoryRouter.get("/profile", async (_req, res) => {
-  const ragService = (agentService as any).ragService;
-  if (!ragService) return res.json({ entries: [] });
   try {
-    const entries = await ragService.listUserProfile();
-    res.json({ entries });
+    const structured = agentService.listUserProfileEntries();
+    const ragService = (agentService as any).ragService;
+    let vector: Array<{ kind: string; text: string; sessionId?: string; timestamp?: number }> = [];
+    if (ragService && typeof ragService.listUserProfile === "function") {
+      try {
+        vector = await ragService.listUserProfile();
+      } catch {
+        /* 向量不可用时不阻断，结构化表已兜底 */
+      }
+    }
+    const seen = new Set<string>();
+    const merged: Array<{ kind: string; text: string; sessionId?: string; timestamp?: number }> = [];
+    for (const e of structured) {
+      const key = `${e.kind}::${e.text}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        kind: e.kind,
+        text: e.text,
+        sessionId: e.sessionId,
+        timestamp: new Date(e.lastSeenAt).getTime() || new Date(e.createdAt).getTime(),
+      });
+    }
+    for (const v of vector) {
+      const key = `${v.kind}::${v.text}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(v);
+    }
+    res.json({ entries: merged });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: err?.message || "list profile failed" });
   }
 });
 
@@ -49,14 +77,12 @@ memoryRouter.post("/profile/import", async (req, res) => {
   }
 });
 
-/** DELETE /profile — 清空全部用户画像（记忆重置） */
+/** DELETE /profile — 清空全部用户画像（记忆重置）。结构化 + 向量一并清空。 */
 memoryRouter.delete("/profile", async (_req, res) => {
-  const ragService = (agentService as any).ragService;
-  if (!ragService) return res.json({ success: true });
   try {
-    await ragService.clearUserProfile();
+    agentService.clearUserProfileEntries();
     res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: err?.message || "clear profile failed" });
   }
 });

@@ -2,7 +2,7 @@
  * 统一结构化日志（F4）：取代散落的 console + 静默 catch。
  *
  * P0 增强：
- * - 支持文件落盘（~/.ai-coding-tool/logs/server.log）+ 大小轮转（默认 5MB × 5 份）；
+ * - 支持文件落盘（~/.mofang/logs/server.log）+ 大小轮转（默认 5MB × 5 份）；
  * - 通过 `loggerEvents` EventEmitter 把每条日志广播给上层（WebSocket 实时 server_log 流），
  *   供前端 LogPanel 展示后端运行时日志。
  *
@@ -16,10 +16,11 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
 import os from "os";
+import { dataPath } from "@ai-tool/core";
 
 type Level = "info" | "warn" | "error" | "debug";
 
-const LOG_DIR = path.join(os.homedir(), ".ai-coding-tool", "logs");
+const LOG_DIR = dataPath("logs");
 const LOG_FILE = path.join(LOG_DIR, "server.log");
 const MAX_BYTES = 5 * 1024 * 1024; // 5MB
 const MAX_FILES = 5;

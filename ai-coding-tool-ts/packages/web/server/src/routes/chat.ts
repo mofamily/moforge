@@ -28,6 +28,19 @@ chatRouter.get("/messages", async (req, res) => {
 /** GET /task-state?sessionId= — 获取该会话最近一次任务计划的状态快照。
  *  §Step1：所有调用路径均包 try/catch，避免单点异常导致整个面板卡死（曾因 getLatestTaskSnapshot 内部
  *  DB 异常回 500，前端轮询一致撞墙，导致系统"直接卡住"）。 */
+/** POST /compact — 手动压缩上下文（把较早对话摘要落库，释放上下文窗口，对标第三方 Agent）。 */
+chatRouter.post("/compact", async (req, res) => {
+  const sessionId = (req.body && req.body.sessionId) as string;
+  if (!sessionId) return res.status(400).json({ ok: false, error: "sessionId is required" });
+  try {
+    const result = await agentService.compactSession(sessionId);
+    res.json(result);
+  } catch (err: any) {
+    console.error(`[chat/compact] sessionId=${sessionId} 异常:`, err);
+    res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
 chatRouter.get("/task-state", (req, res) => {
   const sessionId = req.query.sessionId as string;
   if (!sessionId) return res.status(400).json({ error: "sessionId is required" });
@@ -109,6 +122,8 @@ chatRouter.post("/send", async (req, res) => {
   });
 
   agentService.runAgent(sessionId, message, {
+    // 复用前端发送的 assistantId 作为权威主键，刷新回放时执行流 key 与消息 id 对齐
+    assistantId: (req.body as any)?.assistantId,
     providerId: config.providerId || "deepseek",
     apiKey: config.apiKey || "",
     model: config.model || "deepseek-chat",

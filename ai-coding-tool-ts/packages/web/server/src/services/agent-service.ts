@@ -199,12 +199,9 @@ function makeConfigKey(config: {
   apiKey: string;
   model: string;
   baseURL: string;
-  execution?: {
-    autoConfirmSafe?: boolean;
-    autoConfirmDestructive?: boolean;
-  };
+  execution?: { mode?: string };
 }): string {
-  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.autoConfirmSafe ? 1 : 0}|${config.execution?.autoConfirmDestructive ? 1 : 0}`;
+  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.mode || "auto"}`;
 }
 
 /**
@@ -276,16 +273,19 @@ export interface RunAgentConfig {
   baseURL: string;
   maxTurns: number;
   toolTimeout: number;
+  maxContextTokens?: number;
   projectPath?: string;
   execution?: {
-    autoConfirmSafe?: boolean;
-    autoConfirmDestructive?: boolean;
-    complexityThreshold?: number;
+    mode?: "auto" | "direct" | "plan";
   };
   /** §4.8.1 权限档位：autonomous / balanced / cautious / strict（默认 balanced） */
   permissionPreset?: string;
   /** §4.8 监督粒度：off / step / risky-only / full（默认 step） */
   supervision?: string;
+  /** §4.8 各命令细项覆盖：命令名 → allow/deny/ask（覆盖档位裁决，硬底线不受影响） */
+  toolPermissions?: Record<string, "allow" | "deny" | "ask">;
+  /** 前端发送时生成的 assistant 消息 id（权威主键）：服务端落库复用，刷新回放时执行流 key 与消息 id 对齐 */
+  assistantId?: string;
 }
 
 /** RES-4：同会话在途时排队的待执行消息（串行执行，避免并发消息静默丢弃）。 */
@@ -352,6 +352,87 @@ export class AgentService extends EventEmitter {
    * @param sessionId 会话 ID
    * @returns 历史消息数组（无会话管理器时返回空数组）
    */
+  /**
+   * 手动压缩上下文（POST /api/chat/compact）：把会话较早的对话历史摘要为一条、
+   * 保留最近若干轮，释放上下文窗口空间。摘要通过当前 Provider 的 LLM 生成，
+   * 落库到 SQLite（saveSession 全量替换消息），下次对话即加载压缩后的历史。
+   *
+   * 与 core 运行期自动压缩（agent-loop 85% / context-composer 90%）互补：
+   * 自动压缩是内存态、不持久；本方法提供用户主动、可持久化的压缩入口。
+   *
+   * @param sessionId 会话 ID
+   * @returns 压缩前后消息条数；无可压缩内容时 skipped=true
+   */
+  async compactSession(sessionId: string): Promise<{ ok: boolean; beforeCount: number; afterCount: number; skipped?: boolean; error?: string }> {
+    try {
+      await loadCore();
+      const mgr: any = this.getSessionMgr();
+      if (!mgr) return { ok: false, beforeCount: 0, afterCount: 0, error: "会话管理器不可用" };
+      const meta = mgr.getSessionMeta(sessionId);
+      if (!meta) return { ok: false, beforeCount: 0, afterCount: 0, error: "会话不存在" };
+
+      const raw = (mgr.loadSession(sessionId) || []) as any[];
+      const beforeCount = raw.length;
+      // 保留最近 6 条（约 3 轮）原样，其余需要摘要
+      const KEEP = 6;
+      if (raw.length <= KEEP) {
+        return { ok: true, beforeCount, afterCount: beforeCount, skipped: true };
+      }
+      const recent = raw.slice(-KEEP);
+      const older = raw.slice(0, raw.length - KEEP);
+
+      // 选定 Provider：优先匹配本会话模型所属 provider，否则取当前激活 provider
+      const config = configStore.loadConfig();
+      const providers = (config && config.providers) || [];
+      const fallbackProv =
+        providers.find((pp: any) => pp.id === config.activeProvider) || providers[0];
+      const prov =
+        providers.find((pp: any) => pp.model === meta.model) ||
+        providers.find((pp: any) => (meta.model || "").includes(pp.id)) ||
+        fallbackProv;
+      if (!prov) return { ok: false, beforeCount, afterCount: beforeCount, error: "无可用 Provider" };
+
+      const provider = createProviderFn(prov.id, prov.apiKey || "placeholder", prov.model, prov.baseURL);
+
+      const historyText = older
+        .filter((m: any) => m.role === "user" || m.role === "assistant")
+        .map((m: any) => `[${m.role}] ${typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}`)
+        .join("\n\n");
+      if (!historyText.trim()) {
+        return { ok: true, beforeCount, afterCount: beforeCount, skipped: true };
+      }
+
+      const prompt: any[] = [
+        {
+          role: "user",
+          content:
+            "请将以下对话历史压缩为简洁、结构化的中文摘要，保留：关键决策、已做的代码改动、用户偏好、" +
+            "未完成的任务、重要的文件路径。不要遗漏后续步骤依赖的信息。不超过 800 字：\n\n" +
+            historyText,
+        },
+      ];
+
+      let summary = "";
+      for await (const chunk of provider.chat(prompt, { model: meta.model || prov.model })) {
+        summary += (chunk && chunk.content) || "";
+      }
+      summary = summary.trim();
+      if (!summary) {
+        return { ok: false, beforeCount, afterCount: beforeCount, error: "摘要生成为空（LLM 无返回）" };
+      }
+
+      // 以「历史参考」用户消息承载摘要，与 context-composer 的注入风格一致；
+      // 保留最近 KEEP 条原样，下次对话加载即得到压缩后的历史。
+      const summaryMsg: any = { role: "user", content: "【历史对话摘要（已手动压缩）】\n" + summary };
+      const newMessages = [summaryMsg, ...recent];
+      mgr.saveSession(sessionId, meta.name, newMessages, meta.projectPath, meta.model);
+
+      return { ok: true, beforeCount, afterCount: newMessages.length };
+    } catch (e: any) {
+      return { ok: false, beforeCount: 0, afterCount: 0, error: e?.message || String(e) };
+    }
+  }
+
   async getMessages(sessionId: string): Promise<StoredMessage[]> {
     await loadCore();
     const mgr = this.getSessionMgr();
@@ -578,6 +659,29 @@ export class AgentService extends EventEmitter {
   }
 
   /**
+   * #24 实时注入（运行中指定发送）：把用户补充信息推给本会话活跃 AgentLoop，
+   * 使其在下一轮 LLM 调用前并入当前上下文重新推理（场景1：补充/纠错上一轮）。
+   * 仅在 agent 正在运行时接受；无活跃实例或 agent 已结束返回 false。
+   *
+   * @param sessionId 会话 ID
+   * @param content 用户补充文本
+   * @returns 是否接受
+   */
+  injectMessage(sessionId: string, content: string): boolean {
+    const agent = this.activeAgents.get(sessionId);
+    // web/server 的活跃实例即 core AgentLoop（activeAgents 直接存 AgentLoop，非 AgentBridge），
+    // 故调用其 injectUserMessage；兼容层（如 packages/server 的 AgentBridge.injectMessage）各自委托同名 core 方法。
+    if (agent && typeof agent.injectUserMessage === "function") {
+      try {
+        return agent.injectUserMessage(content);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /**
    * 把中断事件转发给前端并登记元数据（实时转发与 WS 重连补发共用，§S1/§4.6）。
    */
   private emitInterruptToClient(sessionId: string, event: any): void {
@@ -675,6 +779,35 @@ export class AgentService extends EventEmitter {
     }
   }
 
+  /** 列出全部用户画像条目（记忆面板展示，读结构化 SQLite 真相源） */
+  listUserProfileEntries(): Array<{ id: string; kind: string; text: string; sessionId: string; createdAt: string; lastSeenAt: string }> {
+    const mgr = this.getSessionMgr();
+    if (mgr && typeof mgr.listUserProfileEntries === 'function') {
+      return mgr.listUserProfileEntries();
+    }
+    return [];
+  }
+
+  /** 删除一条用户画像条目（记忆面板逐条删除） */
+  deleteUserProfileEntry(id: string): void {
+    const mgr = this.getSessionMgr();
+    if (mgr && typeof mgr.deleteUserProfileEntry === 'function') {
+      mgr.deleteUserProfileEntry(id);
+    }
+  }
+
+  /** 清空全部用户画像（记忆重置） */
+  clearUserProfileEntries(): void {
+    const mgr = this.getSessionMgr();
+    if (mgr && typeof mgr.clearUserProfileEntries === 'function') {
+      mgr.clearUserProfileEntries();
+    }
+    const rag = (this as any).ragService;
+    if (rag && typeof rag.clearUserProfile === 'function') {
+      rag.clearUserProfile().catch(() => {});
+    }
+  }
+
   /**
    * 获取（或创建）会话的上下文编排器。
    *
@@ -685,7 +818,7 @@ export class AgentService extends EventEmitter {
    * @param provider LLM Provider 实例
    * @returns 上下文编排器，或 null
    */
-  private async getOrCreateContextComposer(sessionId: string, provider: any): Promise<any> {
+  private async getOrCreateContextComposer(sessionId: string, provider: any, maxContextTokens?: number): Promise<any> {
     if (this.contextComposers.has(sessionId)) {
       return this.contextComposers.get(sessionId);
     }
@@ -702,7 +835,9 @@ export class AgentService extends EventEmitter {
 
     const memoryRet = new MemoryRetriever(this.ragService);
 
-    const composer = new ContextComposer(memoryRet, threadMgr, provider);
+    const composer = new ContextComposer(memoryRet, threadMgr, provider, {
+      maxContextTokens: maxContextTokens || 8192,
+    });
     this.contextComposers.set(sessionId, composer);
 
     return composer;
@@ -787,6 +922,52 @@ export class AgentService extends EventEmitter {
   /**
    * runAgent 的实际执行体(H3 守卫后委托至此)。
    */
+  /**
+   * 把指定会话的历史消息加载进 AgentLoop 上下文（隐藏问题 1 修复的一部分）。
+   * 跨会话复用 agent 时，setSessionId 已清空 messages，这里负责按「当前会话」重新载入历史，
+   * 使 ensureInitialized 在下次 run/executePlan 时把历史注入到 messages（与新建实例行为一致）。
+   * 注：mgr.loadSession 为同步方法（返回 Message[]），故本方法同步即可，调用方无需 await。
+   */
+  private loadSessionHistoryInto(loop: any, sid: string): void {
+    try {
+      const mgr = this.getSessionMgr();
+      if (!mgr) return;
+      const rawMessages = mgr.loadSession(sid);
+      if (!rawMessages || rawMessages.length === 0) return;
+      const history: any[] = [];
+      for (const m of rawMessages) {
+        if (m.role === 'system') continue;
+        const msg: any = {
+          role: m.role,
+          content: typeof m.content === 'string' ? m.content : m.content,
+        };
+        if (m.tool_calls) msg.tool_calls = m.tool_calls;
+        history.push(msg);
+        // 将工具结果转换为 context 中的 tool 消息
+        if (m.role === 'assistant' && m.toolResults && m.toolResults.length > 0) {
+          for (const tr of m.toolResults) {
+            if (tr.toolCallId) {
+              history.push({
+                role: 'tool' as const,
+                content: typeof tr.result?.output === 'string' ? tr.result.output : tr.result?.error || '',
+                tool_call_id: tr.toolCallId,
+              });
+            }
+          }
+        }
+      }
+      // 排除最后一条 user 消息（当前消息即将发送）
+      while (history.length > 0 && history[history.length - 1].role === 'user') {
+        history.pop();
+      }
+      if (history.length > 0) {
+        loop.loadHistory(history);
+      }
+    } catch (err) {
+      console.error(`[AgentService] 加载会话 ${sid} 历史消息失败:`, err);
+    }
+  }
+
   private async guardedRun(
     sessionId: string,
     message: string | { type: string; text?: string; image_url?: { url: string } }[],
@@ -800,22 +981,11 @@ export class AgentService extends EventEmitter {
     // 旧会话 workspaceDir 为空 → 回退 projectPath，行为与历史版本完全一致（§2.6 懒兼容）。
     const mgr = this.getSessionMgr();
     const meta = mgr?.getSessionMeta(sessionId);
-    const sessionWorkspaceDir = meta?.workspaceDir?.trim();
     const sessionProjectPath = meta?.projectPath?.trim();
-    /** 层1：agent 绑定目录（AgentRegistry 索引键，画像/记忆挂靠维度） */
+    /** 用户明确：选中的目录即 agent 工作空间。cwd 直接落在 projectPath（层1，选中的目录），
+     *  不再隔离到任务子目录(层2 workspaceDir)。任务子目录仅作逻辑分组记录，不作为 file/bash/search 的 cwd。 */
     const projectPath = sessionProjectPath || config.projectPath?.trim() || "/workspace";
-    /** 层2：本次任务的实际工具根（file/bash/search cwd）；子目录创建失败时回退层1 */
-    let workspacePath = projectPath;
-    if (sessionWorkspaceDir) {
-      // 任务子目录可能仅在建会话时登记了路径，首次执行前确保其真实存在
-      try {
-        const { mkdirSync, existsSync } = await import("fs");
-        if (!existsSync(sessionWorkspaceDir)) mkdirSync(sessionWorkspaceDir, { recursive: true });
-        workspacePath = sessionWorkspaceDir;
-      } catch (err) {
-        console.error(`[AgentService] 创建任务子目录失败，回退 projectPath:`, err);
-      }
-    }
+    const workspacePath = projectPath;
 
     // 【#27 缺 API Key 早返回】
     // 没有 Key 时若继续，代码会用 "placeholder" 兜底创建 Provider，导致一连串莫名 401，
@@ -860,45 +1030,13 @@ export class AgentService extends EventEmitter {
         this.providerCache.set(cacheKey, provider);
       }
 
-      const registry = new ToolRegistry();
-
-      // 注册基础工具
-      const { createFileTools, createSearchTools, createGitTools, createWebTools } = await import("@ai-tool/core");
-      const { createProcessTools, createProjectTools } = await import("@ai-tool/core");
-      const { createGitExtendedTools } = await import("@ai-tool/core");
-      const { createTaskTools } = await import("@ai-tool/core");
-      const { createEnvCheckTool, previewTool } = await import("@ai-tool/core");
-      const { createCodeGenTools } = await import("@ai-tool/core");
-      const { createBrowserTools, createImageTools } = await import("@ai-tool/core");
-      registry.registerAll(createFileTools());
-      registry.registerAll(createSearchTools());
-      registry.registerAll(createGitTools());
-      registry.registerAll(createWebTools());
-      registry.registerAll(createProcessTools());
-      registry.registerAll(createProjectTools());
-      registry.registerAll(createGitExtendedTools());
-      registry.registerAll(createTaskTools());
-      registry.registerAll(createEnvCheckTool());
-      registry.register(previewTool);
-      registry.registerAll(createCodeGenTools());
-      // 问题6/§4.6.2：浏览器抽取 + 图片处理工具
-      registry.registerAll(createBrowserTools());
-      registry.registerAll(createImageTools());
-      if (bashTool) {
-        registry.register(bashTool);
-      }
-      // P4 偏好沉淀 / 记忆 pin：注册 user_preference 工具（闭包持有 SessionManager）
-      const { createPreferenceTool } = await import("@ai-tool/core");
-      const sm = this.getSessionMgr();
-      if (sm) {
-        registry.register(createPreferenceTool(sm));
-      }
-      const composer = await this.getOrCreateContextComposer(sessionId, provider);
+      const registry = await this.buildToolRegistry();
+      const composer = await this.getOrCreateContextComposer(sessionId, provider, config.maxContextTokens);
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
 
       // 所有 AgentLoop 经注册表创建（§3.1 硬性约束：禁止业务代码散落 new AgentLoop）
       agent = this.agentRegistry.acquire(projectPath, {
-        // cacheKey 含 workspacePath（任务子目录），确保同目录不同任务各持独立实例（§2.4）
+        // cacheKey 含 workspacePath（=选中的目录 projectPath，作为 agent 身份锚点），确保同目录不同任务复用同一 agent（§2.4）
         cacheKey: configKey,
         factory: () => {
           const loop = new AgentLoop({
@@ -907,7 +1045,8 @@ export class AgentService extends EventEmitter {
             model: config.model,
             maxTurns: config.maxTurns || 30,
             toolTimeout: (config.toolTimeout || 120) * 1000,
-            // 层2 任务隔离子目录（旧会话回退层1 projectPath）；所有 file/bash/search 工具 cwd 随之整体迁移
+            maxContextTokens: config.maxContextTokens,
+            // cwd 落在选中的目录 projectPath（层1）；所有 file/bash/search 工具 cwd 随之整体迁移，与文件树根一致
             workspacePath,
             contextComposer: composer,
             postProcessor,
@@ -916,48 +1055,11 @@ export class AgentService extends EventEmitter {
             // §4.8 权限策略注入（此前完全没传 → core 只能吃默认值，四档预设形同虚设）
             permissionPreset: config.permissionPreset as any,
             supervision: config.supervision as any,
+            toolOverrides: (config.toolPermissions as any) || {},
           });
 
-          // 加载历史对话消息到 Agent 上下文中（仅在真正创建实例时执行一次）
-          try {
-            const mgr = this.getSessionMgr();
-            if (mgr) {
-              const rawMessages = mgr.loadSession(sessionId);
-              if (rawMessages && rawMessages.length > 0) {
-                const history: any[] = [];
-                for (const m of rawMessages) {
-                  if (m.role === 'system') continue;
-                  const msg: any = {
-                    role: m.role,
-                    content: typeof m.content === 'string' ? m.content : m.content,
-                  };
-                  if (m.tool_calls) msg.tool_calls = m.tool_calls;
-                  history.push(msg);
-                  // 将工具结果转换为 context 中的 tool 消息
-                  if (m.role === 'assistant' && m.toolResults && m.toolResults.length > 0) {
-                    for (const tr of m.toolResults) {
-                      if (tr.toolCallId) {
-                        history.push({
-                          role: 'tool' as const,
-                          content: typeof tr.result?.output === 'string' ? tr.result.output : tr.result?.error || '',
-                          tool_call_id: tr.toolCallId,
-                        });
-                      }
-                    }
-                  }
-                }
-                // 排除最后一条 user 消息（当前消息即将发送）
-                while (history.length > 0 && history[history.length - 1].role === 'user') {
-                  history.pop();
-                }
-                if (history.length > 0) {
-                  loop.loadHistory(history);
-                }
-              }
-            }
-          } catch (err) {
-            console.error(`[AgentService] 加载会话 ${sessionId} 历史消息失败:`, err);
-          }
+          // 加载本会话历史（抽取为 loadSessionHistoryInto，跨会话复用路径共用同一逻辑，见隐藏问题 1 修复）
+          this.loadSessionHistoryInto(loop, sessionId);
 
           return loop;
         },
@@ -970,7 +1072,7 @@ export class AgentService extends EventEmitter {
     // 若不在每次运行时同步，改设置会"看起来没生效"。configKey 刻意不含权限字段——
     // 权限变更不该丢弃已建立的对话上下文，热更新即可。
     try {
-      agent.setPermissionPolicy?.(config.permissionPreset, config.supervision);
+      agent.setPermissionPolicy?.(config.permissionPreset, config.supervision, (config.toolPermissions as any) || {});
     } catch (err) {
       console.error(`[AgentService] 同步权限策略失败:`, err);
     }
@@ -978,6 +1080,16 @@ export class AgentService extends EventEmitter {
     // F1: 记录本会话精确 agent 实例，供 isRunning/hasPendingInterrupt/replayPendingInterrupt 精确命中
     this.sessionAgentMap.set(sessionId, agent);
     this.activeAgents.set(sessionId, agent);
+
+    // Issue A：同目录 agent 被跨会话复用时，内部 sessionId 仍是旧会话 → run() 的 round 以旧会话计数累积
+    // （用户反馈 #61/#60），且前端组头会把越界的 round 误渲染成 systemPrompt。运行前把身份锚定到当前会话，
+    // 使 round 从「当前会话第 1 轮」起算。新实例（factory 内已按当前 sessionId 构造）此判断为 false，无副作用。
+    if (typeof agent.getSessionId === "function" && agent.getSessionId() !== sessionId) {
+      agent.setSessionId(sessionId);
+      // 隐藏问题 1：跨会话复用后，按「当前会话」重新载入历史（setSessionId 已清空 messages，
+      // 这里把本会话历史暂存到 historyMessages，下次 run/executePlan 时由 ensureInitialized 注入）
+      this.loadSessionHistoryInto(agent, sessionId);
+    }
 
     // F3（完成预留字段）：为「目录级 agent」分配稳定 agentId（按目录派生，跨任务/重启一致），
     // 仅当会话尚未绑定时持久化到 SessionMeta.agent_id/agent_type（§3.1 目录 agent 身份）。
@@ -1001,7 +1113,8 @@ export class AgentService extends EventEmitter {
       timestamp: Date.now(),
     });
 
-    const assistantId = crypto.randomUUID();
+    // 复用前端下发的 assistantId 作为权威主键：前端执行流落库与刷新回读用同一把钥匙，根治「刷新后执行过程不展示」
+    const assistantId = config.assistantId || crypto.randomUUID();
     const assistantMsg: StoredMessage = {
       id: assistantId,
       role: "assistant",
@@ -1019,14 +1132,15 @@ export class AgentService extends EventEmitter {
     let needsPlan = false;
     let isSimpleTask = false;
 
-    // 【P1-1 简单/复杂任务分流 + #28 跳过 plan】
-    // 三维决策（替代原先「纯知识问答 + 动作意图」的粗糙二分）：
-    //  - 维度1（是否执行）：hasActionIntent(message) 决定是否让 Agent 用工具执行（否则纯 LLM 问答）。
-    //  - 维度2（是否规划）：IntentAnalyzer.requiresPlan（LLM 判复杂度）决定是否先拆多步 plan。
-    // 组合：
-    //   - 纯知识问答 / 闲聊        → 不执行不建 plan，走经典 LLM 答；
-    //   - 有动作 + 简单任务(requiresPlan=false) → 不建 plan，直接 agent.run 执行（缓解「一步卡三步」）；
-    //   - 有动作 + 复杂任务(requiresPlan=true)  → 建多步 plan，走 executePlan（P1-2 嵌套步骤已生成）。
+    // 【#29 修正 · 用户原则 2026-09-17】一切交给 LLM 识别意图：复杂→出步骤(plan)、简单→出结果(直接答)。
+    // 「是否规划」**以 LLM 意图分析（intent.requiresPlan / complexity）为唯一权威**，不再用关键词门否决它。
+    // ⚠️ 旧实现（#28 前）bug：shouldExecute = hasActionIntent(message) 是「关键词硬门」，
+    //    复杂任务若措辞未命中关键词（如"把项目架构梳理成三步"）→ shouldExecute=false
+    //    → `shouldExecute && needsPlan` 恒为 false → 漏掉拆解。用户反馈「复杂任务没拆分出步骤」即此因。
+    // 现组合（LLM 主导）：
+    //   - 纯知识问答 / 闲聊（LLM: simple 且无操作）→ 不建 plan，走经典 LLM 答；
+    //   - 简单任务（LLM: requiresPlan=false 但有操作）→ 不建 plan，直接 agent.run（缓解「一步卡三步」）；
+    //   - 复杂/多步任务（LLM: requiresPlan=true）→ 建多步 plan，走 executePlan（出步骤）。
     if (IntentAnalyzer && TaskPlanner && provider) {
       // 问题1/§4.1：规划阶段（analyze + plan 两次 LLM 调用）全程每 5s 心跳，配合下方 progress 占位，
       // 让对话区始终有「思考线」，不再长时间空白（规划阶段本不发 text 事件）。finally 统一清理。
@@ -1037,20 +1151,65 @@ export class AgentService extends EventEmitter {
         // 问题1/§4.1：第一次 LLM 调用（意图分析）前下发进度占位
         this.emit("agentEvent", sessionId, { type: "progress", phase: "plan", message: "⏳ 正在分析需求…" } as WSMessage);
         const analyzer = new IntentAnalyzer(provider);
-        const intent = await analyzer.analyze(message);
+        // #32 Phase 0 → Phase 1（按设计 context-management-20260629-design.md）：
+        // 先「上下文装配(ContextComposer)」再「意图理解(IntentAnalyzer)」，让需求分析/复杂度判定/是否拆解
+        // 真正基于组装后的上下文（system + 话题摘要 + 历史记忆 + 近期对话 + 当前问题）。
+        // 注：项目策略不追求 token 经济，优先让每次 LLM 调用都掌握充分上下文。
+        let intentContext: any[] = [];
+        try {
+          const composer = await this.getOrCreateContextComposer(sessionId, provider, config.maxContextTokens);
+          if (composer) {
+            const recentAll = (this.getSessionMgr()?.loadSession(sessionId) || []) as any[];
+            const lastMsg = recentAll[recentAll.length - 1];
+            // 排除刚写入的当前提问（loadSession 已含本条），避免与 message 重复
+            const base =
+              lastMsg && typeof lastMsg.content === "string" && lastMsg.content === messageText
+                ? recentAll.slice(0, -1)
+                : recentAll;
+            const assembly = await composer.compose(sessionId, messageText, base as any, 0);
+            // 去掉组装结果末尾的 currentSection（当前提问），analyze 会单独把 message 作为「用户请求」传入
+            intentContext = (assembly.messages || []).slice(0, -1);
+          }
+        } catch {
+          /* 装配失败不阻断：回退为无额外上下文的意图分析 */
+        }
+        const intent = await analyzer.analyze(message, intentContext as any);
         this.sessionIntents.set(sessionId, {
           goal: intent.goal || message,
           riskLevel: intent.scope?.riskLevel || 'medium',
         });
 
-        shouldExecute = hasActionIntent(message); // 维度1
-        needsPlan = !!intent.requiresPlan;         // 维度2
+        const ops = intent.scope?.operations || [];
+        // 维度2（是否规划）：**以 LLM 判断为唯一权威**。LLM 给出 requiresPlan 直接用；
+        // 仅当 LLM 漏字段时，才按其 complexity 兜底（complex/moderate → 需规划）。
+        needsPlan =
+          typeof intent.requiresPlan === "boolean"
+            ? intent.requiresPlan
+            : intent.complexity === "complex" || intent.complexity === "moderate";
+        // 执行模式覆盖（§设置有效性）：direct 强制直接执行、plan 强制先出计划、auto 走意图分析
+        const execMode = config.execution?.mode || "auto";
+        if (execMode === "direct") needsPlan = false;
+        else if (execMode === "plan") needsPlan = true;
+        // 维度1（是否算「任务」/ 需落地执行）：LLM 为主——需规划或有操作即算任务；
+        // hasActionIntent 关键词**仅作 LLM 缺字段时的兜底**，只影响下方「简单任务」徽标，不再能否决规划。
+        shouldExecute = needsPlan || ops.length > 0 || hasActionIntent(message);
 
-        if (shouldExecute && needsPlan) {
+        if (needsPlan) {
           // 问题1/§4.1：第二次 LLM 调用（拆解步骤）前下发进度占位
           this.emit("agentEvent", sessionId, { type: "progress", phase: "plan", message: "⏳ 正在规划执行步骤…" } as WSMessage);
           const planner = new TaskPlanner(provider);
-          rawPlan = await planner.plan(intent);
+          try {
+            rawPlan = await planner.plan(intent);
+          } catch (planErr) {
+            // #30-2：规划失败**不再静默吞掉**。否则用户看到「复杂任务一步结束、任务拆分面板空白」却无从解释。
+            // 记录错误并透出一条 warn 到对话区（LogPanel 可见），随后照常退回直接执行（不阻断本轮）。
+            console.error("[AgentService] 任务规划失败（LLM 未返回可用计划），本轮退回直接执行:", planErr);
+            this.emit("agentEvent", sessionId, {
+              type: "server_log",
+              level: "warn",
+              message: `任务规划失败，本轮退回直接执行：${planErr instanceof Error ? planErr.message : String(planErr)}`,
+            } as WSMessage);
+          }
           if (rawPlan && rawPlan.steps && rawPlan.steps.length > 0) {
             // Convert planner TaskStep[] to PlanStep[] for AgentLoop（保留嵌套元数据）
             plan = {
@@ -1109,8 +1268,24 @@ export class AgentService extends EventEmitter {
             } catch (e) {
               console.error('[AgentService] 保存计划到数据库失败:', e);
             }
+          } else {
+            // #35：LLM 判为需要拆解、但规划器未产出任何步骤（空列表）→ 不建 plan，
+            // 前端「任务拆分」面板也不会出现。此处显式留痕，避免「面板空白」无迹可查。
+            console.warn('[AgentService] 规划器返回空步骤列表，本轮不建计划（退回直接执行）');
+            this.emit("agentEvent", sessionId, {
+              type: "server_log",
+              level: "warn",
+              message:
+                "规划未产出步骤（模型返回空列表），本轮改为直接执行；若确需拆解，请补充更明确的目标或改用「先计划」模式。",
+            } as WSMessage);
           }
         }
+        // ⚠️ 2026-09-17 修复：本段（规划推理 thinking + 落库 + 画像）原本位于 `if (shouldExecute && needsPlan)` **之外**。
+        // 简单任务（needsPlan=false）路径下 rawPlan 恒为 null → `rawPlan.reasoning` 抛空指针 → 被外层
+        // `catch { /* task planning is optional */ }` 静默吞掉；更严重的是它连带让下面 `isSimpleTask = ...` 那行
+        // 永不执行，于是「既不建计划、也不标记简单任务」，用户看到的就是「一步就结束、无任何工具调用」。
+        // 现统一收敛进 `if (rawPlan)` 守卫内，保证只有真的生成了计划才走这部分。
+        if (rawPlan) {
         // G1 深度思考：规划推理（thinking 事件，phase=plan），优先复用 Provider reasoning_content，否则合成兜底说明
         const plannerThinking = (rawPlan.reasoning && rawPlan.reasoning.trim().length > 0)
           ? rawPlan.reasoning
@@ -1126,8 +1301,15 @@ export class AgentService extends EventEmitter {
           if (mgr) mgr.updateTaskPlan(rawPlan.id, { plannerThinking });
         } catch { /* persistence is best-effort */ }
 
-        // 越用越理解用户（§4.7.3 G1）：把规划推理（用户目标/约束/思维方式）嵌入 user_profile
-        // 跨会话画像集合，使后续会话 executePlan 能检索并贴合用户习惯。best-effort，不阻塞主流程。
+        // 越用越理解用户（§4.7.3 G1）：把规划推理（用户目标/约束/思维方式）写入 user_profile。
+        // ① 结构化落库（记忆真相源，不依赖 embedding）：始终尝试，失败显式暴露。
+        // ② 向量索引（语义检索增强，best-effort）：embedding 不可用时结构化副本仍留存，记忆不丢。
+        try {
+          const mgr = this.getSessionMgr();
+          if (mgr) mgr.saveUserProfileEntry({ kind: 'planner_thinking', text: plannerThinking, sessionId });
+        } catch (err) {
+          console.error("[AgentService] saveUserProfileEntry (planner_thinking, structured) failed:", err);
+        }
         if (plannerThinking && this.ragService) {
           this.ragService.indexUserProfile([{
             kind: 'planner_thinking',
@@ -1136,16 +1318,39 @@ export class AgentService extends EventEmitter {
             timestamp: Date.now(),
           }]).catch(() => {});
         }
+        }
 
-        // 有动作但简单任务（needsPlan=false）或纯问答（shouldExecute=false）：
-        // useExecutePlan 保持 false，后续走经典 agent.run（带工具）或纯 LLM 答，不建 plan。
+        // LLM 判为简单任务（requiresPlan=false）且有落地动作：不建 plan，直接 agent.run 出结果；
+        // 纯问答（无操作且不需规划）则不标简单任务徽标。
         isSimpleTask = shouldExecute && !needsPlan;
-      } catch { /* task planning is optional */ }
+      } catch (planningErr) {
+        // #30-2：规划块内任何未预期异常都留痕（原先 `catch { /* optional */ }` 静默吞），
+        // 避免「复杂任务未被拆解 / 简单任务无徽标」这类退化无迹可查。此处不阻断本轮，照常退回直接执行。
+        console.error("[AgentService] 意图/规划流程异常，本轮退回直接执行:", planningErr);
+      }
       finally {
         // 问题1/§4.1：规划结束（无论成败）停止心跳
         clearInterval(planHeartbeat);
       }
     }
+
+    // #31-③-1：轮末总结必须覆盖所有终态（正常 / 取消 / 出错），每次运行只发一次。
+    // roundOutcome 记录终态，供 summarizeRound 如实措辞（取消/中断不谎报"已完成"）。
+    let roundOutcome: "done" | "cancelled" | "error" = "done";
+    let roundSummarySent = false;
+    const emitRoundSummaryOnce = async (): Promise<void> => {
+      if (roundSummarySent) return;
+      roundSummarySent = true;
+      try {
+        // 超时保护：总结是一次 LLM 调用，不能让它无限拖住 WS 收尾（#31）。
+        await Promise.race([
+          this.emitRoundSummary(sessionId, agent, assistantMsg.id, roundOutcome),
+          new Promise((resolve) => setTimeout(resolve, 8000)),
+        ]);
+      } catch {
+        /* 总结生成失败非致命，前端回退本地汇总 */
+      }
+    };
 
     try {
       if (useExecutePlan && plan) {
@@ -1168,6 +1373,7 @@ export class AgentService extends EventEmitter {
             } as WSMessage);
             continue;
           }
+          if ((event as any).type === "done" && (event as any).cancelled) roundOutcome = "cancelled";
           await this.processAgentEvent(sessionId, event, assistantMsg);
         }
       } else {
@@ -1187,14 +1393,31 @@ export class AgentService extends EventEmitter {
             } as WSMessage);
             continue;
           }
+          if ((event as any).type === "done") {
+            if ((event as any).cancelled) roundOutcome = "cancelled";
+            // #26/#31 排序修复：前端一收到 done 就关闭 WS，故「简单任务」徽标与「本轮总结」一律在 done
+            // **之前**发出；**取消时也发总结**（#31 结果报告须覆盖取消），并在总结里标注终态。
+            if (isSimpleTask && !(event as any).cancelled) {
+              this.emit("agentEvent", sessionId, { type: "task_simple", label: "简单任务已完成" } as WSMessage);
+            }
+            await emitRoundSummaryOnce();
+          }
           await this.processAgentEvent(sessionId, event, assistantMsg);
         }
-        // 简单任务（有动作 + 不建 plan）执行完成：补发 task_simple 事件，前端展示「简单任务·已完成」（修复空白面板）
-        if (isSimpleTask) {
-          this.emit("agentEvent", sessionId, { type: "task_simple", label: "简单任务已完成" } as WSMessage);
-        }
       }
+    } catch (runErr) {
+      // #31-③-1：执行**异常中断**也必须产出「结果报告」，否则用户只看到报错、没有任何收尾概览。
+      roundOutcome = "error";
+      console.error("[AgentService] 本轮执行异常，仍将生成结果报告:", runErr);
+      await emitRoundSummaryOnce();
+      throw runErr;
     } finally {
+      // 计划路径兜底：经典路径已在 done 前发出（见上），once 守卫保证不重复、不晚发丢包。
+      try {
+        await emitRoundSummaryOnce();
+      } catch {
+        /* 非致命 */
+      }
       const mgr = this.getSessionMgr();
       if (mgr) {
         mgr.updateMessage(sessionId, assistantMsg.id, assistantMsg.content, assistantMsg.toolResults);
@@ -1211,6 +1434,99 @@ export class AgentService extends EventEmitter {
    * @param event Agent 原始事件
    * @param assistantMsg 当前助手消息（用于累积 text 内容与工具结果）
    */
+  /**
+   * 问题1：轮末真正调用大模型生成本轮对话的结构化总结（core.AgentLoop.summarizeRound），
+   * 经 WS 下发 round_summary 事件，前端写入逐轮容器渲染汇总卡（替代 Web 侧本地拼接）。
+   */
+  /**
+   * #34 构建完整工具注册表（runAgent 与「工具能力清单」共用，避免两处各维护一份工具清单）。
+   *
+   * @returns 已注册全部工具的 ToolRegistry
+   */
+  private async buildToolRegistry(): Promise<any> {
+    const registry = new ToolRegistry();
+    // 注册基础工具
+    const { createFileTools, createSearchTools, createGitTools, createWebTools } = await import("@ai-tool/core");
+    const { createProcessTools, createProjectTools } = await import("@ai-tool/core");
+    const { createGitExtendedTools } = await import("@ai-tool/core");
+    const { createTaskTools } = await import("@ai-tool/core");
+    const { createEnvCheckTool, previewTool } = await import("@ai-tool/core");
+    const { createCodeGenTools } = await import("@ai-tool/core");
+    const { createBrowserTools, createImageTools } = await import("@ai-tool/core");
+    // #33 用户交互：ask_user（Agent 执行中主动向用户提问，choice/input 中断）
+    const { createAskUserTools } = await import("@ai-tool/core");
+    registry.registerAll(createFileTools());
+    registry.registerAll(createSearchTools());
+    registry.registerAll(createGitTools());
+    registry.registerAll(createWebTools());
+    registry.registerAll(createProcessTools());
+    registry.registerAll(createProjectTools());
+    registry.registerAll(createGitExtendedTools());
+    registry.registerAll(createTaskTools());
+    registry.registerAll(createAskUserTools());
+    registry.registerAll(createEnvCheckTool());
+    registry.register(previewTool);
+    registry.registerAll(createCodeGenTools());
+    // 问题6/§4.6.2：浏览器抽取 + 图片处理工具
+    registry.registerAll(createBrowserTools());
+    registry.registerAll(createImageTools());
+    if (bashTool) {
+      registry.register(bashTool);
+    }
+    // P4 偏好沉淀 / 记忆 pin：注册 user_preference 工具（闭包持有 SessionManager）
+    const { createPreferenceTool } = await import("@ai-tool/core");
+    const sm = this.getSessionMgr();
+    if (sm) {
+      registry.register(createPreferenceTool(sm));
+    }
+    return registry;
+  }
+
+  /**
+   * #34 工具能力清单（供前端「Agent 能做什么」面板展示）。
+   *
+   * @returns 各工具的名称 / 描述 / 风险等级 / 是否需授权
+   */
+  async getToolCatalog(): Promise<
+    Array<{ name: string; description: string; riskLevel: string; requiresApproval: boolean }>
+  > {
+    try {
+      const registry = await this.buildToolRegistry();
+      const names: string[] = typeof registry.listNames === "function" ? registry.listNames() : [];
+      return names
+        .map((name) => {
+          const tool = registry.get(name);
+          return {
+            name,
+            description: tool?.definition?.function?.description || "",
+            riskLevel: (tool?.riskLevel as string) || "safe",
+            requiresApproval: !!tool?.requiresApproval,
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return [];
+    }
+  }
+
+  private async emitRoundSummary(
+    sessionId: string,
+    agent: any,
+    assistantId: string,
+    outcome: "done" | "cancelled" | "error" = "done",
+  ): Promise<void> {
+    if (!agent || typeof agent.summarizeRound !== "function") return;
+    const round = typeof agent.currentRound === "function" ? agent.currentRound() : 1;
+    // #31：把终态透传给 core，让总结如实措辞（取消/中断不谎报"已完成"）
+    const summary = await agent.summarizeRound(round, outcome);
+    this.emit("agentEvent", sessionId, {
+      type: "round_summary",
+      messageId: assistantId,
+      round,
+      summary,
+    } as WSMessage);
+  }
+
   private async processAgentEvent(sessionId: string, event: any, assistantMsg: StoredMessage): Promise<void> {
     const wsMsg: WSMessage = {
       type: event.type as WSMessage["type"],
@@ -1225,6 +1541,20 @@ export class AgentService extends EventEmitter {
       // H1（§18.6.1）：透传取消标记，否则被末尾通用 wsMsg 丢弃，前端无法区分「取消」与「正常完成」
       cancelled: event.cancelled,
     };
+
+    // 能力 B：Agent 循环轨迹 — 落库 agent_trace 并转发给前端（独立分支，避免被末尾通用 wsMsg 丢弃 entry）。
+    if (event.type === "trace") {
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && typeof mgr.appendTrace === "function" && event.entry) {
+          mgr.appendTrace(event.entry);
+        }
+      } catch {
+        /* persistence best-effort */
+      }
+      this.emit("agentEvent", sessionId, { type: "trace", entry: event.entry } as WSMessage);
+      return;
+    }
 
     if (event.type === "text") {
       assistantMsg.content += event.content || "";
@@ -1460,10 +1790,24 @@ export class AgentService extends EventEmitter {
         }
       }
 
+      // 前导本轮目标，让最终总结是「本轮对话总结」而非单纯步数（用户反馈 #14）
+      const goalLine = intent?.goal ? `本轮目标：${intent.goal}。` : "";
+      // 用户反馈：总结不能只报「N 步/完成 N」，必须带上各步的**实质结果**（做了什么、产出什么），
+      // 才能回答用户的问题。这里把已完成/失败的步骤描述压缩为要点，供 overview 直接呈现。
+      const doneSteps = stepsList.filter((s) => s.status === 'completed').map((s) => s.description);
+      const failedSteps = stepsList.filter((s) => s.status === 'failed').map((s) => s.description);
+      const substance = doneSteps.length
+        ? `已完成：${doneSteps.slice(0, 6).join('；')}${doneSteps.length > 6 ? ` 等 ${doneSteps.length} 项` : ''}。`
+        : '';
+      const failedLine = failedSteps.length
+        ? `未完成：${failedSteps.slice(0, 4).join('；')}${failedSteps.length > 4 ? ` 等 ${failedSteps.length} 项` : ''}。`
+        : '';
+      const countLine = `（共 ${total} 步，完成 ${succeeded}${failed ? `，失败 ${failed}` : ''}${skipped ? `，跳过 ${skipped}` : ''}）`;
+      const overviewText = goalAchieved
+        ? `${goalLine}${substance}${countLine}`
+        : `${goalLine}未能全部达成。${substance}${failedLine}${countLine}`;
       const summary: TaskSummary = {
-        overview: goalAchieved
-          ? `目标已达成：共 ${total} 步，完成 ${succeeded}${failed ? `，失败 ${failed}` : ''}${skipped ? `，跳过 ${skipped}` : ''}。`
-          : `目标未完全达成：完成 ${succeeded}/${total}${failed ? `，失败 ${failed}` : ''}${skipped ? `，跳过 ${skipped}` : ''}，请查看下方建议。`,
+        overview: overviewText,
         stats: { total, done: succeeded, failed, skipped },
         sections: [
           ...stepsList.map((s) => ({
@@ -1473,6 +1817,9 @@ export class AgentService extends EventEmitter {
           })),
           ...evalSuggestions.map((sug) => ({ severity: 'major' as const, title: '改进建议', detail: sug })),
         ],
+        // #31：结果报告 — 「待你决策」复用评估建议；并标注终态（completed→done / cancelled / failed）
+        decisions: evalSuggestions.length ? evalSuggestions : undefined,
+        outcome: event.status === 'cancelled' ? 'cancelled' : (event.status === 'completed' ? 'done' : 'error'),
       };
 
       // 兼容旧端：仍以 SUMMARY 文本标记下发（用 overview 文本）

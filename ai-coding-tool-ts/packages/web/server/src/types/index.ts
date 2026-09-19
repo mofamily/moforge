@@ -87,7 +87,7 @@ export interface AppConfig {
  * type 决定其余字段的含义，多数字段按事件类型可选。
  */
 // 单一权威「计划步骤」类型来自 core（根治 steps 路径 as any，§4.1.1）
-import type { TaskPlanStep, TaskSummary } from "@ai-tool/core";
+import type { TaskPlanStep, TaskSummary, TraceEntry } from "@ai-tool/core";
 
 export interface WSMessage {
   /** 事件类型：文本、工具起止、错误、确认请求、任务计划/步骤/完成/暂停、上下文提示、文件变更等 */
@@ -118,7 +118,11 @@ export interface WSMessage {
     /** 停滞告警（§10.7）：工具执行超阈值无进展 */
     | "stuck_warning"
     /** P0 实时日志流：后端运行时日志（logger 落盘 + 广播），供前端 LogPanel 展示 */
-    | "server_log";
+    | "server_log"
+    /** 能力 B：Agent 循环轨迹（context / llm_request / llm_response / tool 四类），供前端 TracePanel 回放 */
+    | "trace"
+    /** 本轮对话结构化总结（问题1：轮末真正调用大模型生成，供前端汇总卡渲染） */
+    | "round_summary";
   /** 文本/错误信息内容 */
   content?: string;
   /** 简短标签（如 task_simple 事件的「简单任务已完成」） */
@@ -258,4 +262,8 @@ export interface WSMessage {
   level?: string;
   /** P0 实时日志流（server_log）：ISO 时间戳 */
   timestamp?: string;
+  /** 能力 B 轨迹条目（trace 事件）：完整 TraceEntry，前端 TracePanel 解析 kind 分栏展示 */
+  entry?: TraceEntry;
+  /** 本轮对话序号（round_summary 事件锚定前端逐轮容器） */
+  round?: number;
 }

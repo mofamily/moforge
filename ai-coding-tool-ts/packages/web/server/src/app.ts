@@ -8,6 +8,7 @@ import { sessionRouter } from "./routes/session.js";
 import { projectRouter } from "./routes/project.js";
 import { configRouter } from "./routes/config.js";
 import { memoryRouter } from "./routes/memory.js";
+import { trustRouter } from "./routes/trust.js";
 import { statsRouter } from "./routes/stats.js";
 import { authMiddleware } from "./auth.js";
 import { setupWebSocket } from "./ws/chat-ws.js";
@@ -40,6 +41,7 @@ export function createApp(): { app: Express; httpServer: Server } {
   app.use("/api/project", projectRouter);
   app.use("/api/config", configRouter);
   app.use("/api/memory", memoryRouter);
+  app.use("/api/trust", trustRouter);
   app.use("/api/stats", statsRouter);
 
   app.get("/api/health", (_req, res) => {
