@@ -11,12 +11,18 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
  *
  * <p>将 {@link AgentWebSocketHandler} 挂载到 {@code /ws/chat}，用于前端与后端 Agent
  * 之间的事件推送与取消指令。当前允许所有来源（{@code *}），便于本地开发跨端口联调。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 @Configuration
 @EnableWebSocket
 public class WebSocketConfig implements WebSocketConfigurer {
 
-    /** 注入的 WebSocket 处理器，负责单聊会话的实际收发逻辑。 */
+    /**
+     * 注入的 WebSocket 处理器，负责单聊会话的实际收发逻辑。
+     */
     private final AgentWebSocketHandler wsHandler;
 
     /**
@@ -35,7 +41,7 @@ public class WebSocketConfig implements WebSocketConfigurer {
      */
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        registry.addHandler(wsHandler, "/ws/chat")
+        registry.addHandler(this.wsHandler, "/ws/chat")
                 .setAllowedOrigins("*");
     }
 }

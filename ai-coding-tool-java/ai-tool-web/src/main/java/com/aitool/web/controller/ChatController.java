@@ -3,7 +3,10 @@ package com.aitool.web.controller;
 import com.aitool.web.dto.ChatRequest;
 import com.aitool.web.service.AgentWebService;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
 
@@ -13,12 +16,19 @@ import java.util.Map;
  * <p>该控制器仅负责<b>接收与校验请求</b>，真正的 Agent 运行在
  * {@link AgentWebService} 中通过 WebSocket 异步推送结果。因此 {@code /send} 接口
  * 立即返回 {@code accepted}，客户端需另连 {@code /ws/chat} 获取流式事件。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
+
 @RestController
 @RequestMapping("/api/chat")
 public class ChatController {
 
-    /** 注入的 Agent 业务服务，承担实际执行与取消逻辑。 */
+    /**
+     * 注入的 Agent 业务服务，承担实际执行与取消逻辑。
+     */
     private final AgentWebService agentService;
 
     /**

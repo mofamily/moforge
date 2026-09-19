@@ -1,17 +1,22 @@
 package com.aitool.web.ws;
 
+import com.aitool.core.agent.TraceEntry;
+import com.aitool.web.service.AgentWebService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.socket.*;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 
@@ -20,14 +25,26 @@ import java.util.concurrent.CopyOnWriteArraySet;
  *
  * <p>接收客户端的连接与取消指令；将 {@link AgentWebService} 产生的
  * 文本/工具/任务计划等事件推送到对应 sessionId 下的所有客户端连接。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 @Component
 public class AgentWebSocketHandler extends TextWebSocketHandler {
+    /**
+     * 日志记录器。
+     */
 
     private static final Logger log = LoggerFactory.getLogger(AgentWebSocketHandler.class);
+    /**
+     * JSON 对象映射器（ObjectMapper），用于结构体的序列化
+     */
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    /** sessionId → 该会话下所有 WebSocket 客户端连接（写时复制集合，支持并发遍历）。 */
+    /**
+     * sessionId → 该会话下所有 WebSocket 客户端连接（写时复制集合，支持并发遍历）。
+     */
     private final Map<String, Set<WebSocketSession>> sessionClients = new ConcurrentHashMap<>();
 
     /**
@@ -104,8 +121,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     /**
      * 传输异常回调：记录 WS 链路错误日志。
      *
-     * @param session    出错的会话
-     * @param exception  异常原因
+     * @param session   出错的会话
+     * @param exception 异常原因
      */
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
@@ -138,7 +155,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         if (clients == null) return;
 
         try {
-            Map<String, Object> event = new java.util.LinkedHashMap<>();
+            Map<String, Object> event = new LinkedHashMap<>();
             event.put("type", type);
             if (content != null) event.put("content", content);
             if (toolName != null) event.put("toolName", toolName);
@@ -160,6 +177,19 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     }
 
     /**
+     * 推送 Agent 循环轨迹事件（trace），携带完整 {@link TraceEntry} 供前端 TracePanel 回放。
+     *
+     * <p>与 TS 后端 {@code WSMessage} 的 {@code {type:"trace", entry}} 协议对齐，
+     * 前端可共用同一套渲染逻辑。</p>
+     *
+     * @param sessionId 目标会话 ID
+     * @param entry     轨迹条目
+     */
+    public void sendTraceEvent(String sessionId, TraceEntry entry) {
+        sendJsonEvent(sessionId, Map.of("type", "trace", "entry", entry));
+    }
+
+    /**
      * 推送任务计划事件（task_plan），含步骤列表。
      *
      * @param sessionId 目标会话 ID
@@ -168,9 +198,9 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
      */
     public void sendTaskPlanEvent(String sessionId, String planId, List<?> steps) {
         sendJsonEvent(sessionId, Map.of(
-            "type", "task_plan",
-            "planId", planId,
-            "steps", steps
+                "type", "task_plan",
+                "planId", planId,
+                "steps", steps
         ));
     }
 
@@ -183,26 +213,26 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
      */
     public void sendTaskPlanConfirmEvent(String sessionId, String planId, int stepsCount) {
         sendJsonEvent(sessionId, Map.of(
-            "type", "task_plan_confirm",
-            "planId", planId,
-            "stepsCount", stepsCount
+                "type", "task_plan_confirm",
+                "planId", planId,
+                "stepsCount", stepsCount
         ));
     }
 
     /**
      * 推送单步执行事件（task_step），反映计划某步骤的状态变化。
      *
-     * @param sessionId  目标会话 ID
-     * @param planId     计划 ID
-     * @param stepId     步骤 ID
-     * @param stepIndex  步骤序号（从 0 起）
-     * @param status     步骤状态，如 running / done / failed
-     * @param detail     步骤详情（可为 null）
-     * @param result     步骤结果（可为 null）
+     * @param sessionId 目标会话 ID
+     * @param planId    计划 ID
+     * @param stepId    步骤 ID
+     * @param stepIndex 步骤序号（从 0 起）
+     * @param status    步骤状态，如 running / done / failed
+     * @param detail    步骤详情（可为 null）
+     * @param result    步骤结果（可为 null）
      */
     public void sendTaskStepEvent(String sessionId, String planId, String stepId,
-                                   int stepIndex, String status, String detail, String result) {
-        Map<String, Object> data = new java.util.LinkedHashMap<>();
+                                  int stepIndex, String status, String detail, String result) {
+        Map<String, Object> data = new LinkedHashMap<>();
         data.put("type", "task_step");
         data.put("planId", planId);
         data.put("stepId", stepId);
@@ -223,8 +253,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
      * @param message   给前端的提示信息
      */
     public void sendTaskPauseEvent(String sessionId, String planId, String stepId,
-                                    String reason, String message) {
-        Map<String, Object> data = new java.util.LinkedHashMap<>();
+                                   String reason, String message) {
+        Map<String, Object> data = new LinkedHashMap<>();
         data.put("type", "task_pause");
         data.put("planId", planId);
         data.put("stepId", stepId);
@@ -241,7 +271,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
      * @param status    完成状态（可为 null）
      */
     public void sendTaskDoneEvent(String sessionId, String planId, String status) {
-        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        Map<String, Object> data = new LinkedHashMap<>();
         data.put("type", "task_done");
         data.put("planId", planId);
         if (status != null) data.put("status", status);
@@ -271,6 +301,42 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             }
         } catch (Exception e) {
             log.error("[WS] Failed to serialize event", e);
+        }
+    }
+
+    /**
+     * 广播一条后端运行时日志到所有在线客户端（运行日志面板数据源）。
+     *
+     * <p>与 TS 后端 {@code server_log} 事件协议对齐：{@code {type, level, message, timestamp}}。
+     * 日志为后端全局信息，故向所有会话连接广播，而非限定单一 sessionId。</p>
+     *
+     * @param level     日志级别（info/debug/warn/error）
+     * @param message   日志内容
+     * @param timestamp ISO-8601 时间戳
+     */
+    public void broadcastServerLog(String level, String message, String timestamp) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("type", "server_log");
+        data.put("level", level);
+        data.put("message", message);
+        data.put("timestamp", timestamp);
+        String json;
+        try {
+            json = mapper.writeValueAsString(data);
+        } catch (Exception e) {
+            return;
+        }
+        TextMessage msg = new TextMessage(json);
+        for (Set<WebSocketSession> clients : sessionClients.values()) {
+            for (WebSocketSession client : clients) {
+                if (client.isOpen()) {
+                    try {
+                        client.sendMessage(msg);
+                    } catch (IOException e) {
+                        log.warn("[WS] Failed to broadcast server_log to client: {}", client.getId());
+                    }
+                }
+            }
         }
     }
 }

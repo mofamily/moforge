@@ -1,7 +1,10 @@
 package com.aitool.web.controller;
 
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
 
@@ -10,7 +13,12 @@ import java.util.Map;
  *
  * <p>目前为<b>演示桩</b>：始终以当前工作目录作为根路径、返回空文件列表，
  * 真正的项目文件读写尚未接入，后续可对接 {@code core} 模块的文件工具。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
+
 @RestController
 @RequestMapping("/api/project")
 public class ProjectController {

@@ -4,7 +4,11 @@ import com.aitool.web.dto.SessionInfo;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.*;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -12,12 +16,19 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>会话以 {@code Map<sessionId, SessionInfo>} 保存在内存（{@link ConcurrentHashMap}），
  * 服务重启即丢失。每个会话对应一次 Agent 交互上下文，供前端创建、查询、改名与删除。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
+
 @RestController
 @RequestMapping("/api/sessions")
 public class SessionController {
 
-    /** 会话仓储：sessionId → 会话元信息，并发安全，重启丢失。 */
+    /**
+     * 会话仓储：sessionId → 会话元信息，并发安全，重启丢失。
+     */
     private final Map<String, SessionInfo> sessions = new ConcurrentHashMap<>();
 
     /**
@@ -44,8 +55,8 @@ public class SessionController {
         String name = body.getOrDefault("name", "会话 " + (sessions.size() + 1));
         SessionInfo session = new SessionInfo(id, name, body.getOrDefault("model", "unknown"));
         session.setProjectPath(body.getOrDefault("projectPath", ""));
-        session.setCreatedAt(java.time.Instant.now().toString());
-        session.setUpdatedAt(java.time.Instant.now().toString());
+        session.setCreatedAt(Instant.now().toString());
+        session.setUpdatedAt(Instant.now().toString());
         sessions.put(id, session);
         return session;
     }
@@ -75,7 +86,7 @@ public class SessionController {
         SessionInfo session = sessions.get(id);
         if (session == null) return ResponseEntity.notFound().build();
         if (body.containsKey("name")) session.setName((String) body.get("name"));
-        session.setUpdatedAt(java.time.Instant.now().toString());
+        session.setUpdatedAt(Instant.now().toString());
         return ResponseEntity.ok(session);
     }
 
