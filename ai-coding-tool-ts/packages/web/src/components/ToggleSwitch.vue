@@ -13,7 +13,7 @@
 
 <script setup lang="ts">
 /**
- * ToggleSwitch —— iOS / WorkBuddy 风格开关
+ * ToggleSwitch —— iOS / 墨坊 风格开关
  * 纯 CSS 实现，无外部依赖，支持 v-model。
  */
 const props = defineProps<{ modelValue: boolean }>();
