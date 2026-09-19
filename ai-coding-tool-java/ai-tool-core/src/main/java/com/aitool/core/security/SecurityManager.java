@@ -1,10 +1,14 @@
 package com.aitool.core.security;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,42 +16,74 @@ import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.security.spec.KeySpec;
 import java.time.Instant;
-import java.util.HexFormat;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * 安全管理器
- *
+ * <p>
  * 提供 API Key 加密、操作日志、命令/路径白名单等安全功能。
- *
+ * <p>
  * 安全策略模式:
  * - blacklist (默认): 阻止危险命令，其余允许
  * - whitelist (严格): 仅允许白名单中的命令和路径
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class SecurityManager {
+    /**
+     * 日志记录器。
+     */
 
     private static final Logger log = LoggerFactory.getLogger(SecurityManager.class);
+    /**
+     * 对称加密算法（AES-GCM 认证加密模式）
+     */
 
     private static final String ALGORITHM = "AES/GCM/NoPadding";
+    /**
+     * 密钥长度（位），AES-256 对应 256
+     */
     private static final int KEY_LENGTH = 256;
+    /**
+     * 初始化向量长度（字节），GCM 推荐 12 字节
+     */
     private static final int IV_LENGTH = 12;
+    /**
+     * 认证标签长度（位），GCM 默认 128
+     */
     private static final int TAG_LENGTH = 128;
+    /**
+     * 密钥派生盐值（固定常量，仅用于本地加密演示）
+     */
     private static final byte[] SALT = "ai-coding-tool-v1-key-derivation".getBytes(StandardCharsets.UTF_8);
+    /**
+     * PBKDF2 密钥派生迭代次数（越大越抗暴力）
+     */
     private static final int ITERATIONS = 100000;
+    /**
+     * LOG_DIR。
+     */
     private static final Path LOG_DIR = Path.of(System.getProperty("user.home"), ".ai-coding-tool");
+    /**
+     * LOG_FILE。
+     */
     private static final Path LOG_FILE = LOG_DIR.resolve("operations.log");
+    /**
+     * encryptionAvailable。
+     */
     private static Boolean encryptionAvailable = null;
 
     /**
      * 派生加密密钥（基于 hostname + username + 固定 salt）。
      */
     private static byte[] deriveKey() throws Exception {
-        String hostname = java.net.InetAddress.getLocalHost().getHostName();
+        String hostname = InetAddress.getLocalHost().getHostName();
         String username = System.getProperty("user.name", "default");
         String machineId = hostname + "|" + username;
         KeySpec spec = new PBEKeySpec(machineId.toCharArray(), SALT, ITERATIONS, KEY_LENGTH);
@@ -120,7 +156,8 @@ public class SecurityManager {
                     outputPreview.length() > 200 ? outputPreview.substring(0, 200) : outputPreview);
             Files.writeString(LOG_FILE, line,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        } catch (Exception ignored) { }
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -141,11 +178,17 @@ public class SecurityManager {
     // 白名单 / 黑名单安全策略
     // ============================================================
 
-    /** 安全模式 */
+    /**
+     * 安全模式
+     */
     public enum Mode {
         BLACKLIST,  // 默认: 阻止危险操作，其余允许
         WHITELIST   // 严格: 仅允许白名单中的操作
     }
+
+    /**
+     * currentMode。
+     */
 
     private static Mode currentMode = Mode.BLACKLIST;
 
@@ -156,13 +199,13 @@ public class SecurityManager {
      * 改动防火墙与系统用户/权限、提权（sudo/chroot）。属于项目红线，必须无条件拦截。</p>
      */
     private static final Set<String> DANGEROUS_COMMANDS = Set.of(
-        "shutdown", "reboot", "poweroff", "halt", "init", "telinit",
-        "update-grub", "grub-install", "sysctl", "modprobe", "insmod", "rmmod",
-        "fdisk", "parted", "gdisk", "mkfs", "mount", "umount",
-        "lvcreate", "lvremove", "pvcreate", "vgcreate",
-        "iptables", "ip6tables", "nft", "ufw", "firewall-cmd",
-        "useradd", "userdel", "usermod", "passwd", "visudo",
-        "chroot", "groupadd", "groupdel", "sudo"
+            "shutdown", "reboot", "poweroff", "halt", "init", "telinit",
+            "update-grub", "grub-install", "sysctl", "modprobe", "insmod", "rmmod",
+            "fdisk", "parted", "gdisk", "mkfs", "mount", "umount",
+            "lvcreate", "lvremove", "pvcreate", "vgcreate",
+            "iptables", "ip6tables", "nft", "ufw", "firewall-cmd",
+            "useradd", "userdel", "usermod", "passwd", "visudo",
+            "chroot", "groupadd", "groupdel", "sudo"
     );
 
     /**
@@ -172,18 +215,18 @@ public class SecurityManager {
      * 将 Agent 的可执行面收敛到最小可信集合。</p>
      */
     private static final Pattern[] ALLOWED_PATTERNS = {
-        Pattern.compile("^(ls|dir|cat|head|tail|wc|du|df|stat|file|find|locate)(\\s|$)"),
-        Pattern.compile("^(echo|printf|grep|rg|sed|awk|sort|uniq|cut|tr|tee)(\\s|$)"),
-        Pattern.compile("^(ps|top|htop|pgrep|kill|pkill|killall)(\\s|$)"),
-        Pattern.compile("^(curl|wget|ping|nc|netstat|ss|dig|nslookup)(\\s|$)"),
-        Pattern.compile("^(git|npm|yarn|pnpm|node|python|python3?)(\\s|$)"),
-        Pattern.compile("^(pip|pip3?|go|cargo|rustc|java|javac?|mvn|gradle|make|cmake|gcc|g\\+\\+|clang)(\\s|$)"),
-        Pattern.compile("^(docker|docker-compose|tsc|eslint|prettier)(\\s|$)"),
-        Pattern.compile("^(uname|whoami|id|date|uptime|hostname|env|printenv)(\\s|$)"),
-        Pattern.compile("^(chmod|chown)(\\s|$)"),
-        Pattern.compile("^(vi|vim|nano|emacs)(\\s|$)"),
-        Pattern.compile("^(tar|gzip|gunzip|zip|unzip|bzip2|bunzip2|xz)(\\s|$)"),
-        Pattern.compile("^(ssh|scp|rsync)(\\s|$)"),
+            Pattern.compile("^(ls|dir|cat|head|tail|wc|du|df|stat|file|find|locate)(\\s|$)"),
+            Pattern.compile("^(echo|printf|grep|rg|sed|awk|sort|uniq|cut|tr|tee)(\\s|$)"),
+            Pattern.compile("^(ps|top|htop|pgrep|kill|pkill|killall)(\\s|$)"),
+            Pattern.compile("^(curl|wget|ping|nc|netstat|ss|dig|nslookup)(\\s|$)"),
+            Pattern.compile("^(git|npm|yarn|pnpm|node|python|python3?)(\\s|$)"),
+            Pattern.compile("^(pip|pip3?|go|cargo|rustc|java|javac?|mvn|gradle|make|cmake|gcc|g\\+\\+|clang)(\\s|$)"),
+            Pattern.compile("^(docker|docker-compose|tsc|eslint|prettier)(\\s|$)"),
+            Pattern.compile("^(uname|whoami|id|date|uptime|hostname|env|printenv)(\\s|$)"),
+            Pattern.compile("^(chmod|chown)(\\s|$)"),
+            Pattern.compile("^(vi|vim|nano|emacs)(\\s|$)"),
+            Pattern.compile("^(tar|gzip|gunzip|zip|unzip|bzip2|bunzip2|xz)(\\s|$)"),
+            Pattern.compile("^(ssh|scp|rsync)(\\s|$)"),
     };
 
     /**
@@ -193,7 +236,7 @@ public class SecurityManager {
      * 因此无论安全模式如何都视为红线，仅在 extraAllowedPaths 显式放行时才可访问。</p>
      */
     private static final Set<String> FORBIDDEN_PATHS = Set.of(
-        "/etc", "/boot", "/sys", "/proc", "/dev"
+            "/etc", "/boot", "/sys", "/proc", "/dev"
     );
 
     /**
@@ -203,29 +246,45 @@ public class SecurityManager {
      * 凭证泄露，属最高优先级红线。</p>
      */
     private static final Set<String> PROTECTED_DIRS = Set.of(
-        ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"
+            ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"
     );
 
-    /** 运行时可扩展的允许命令（从 .aitoolrc 的 allowedCommands 加载，可解除特定危险命令拦截） */
+    /**
+     * 运行时可扩展的允许命令（从 .aitoolrc 的 allowedCommands 加载，可解除特定危险命令拦截）
+     */
     private static final Set<String> extraAllowedCommands = new HashSet<>();
-    /** 运行时可扩展的允许路径（从 .aitoolrc 的 allowedPaths 加载，可放行特定受保护路径） */
+    /**
+     * 运行时可扩展的允许路径（从 .aitoolrc 的 allowedPaths 加载，可放行特定受保护路径）
+     */
     private static final Set<String> extraAllowedPaths = new HashSet<>();
 
-    /** 添加额外允许的命令 */
+    /**
+     * 添加额外允许的命令
+     */
     public static void addAllowedCommand(String cmd) {
         extraAllowedCommands.add(cmd);
     }
 
-    /** 添加额外允许的路径 */
+    /**
+     * 添加额外允许的路径
+     */
     public static void addAllowedPath(String filePath) {
         extraAllowedPaths.add(Path.of(filePath).toAbsolutePath().normalize().toString());
     }
 
-    /** 设置安全模式 */
-    public static void setMode(Mode mode) { currentMode = mode; }
+    /**
+     * 设置安全模式
+     */
+    public static void setMode(Mode mode) {
+        currentMode = mode;
+    }
 
-    /** 获取当前安全模式 */
-    public static Mode getMode() { return currentMode; }
+    /**
+     * 获取当前安全模式
+     */
+    public static Mode getMode() {
+        return currentMode;
+    }
 
     /**
      * 验证命令是否允许执行
@@ -278,8 +337,8 @@ public class SecurityManager {
     /**
      * 验证文件路径是否允许操作
      *
-     * @param filePath 文件路径
-     * @param operation 操作类型: read, write, delete
+     * @param filePath      文件路径
+     * @param operation     操作类型: read, write, delete
      * @param workspaceRoot 工作空间根目录
      * @return 如果禁止，返回原因；如果允许，返回 null
      */

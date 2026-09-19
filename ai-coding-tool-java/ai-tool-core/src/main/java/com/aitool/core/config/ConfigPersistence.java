@@ -3,9 +3,11 @@ package com.aitool.core.config;
 import com.aitool.core.security.SecurityManager;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 配置持久化 — 负责 ~/.ai-coding-tool/config.json 的读写与 API Key 加解密。
@@ -13,18 +15,30 @@ import java.util.*;
  * <p>API Key 在落盘时由 {@link com.aitool.core.security.SecurityManager} 加密为
  * {@code iv:密文} 形式，加载时自动解密回明文；内存中始终以明文持有，便于即时使用。
  * 项目红线：绝不在日志/导出处落明文凭证。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class ConfigPersistence {
 
-    /** 配置目录：用户主目录下的 .ai-coding-tool */
+    /**
+     * 配置目录：用户主目录下的 .ai-coding-tool
+     */
     private static final Path CONFIG_DIR = Path.of(
             System.getProperty("user.home"), ".ai-coding-tool");
-    /** 配置文件名：config.json */
+    /**
+     * 配置文件名：config.json
+     */
     private static final Path CONFIG_FILE = CONFIG_DIR.resolve("config.json");
-    /** Jackson 序列化器 */
+    /**
+     * Jackson 序列化器
+     */
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /** 内存中的配置快照；首次 load() 后非空，save() 后更新为明文版本 */
+    /**
+     * 内存中的配置快照；首次 load() 后非空，save() 后更新为明文版本
+     */
     private Map<String, Object> config;
 
     /**
@@ -36,11 +50,11 @@ public class ConfigPersistence {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> load() {
-        if (config != null) return config;
+        if (this.config != null) return this.config;
         try {
             Files.createDirectories(CONFIG_DIR);
             if (Files.exists(CONFIG_FILE)) {
-                config = objectMapper.readValue(CONFIG_FILE.toFile(), Map.class);
+                this.config = objectMapper.readValue(CONFIG_FILE.toFile(), Map.class);
                 // 解密所有 provider 的 apiKey：磁盘上是 "iv:密文"，解密后为明文供运行期使用
                 Map<String, Object> providers = (Map<String, Object>) config.getOrDefault("providers", Map.of());
                 for (var entry : providers.entrySet()) {
@@ -48,16 +62,19 @@ public class ConfigPersistence {
                     Object key = p.get("apiKey");
                     // 仅解密含 ":" 的已加密串（格式 iv:密文）；ollama 占位符与明文跳过，避免重复解密
                     if (key instanceof String s && !"ollama".equals(s) && s.contains(":")) {
-                        try { p.put("apiKey", SecurityManager.decryptApiKey(s)); } catch (Exception ignored) { }
+                        try {
+                            p.put("apiKey", SecurityManager.decryptApiKey(s));
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             } else {
-                config = defaultConfig();
+                this.config = defaultConfig();
             }
         } catch (IOException e) {
-            config = defaultConfig();
+            this.config = defaultConfig();
         }
-        return config;
+        return this.config;
     }
 
     /**
@@ -80,7 +97,10 @@ public class ConfigPersistence {
             Object key = p.get("apiKey");
             // 仅加密真实明文密钥（ollama 占位 / 已含 ":" 的密文跳过），防止重复加密
             if (key instanceof String s && !"ollama".equals(s) && !s.contains(":")) {
-                try { p.put("apiKey", SecurityManager.encryptApiKey(s)); } catch (Exception ignored) { }
+                try {
+                    p.put("apiKey", SecurityManager.encryptApiKey(s));
+                } catch (Exception ignored) {
+                }
             }
             encryptedProviders.put(entry.getKey(), p);
         }
@@ -102,41 +122,47 @@ public class ConfigPersistence {
         return (Map<String, Object>) providers.getOrDefault(active, defaultProvider());
     }
 
-    /** @return 配置文件 config.json 的绝对路径 */
+    /**
+     * @return 配置文件 config.json 的绝对路径
+     */
     public String getConfigPath() {
         return CONFIG_FILE.toString();
     }
 
-    /** 首次运行时的默认配置：内置 deepseek（云端）与 ollama（本地）两个 provider。 */
+    /**
+     * 首次运行时的默认配置：内置 deepseek（云端）与 ollama（本地）两个 provider。
+     */
     private static Map<String, Object> defaultConfig() {
         Map<String, Object> cfg = new LinkedHashMap<>();
         cfg.put("activeProvider", "deepseek");
 
         Map<String, Object> providers = new LinkedHashMap<>();
         providers.put("deepseek", Map.of(
-            "baseURL", "https://api.deepseek.com/v1",
-            "apiKey", "",
-            "model", "deepseek-chat",
-            "description", "DeepSeek 云端模型"
+                "baseURL", "https://api.deepseek.com/v1",
+                "apiKey", "",
+                "model", "deepseek-chat",
+                "description", "DeepSeek 云端模型"
         ));
         providers.put("ollama", Map.of(
-            "baseURL", "http://localhost:11434/v1",
-            "apiKey", "ollama",
-            "model", "qwen2.5:7b",
-            "description", "本地 Ollama 模型"
+                "baseURL", "http://localhost:11434/v1",
+                "apiKey", "ollama",
+                "model", "qwen2.5:7b",
+                "description", "本地 Ollama 模型"
         ));
 
         cfg.put("providers", providers);
         return cfg;
     }
 
-    /** 激活 provider 缺失时的兜底配置（与默认 deepseek 一致）。 */
+    /**
+     * 激活 provider 缺失时的兜底配置（与默认 deepseek 一致）。
+     */
     private static Map<String, Object> defaultProvider() {
         return Map.of(
-            "baseURL", "https://api.deepseek.com/v1",
-            "apiKey", "",
-            "model", "deepseek-chat",
-            "description", "DeepSeek 云端模型"
+                "baseURL", "https://api.deepseek.com/v1",
+                "apiKey", "",
+                "model", "deepseek-chat",
+                "description", "DeepSeek 云端模型"
         );
     }
 }
