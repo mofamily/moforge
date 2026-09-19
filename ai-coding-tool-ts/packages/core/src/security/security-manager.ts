@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, pbkdf2Sync } from "crypt
 import { promises as fs } from "fs";
 import path from "path";
 import os from "os";
+import { dataPath } from "../config/data-dir";
 
 /** 对称加密算法：AES-256-GCM（带认证标签，防篡改） */
 const ALGORITHM = "aes-256-gcm";
@@ -12,8 +13,8 @@ const TAG_LENGTH = 16;
 const SALT = "ai-coding-tool-v1-key-derivation";
 /** PBKDF2 迭代次数，越大密钥越难被暴力破解 */
 const ITERATIONS = 100000;
-/** 操作日志目录：用户主目录下的 .ai-coding-tool */
-const LOG_DIR = path.join(os.homedir(), ".ai-coding-tool");
+/** 操作日志目录：用户主目录下的 .mofang */
+const LOG_DIR = dataPath();
 const LOG_FILE = path.join(LOG_DIR, "operations.log");
 
 // ============================================================

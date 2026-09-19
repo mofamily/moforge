@@ -2,10 +2,11 @@ import { promises as fs } from "fs";
 import path from "path";
 import os from "os";
 import { encryptApiKey, decryptApiKey } from "../security/security-manager";
+import { dataPath } from "./data-dir";
 
-/** 配置目录：用户主目录下的 .ai-coding-tool */
-const CONFIG_DIR = path.join(os.homedir(), ".ai-coding-tool");
-/** 配置文件路径：~/.ai-coding-tool/config.json */
+/** 配置目录：用户主目录下的 .mofang */
+const CONFIG_DIR = dataPath();
+/** 配置文件路径：~/.mofang/config.json */
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
 
 /** 持久化形态下的单个模型供应商配置（apiKey 以加密形式存储） */
@@ -34,7 +35,7 @@ export class ConfigPersistence {
   private config: StoredConfig | null = null;
 
   /**
-   * 从 ~/.ai-coding-tool/config.json 加载配置。
+   * 从 ~/.mofang/config.json 加载配置。
    * 如果文件不存在，返回默认配置。
    */
   async load(): Promise<StoredConfig> {
@@ -64,7 +65,7 @@ export class ConfigPersistence {
   }
 
   /**
-   * 保存配置到 ~/.ai-coding-tool/config.json
+   * 保存配置到 ~/.mofang/config.json
    */
   async save(config: StoredConfig): Promise<void> {
     await fs.mkdir(CONFIG_DIR, { recursive: true });

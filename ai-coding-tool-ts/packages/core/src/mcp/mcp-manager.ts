@@ -5,7 +5,7 @@
  *
  * 配置来源 (优先级):
  * 1. .aitoolrc 文件中的 # MCP Servers 段
- * 2. ~/.ai-coding-tool/config.json 中的 mcpServers 字段
+ * 2. ~/.mofang/config.json 中的 mcpServers 字段
  *
  * 配置格式:
  *   # MCP Servers
@@ -27,6 +27,7 @@ import path from "path";
 import os from "os";
 import type { ToolDefinition, McpServerConfig } from "./mcp-types";
 import type { Tool } from "../types";
+import { dataPath } from "../config/data-dir";
 
 /** 代理工具名前缀，避免与内置工具冲突 */
 const PROXY_PREFIX = "mcp_";
@@ -36,7 +37,7 @@ export class McpManager {
   private clients: Map<string, McpClient> = new Map();
 
   /**
-   * 从 .aitoolrc 或 ~/.ai-coding-tool/config.json 解析 MCP 服务器配置。
+   * 从 .aitoolrc 或 ~/.mofang/config.json 解析 MCP 服务器配置。
    */
   loadServerConfigs(workspacePath?: string): Map<string, McpServerConfig> {
     const configs = new Map<string, McpServerConfig>();
@@ -60,7 +61,7 @@ export class McpManager {
 
     // 2. 从全局 config.json 加载 (优先级低于项目配置)
     try {
-      const configPath = path.join(os.homedir(), ".ai-coding-tool", "config.json");
+      const configPath = dataPath("config.json");
       const config = JSON.parse(readFileSync(configPath, "utf-8"));
       const mcpServers = config.mcpServers as Record<string, string | McpServerConfig> | undefined;
       if (mcpServers) {

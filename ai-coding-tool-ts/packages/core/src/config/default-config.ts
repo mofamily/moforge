@@ -4,7 +4,7 @@
  * Phase 1 使用简单的 JSON 文件存储配置。
  * 后续 Phase 将迁移到完整的 Config Manager。
  *
- * 配置文件位置：~/.ai-coding-tool/config.json 或项目根目录 .aitoolrc
+ * 配置文件位置：~/.mofang/config.json 或项目根目录 .aitoolrc
  */
 
 import type { AppConfig } from "../types";

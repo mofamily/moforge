@@ -2,7 +2,7 @@
  * SQLite 会话持久化管理器
  *
  * 用 SQLite 数据库替代 JSON 文件存储对话历史。
- * 数据库文件位于 ~/.ai-coding-tool/sessions.db
+ * 数据库文件位于 ~/.mofang/sessions.db
  *
  * 设计理由：
  * - SQLite 支持结构化查询（按时间/项目/关键词搜索历史）
@@ -18,9 +18,11 @@ import { writeFileSync, readFileSync } from "fs";
 import path from "path";
 import os from "os";
 import { randomUUID } from "crypto";
-import type { Message } from "../types";
+import type { Message, TraceEntry, SessionTokenStat, TotalTokenStat } from "../types";
+import type { UserProfileEntry } from "../rag/rag-types";
+import { dataPath } from "../config/data-dir";
 
-const DB_PATH = path.join(os.homedir(), ".ai-coding-tool", "sessions.db");
+const DB_PATH = dataPath("sessions.db");
 
 /**
  * 规范化工作区路径，用于"同一目录"归一比较。
@@ -350,6 +352,49 @@ export class SessionManager {
 
       CREATE INDEX IF NOT EXISTS idx_usage_stats_session
         ON usage_stats(session_id, updated_at);
+
+      -- 能力 B：Agent 循环轨迹（会话级，落库 SQLite agent_trace 表）。
+      -- 四类 kind：context / llm_request / llm_response / tool。内容已脱敏，按 (session_id, ts, turn) 排布。
+      CREATE TABLE IF NOT EXISTS agent_trace (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        turn INTEGER NOT NULL DEFAULT 0,
+        step_id TEXT,
+        kind TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        entry_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_trace_session
+        ON agent_trace(session_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_agent_trace_kind
+        ON agent_trace(session_id, kind, ts);
+    `);
+
+    // 能力 B-2：前端「Agent 执行过程」可读时间线（按 assistant 消息 id 归类，落库 SQLite，刷新可回放）。
+    // 与 agent_trace（详细层：参数/结果/token/耗时）分层：本表只存对话区「本轮执行过程」的有序段序列
+    // （文字 / 思考 / 元信息 / 工具行 / 文件改动），供刷新后按会话回放，不再依赖 localStorage（不符合桌面包隐私本地化目标）。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_activity (
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        segments_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, message_id)
+      );
+    `);
+
+    // 能力 B-2 补（#25）：逐轮「本轮对话总结」持久化（与 agent_activity 同源 SQLite，刷新可回放）。
+    // Agent 执行过程（agent_activity）已在 #4/#14 落库；但「本轮对话总结」此前仅存前端内存，
+    // 刷新即丢。此处用独立表按 (session_id, message_id) 存结构化 TaskSummary JSON，
+    // 刷新时由前端 activity.load 一并回放写入 taskStore.roundSummaries。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS round_summaries (
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, message_id)
+      );
     `);
 
     // 嵌套步骤 + 深度思考/总结 + 二次确认字段（版本化幂等迁移）
@@ -376,6 +421,25 @@ export class SessionManager {
     `);
     try {
       this.db.exec(`CREATE INDEX IF NOT EXISTS idx_user_preferences_cat ON user_preferences(category)`);
+    } catch { /* ignore */ }
+
+    // 用户画像结构化表（记忆根因修复）：不依赖 embedding 的持久化真相源。
+    // 此前画像只写入向量集合 user_profile，一旦 embedding 不可用（如 Ollama 无 /v1/embeddings、
+    // 或 apiKey 失效）写入即被静默吞掉 → 记忆永久为空（"暂无记忆"）。改为结构化 SQLite 作为主存储，
+    // 向量集合仅作语义检索增强；结构化写入始终成功，记忆即可见、可召回。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS user_profile (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'preference',
+        text TEXT NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        UNIQUE(kind, text)
+      )
+    `);
+    try {
+      this.db.exec(`CREATE INDEX IF NOT EXISTS idx_user_profile_seen ON user_profile(last_seen_at)`);
     } catch { /* ignore */ }
   }
 
@@ -1156,12 +1220,15 @@ export class SessionManager {
   /**
    * 查询某「工具名 + 风险类」的未过期授权缓存（§4.8.2）。
    *
+   * 注意：授权按「工具名 + 风险类」全局生效（表 UNIQUE 约束即如此），不绑定 session_id，
+   * 因此跨会话/重启后同类命令不再重复询问。sessionId 参数保留仅为兼容旧调用，不再参与命中。
+   *
    * @returns 命中则返回记录，否则 null（需重新确认）
    */
   getTrustGrant(
     toolName: string,
     riskClass: string,
-    sessionId: string,
+    sessionId?: string,
   ): {
     id: string;
     sessionId: string;
@@ -1174,11 +1241,11 @@ export class SessionManager {
       .prepare(
         `
       SELECT * FROM trust_grants
-      WHERE session_id = ? AND tool_name = ? AND risk_class = ? AND (expires_at IS NULL OR expires_at > ?)
+      WHERE tool_name = ? AND risk_class = ? AND (expires_at IS NULL OR expires_at > ?)
       ORDER BY granted_at DESC LIMIT 1
     `,
       )
-      .get(sessionId, toolName, riskClass, new Date().toISOString()) as any;
+      .get(toolName, riskClass, new Date().toISOString()) as any;
     if (!row) return null;
     return {
       id: row.id,
@@ -1192,21 +1259,22 @@ export class SessionManager {
 
   /**
    * 删除一条授权缓存 / 信任档案（§4.8.2「收回」）：用户在前端主动撤销对某「工具名+风险类」的记住授权。
+   * sessionId 参数保留兼容，不再参与命中（授权全局生效）。
    */
-  deleteTrustGrant(sessionId: string, toolName: string, riskClass: string): void {
+  deleteTrustGrant(sessionId: string | undefined, toolName: string, riskClass: string): void {
     this.db
       .prepare(
         `
-      DELETE FROM trust_grants WHERE session_id = ? AND tool_name = ? AND risk_class = ?
+      DELETE FROM trust_grants WHERE tool_name = ? AND risk_class = ?
     `,
       )
-      .run(sessionId, toolName, riskClass);
+      .run(toolName, riskClass);
   }
 
   /**
-   * 列出本会话全部授权缓存（§4.8.2「信任管理」面板用）。
+   * 列出全部授权缓存（§4.8.2「信任管理」面板用）。授权全局生效，故返回全表。
    */
-  listTrustGrants(sessionId: string): Array<{
+  listTrustGrants(sessionId?: string): Array<{
     id: string;
     toolName: string;
     riskClass: string;
@@ -1216,10 +1284,10 @@ export class SessionManager {
     const rows = this.db
       .prepare(
         `
-      SELECT * FROM trust_grants WHERE session_id = ? ORDER BY granted_at DESC
+      SELECT * FROM trust_grants ORDER BY granted_at DESC
     `,
       )
-      .all(sessionId) as any[];
+      .all() as any[];
     return rows.map((row) => ({
       id: row.id,
       toolName: row.tool_name,
@@ -1552,6 +1620,102 @@ export class SessionManager {
   }
 
   // ============================================================
+  // 用户画像结构化存储（记忆根因修复 §问题6）：不依赖 embedding 的持久化真相源
+  // ============================================================
+
+  /**
+   * 写入一条用户画像（结构化 SQLite，永远可用，不依赖 embedding）。
+   *
+   * 与向量集合（user_profile）双写：此处是「记忆是否真实留存」的真相源，
+   * 即使 embedding 不可用，记忆也能写入、能被面板展示、能在注入时召回。
+   * 以 (kind, text) 唯一键做幂等 upsert，重复画像只刷新 last_seen_at，避免记忆膨胀。
+   *
+   * @throws 结构化落库失败（不再静默吞掉）以暴露问题
+   */
+  saveUserProfileEntry(rec: { kind: UserProfileEntry["kind"] | string; text: string; sessionId?: string }): void {
+    const text = (rec.text || "").trim();
+    if (!text) return;
+    const kind = rec.kind || "preference";
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `
+      INSERT INTO user_profile (id, kind, text, session_id, created_at, last_seen_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(kind, text) DO UPDATE SET last_seen_at = excluded.last_seen_at
+    `,
+      )
+      .run(
+        `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        kind,
+        text,
+        rec.sessionId || "",
+        now,
+        now,
+      );
+  }
+
+  /** 列出全部用户画像条目（记忆面板展示用，按最近出现时间倒序）。 */
+  listUserProfileEntries(limit = 500): Array<{
+    id: string;
+    kind: string;
+    text: string;
+    sessionId: string;
+    createdAt: string;
+    lastSeenAt: string;
+  }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM user_profile ORDER BY last_seen_at DESC LIMIT ?`)
+      .all(limit) as any[];
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      text: r.text,
+      sessionId: r.session_id,
+      createdAt: r.created_at,
+      lastSeenAt: r.last_seen_at,
+    }));
+  }
+
+  /** 删除一条用户画像（记忆面板「逐条删除」用）。 */
+  deleteUserProfileEntry(id: string): void {
+    this.db.prepare(`DELETE FROM user_profile WHERE id = ?`).run(id);
+  }
+
+  /** 清空全部用户画像（记忆重置用）。 */
+  clearUserProfileEntries(): void {
+    this.db.prepare(`DELETE FROM user_profile`).run();
+  }
+
+  /**
+   * 无 embedding 时的兜底语义检索：关键词包含/子串匹配（不依赖向量）。
+   * 用于在向量集合不可用时仍能召回相关记忆注入 system prompt。
+   */
+  searchUserProfileEntries(query: string, topK = 3): Array<{ id: string; kind: string; text: string; score: number }> {
+    const q = (query || "").trim().toLowerCase();
+    if (!q) return [];
+    const rows = this.db
+      .prepare(`SELECT id, kind, text FROM user_profile ORDER BY last_seen_at DESC`)
+      .all() as any[];
+    return rows
+      .map((r) => {
+        const t = (r.text as string).toLowerCase();
+        let score = 0;
+        if (t.includes(q)) {
+          score = 1;
+        } else {
+          const terms = q.split(/[\s,，。、；;:：!！?？]+/).filter(Boolean);
+          const hits = terms.filter((term) => term && t.includes(term)).length;
+          if (hits > 0 && terms.length > 0) score = hits / terms.length;
+        }
+        return { id: r.id, kind: r.kind, text: r.text, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+  }
+
+  // ============================================================
   // 用量统计（P0 / §10.7）：token 与成本持久化 + 聚合查询
   // ============================================================
 
@@ -1647,6 +1811,291 @@ export class SessionManager {
       return [];
     }
   }
+
+  // ===================== 能力 B：Agent 循环轨迹（agent_trace 表） =====================
+
+  /**
+   * 追加一条能力 B 轨迹（已脱敏）。
+   *
+   * 由 AgentService 在收到 `trace` 事件时调用，将完整 entry 以 JSON 落库，
+   * 同时按 kind / turn / ts 冗余列方便后续筛选与排序。
+   *
+   * @param entry 完整 TraceEntry（含 id / sessionId / ts，已在 AgentLoop 侧组装）
+   */
+  appendTrace(entry: TraceEntry): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO agent_trace (id, session_id, turn, step_id, kind, ts, entry_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          entry.id,
+          entry.sessionId,
+          entry.turn || 0,
+          entry.stepId ?? null,
+          entry.kind,
+          entry.ts,
+          JSON.stringify(entry),
+        );
+    } catch {
+      /* 轨迹落库失败不致命，不影响主流程 */
+    }
+  }
+
+  /**
+   * 查询某会话的全部能力 B 轨迹（按时间升序，= 完整 Agent 循环回放序列）。
+   *
+   * @param sessionId 会话 ID
+   * @returns TraceEntry[]（含全部四类 kind）
+   */
+  getTrace(sessionId: string): TraceEntry[] {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT entry_json FROM agent_trace WHERE session_id = ? ORDER BY ts ASC, turn ASC`,
+        )
+        .all(sessionId) as any[];
+      return rows.map((r) => JSON.parse(r.entry_json) as TraceEntry);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 分页查询某会话的能力 B 轨迹（按时间升序）。
+   *
+   * @param sessionId 会话 ID
+   * @param kind 可选按 kind 过滤（context / llm_request / llm_response / tool）
+   * @param limit 每页条数（默认 200）
+   * @param offset 偏移（默认 0）
+   * @returns TraceEntry[]
+   */
+  getTracePage(
+    sessionId: string,
+    kind?: string,
+    limit = 200,
+    offset = 0,
+  ): TraceEntry[] {
+    try {
+      const rows = kind
+        ? (this.db
+            .prepare(
+              `SELECT entry_json FROM agent_trace WHERE session_id = ? AND kind = ?
+               ORDER BY ts ASC, turn ASC LIMIT ? OFFSET ?`,
+            )
+            .all(sessionId, kind, limit, offset) as any[])
+        : (this.db
+            .prepare(
+              `SELECT entry_json FROM agent_trace WHERE session_id = ?
+               ORDER BY ts ASC, turn ASC LIMIT ? OFFSET ?`,
+            )
+            .all(sessionId, limit, offset) as any[]);
+      return rows.map((r) => JSON.parse(r.entry_json) as TraceEntry);
+    } catch {
+      return [];
+    }
+  }
+
+  // ===================== 能力 B-2：Agent 执行流（agent_activity 表，前端「Agent 执行过程」可读时间线） =====================
+
+  /**
+   * 落库某条 assistant 消息的执行流（有序段序列）。由前端在轮次终态收敛时 POST 到
+   * POST /api/stats/activity，server 转调本方法。主键 (session_id, message_id)，
+   * 同一轮重复落库以最新一次为准（INSERT OR REPLACE）。
+   *
+   * @param sessionId 会话 ID
+   * @param messageId assistant 消息 ID（全局唯一，作为执行流归类键）
+   * @param segments 有序执行段数组（ExecSeg[]，已脱敏；超大文件段由前端裁剪）
+   */
+  saveActivity(sessionId: string, messageId: string, segments: unknown[]): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO agent_activity (session_id, message_id, segments_json, updated_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(sessionId, messageId, JSON.stringify(segments), new Date().toISOString());
+    } catch {
+      /* 执行流落库失败不致命，不影响主流程 */
+    }
+  }
+
+  /**
+   * 查询某会话的全部执行流，按 message_id 归并回 { [messageId]: segments[] }。
+   * 供前端刷新时回放（GET /api/stats/activity），与右侧 agent_trace 回放（loadTrace）同机制。
+   *
+   * @param sessionId 会话 ID
+   * @returns Record<messageId, 段序列>
+   */
+  getActivity(sessionId: string): Record<string, unknown[]> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT message_id, segments_json FROM agent_activity WHERE session_id = ? ORDER BY updated_at ASC`,
+        )
+        .all(sessionId) as any[];
+      const out: Record<string, unknown[]> = {};
+      for (const r of rows) {
+        try {
+          out[r.message_id] = JSON.parse(r.segments_json);
+        } catch {
+          /* 跳过损坏行，避免整体回放失败 */
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * 落库某条 assistant 消息的「本轮对话总结」(结构化 TaskSummary JSON)。
+   * 主键 (session_id, message_id)，与 agent_activity 同源；轮末收敛时由前端 POST 落库。
+   * 解决 #25：刷新后「本轮对话总结」卡片丢失（此前仅存前端内存）。
+   *
+   * @param sessionId 会话 ID
+   * @param messageId assistant 消息 ID（全局唯一，作为归类键）
+   * @param summary 结构化 TaskSummary（已 JSON 序列化前的对象）
+   */
+  saveRoundSummary(sessionId: string, messageId: string, summary: unknown): void {
+    try {
+      if (!sessionId || !messageId || summary == null) return;
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO round_summaries (session_id, message_id, summary_json, updated_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(sessionId, messageId, JSON.stringify(summary), new Date().toISOString());
+    } catch {
+      /* 总结落库失败不致命，不影响主流程 */
+    }
+  }
+
+  /**
+   * 查询某会话的全部逐轮总结，按 message_id 归并回 { [messageId]: TaskSummary }。
+   * 供前端刷新时回放写入 taskStore.roundSummaries（#25）。
+   *
+   * @param sessionId 会话 ID
+   * @returns Record<messageId, 结构化总结 JSON>
+   */
+  getRoundSummaries(sessionId: string): Record<string, unknown> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT message_id, summary_json FROM round_summaries WHERE session_id = ? ORDER BY updated_at ASC`,
+        )
+        .all(sessionId) as any[];
+      const out: Record<string, unknown> = {};
+      for (const r of rows) {
+        try {
+          out[r.message_id] = JSON.parse(r.summary_json);
+        } catch {
+          /* 跳过损坏行 */
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  // ===================== 能力 C 层2：Token 统计聚合（usage_stats 权威源） =====================
+
+  /**
+   * 单会话 Token 统计聚合（能力 C 层2，§4.4）。
+   *
+   * token 与成本取自 usage_stats（按 (session_id, model) 已增量累加的权威源）；
+   * turns / llmCalls / toolCalls 取自 agent_trace（llm_response / tool 两类计数，提供「轮次/调用次数」视角）。
+   *
+   * @param sessionId 会话 ID
+   * @returns SessionTokenStat
+   */
+  getSessionTokenStats(sessionId: string): SessionTokenStat {
+    const empty: SessionTokenStat = {
+      sessionId,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      turns: 0,
+      llmCalls: 0,
+      toolCalls: 0,
+      costUsd: 0,
+    };
+    try {
+      const usage = this.db
+        .prepare(
+          `SELECT COALESCE(SUM(prompt_tokens),0) AS p, COALESCE(SUM(completion_tokens),0) AS c,
+                  COALESCE(SUM(total_tokens),0) AS t, COALESCE(SUM(cost_usd),0) AS cost
+           FROM usage_stats WHERE session_id = ?`,
+        )
+        .get(sessionId) as any;
+      const trace = this.db
+        .prepare(
+          `SELECT kind, COUNT(*) AS cnt FROM agent_trace WHERE session_id = ? GROUP BY kind`,
+        )
+        .all(sessionId) as any[];
+      const traceMap = Object.fromEntries(trace.map((r) => [r.kind, r.cnt]));
+      return {
+        sessionId,
+        promptTokens: usage.p || 0,
+        completionTokens: usage.c || 0,
+        totalTokens: usage.t || 0,
+        turns: traceMap.llm_response || 0,
+        llmCalls: traceMap.llm_response || 0,
+        toolCalls: traceMap.tool || 0,
+        costUsd: usage.cost || 0,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  /**
+   * 跨所有会话的 Token 统计聚合（能力 C 层2，§4.4）。
+   *
+   * @returns TotalTokenStat
+   */
+  getTotalTokenStats(): TotalTokenStat {
+    const empty: TotalTokenStat = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      sessions: 0,
+      turns: 0,
+      llmCalls: 0,
+      toolCalls: 0,
+      costUsd: 0,
+    };
+    try {
+      const usage = this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT session_id) AS s,
+                  COALESCE(SUM(prompt_tokens),0) AS p, COALESCE(SUM(completion_tokens),0) AS c,
+                  COALESCE(SUM(total_tokens),0) AS t, COALESCE(SUM(cost_usd),0) AS cost
+           FROM usage_stats`,
+        )
+        .get() as any;
+      const trace = this.db
+        .prepare(
+          `SELECT kind, COUNT(*) AS cnt FROM agent_trace GROUP BY kind`,
+        )
+        .all() as any[];
+      const traceMap = Object.fromEntries(trace.map((r) => [r.kind, r.cnt]));
+      return {
+        promptTokens: usage.p || 0,
+        completionTokens: usage.c || 0,
+        totalTokens: usage.t || 0,
+        sessions: usage.s || 0,
+        turns: traceMap.llm_response || 0,
+        llmCalls: traceMap.llm_response || 0,
+        toolCalls: traceMap.tool || 0,
+        costUsd: usage.cost || 0,
+      };
+    } catch {
+      return empty;
+    }
+  }
 }
 
 /**
@@ -1654,7 +2103,7 @@ export class SessionManager {
  *
  * `_sessionManager` 是模块顶层变量，整个 Node 进程只实例化一次 SessionManager
  * （含一个 better-sqlite3 连接）。后续调用直接返回同一实例——避免重复打开
- * sessions.db 连接、保证 WAL 模式下读写视图一致。首次创建时确保 ~/.ai-coding-tool 目录存在。
+ * sessions.db 连接、保证 WAL 模式下读写视图一致。首次创建时确保 ~/.mofang 目录存在。
  */
 let _sessionManager: SessionManager | null = null;
 
