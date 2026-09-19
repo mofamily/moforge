@@ -5,13 +5,16 @@ import java.nio.file.Paths;
 
 /**
  * 路径安全守卫：确保工具只能访问工作区根目录以内，防止越权读写（对齐 TS 端 F1 路径防护）。
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
 public final class PathGuard {
 
+    /**
+     * Path Guard。
+     */
     private PathGuard() {
     }
 

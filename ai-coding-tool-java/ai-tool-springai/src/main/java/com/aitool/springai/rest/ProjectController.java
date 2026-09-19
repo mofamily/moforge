@@ -1,15 +1,11 @@
 package com.aitool.springai.rest;
 
 import com.aitool.springai.config.ConfigService;
+import com.aitool.springai.config.impl.ConfigServiceImpl;
 import com.aitool.springai.tools.PathGuard;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,27 +19,42 @@ import java.util.Set;
  * 项目 / 文件 / 目录接口（对齐 Python deepagent app/routes/project.py 与前端契约）。
  * <p>所有文件操作都经 {@link PathGuard#resolveWithinRoot} 做路径穿越防护（等价 TS 端 F1 修复）。
  * workspaceId → 物理根目录：优先取 WorkspaceInfo.path，否则回退默认工作目录。</p>
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
+
 @RestController
 @RequestMapping("/api/project")
 public class ProjectController {
 
-    /** 目录树构建时默认忽略的目录名集合（不展开、不列出）。 */
+    /**
+     * 目录树构建时默认忽略的目录名集合（不展开、不列出）。
+     */
     private static final Set<String> DEFAULT_IGNORE_DIRS = Set.of(
             ".git", "node_modules", "__pycache__", ".venv", "venv",
             ".idea", ".vscode", "dist", "build", "target", ".workbuddy");
-    /** 目录树最大展开深度（防止过深）。 */
+    /**
+     * 目录树最大展开深度（防止过深）。
+     */
     private static final int MAX_TREE_DEPTH = 4;
 
-    /** 配置服务：读取默认工作区根。 */
+    /**
+     * 配置服务：读取默认工作区根。
+     */
     private final ConfigService configService;
-    /** 工作区服务：按 workspaceId 解析物理根目录。 */
+    /**
+     * 工作区服务：按 workspaceId 解析物理根目录。
+     */
     private final WorkspaceService workspaceService;
 
+    /**
+     * Project Controller。
+     *
+     * @param configService    config Service
+     * @param workspaceService workspace Service
+     */
     public ProjectController(ConfigService configService, WorkspaceService workspaceService) {
         this.configService = configService;
         this.workspaceService = workspaceService;
@@ -58,7 +69,7 @@ public class ProjectController {
      */
     private Path resolveRoot(String workspaceId) {
         if (workspaceId != null && !workspaceId.isBlank()) {
-            WorkspaceService.WorkspaceInfo w = workspaceService.get(workspaceId);
+            WorkspaceInfo w = workspaceService.get(workspaceId);
             if (w != null && w.path != null && !w.path.isBlank()) {
                 return Paths.get(w.path).toAbsolutePath().normalize();
             }
@@ -67,7 +78,7 @@ public class ProjectController {
         if (cfg != null && !cfg.isBlank()) {
             return Paths.get(cfg).toAbsolutePath().normalize();
         }
-        return Paths.get(ConfigService.expandHome("~/ai-coding-tool-workspace")).toAbsolutePath().normalize();
+        return Paths.get(ConfigServiceImpl.expandHome("~/ai-coding-tool-workspace")).toAbsolutePath().normalize();
     }
 
     /**
@@ -91,7 +102,7 @@ public class ProjectController {
      */
     @PostMapping("/init")
     public Map<String, Object> init(@RequestParam(required = false) String workspaceId,
-                                   @RequestParam(required = false) String path) {
+                                    @RequestParam(required = false) String path) {
         Path root = (path != null && !path.isBlank()) ? Paths.get(path).toAbsolutePath().normalize() : resolveRoot(workspaceId);
         String name = root.getFileName() == null ? "workspace" : root.getFileName().toString();
         String type = Files.isDirectory(root) ? "directory" : "unknown";
@@ -191,7 +202,7 @@ public class ProjectController {
      */
     @GetMapping("/dirs")
     public Map<String, Object> dirs(@RequestParam(required = false) String path,
-                                   @RequestParam(required = false) String workspaceId) {
+                                    @RequestParam(required = false) String workspaceId) {
         Path root = resolveRoot(workspaceId);
         Path base;
         try {
@@ -208,12 +219,12 @@ public class ProjectController {
                     .filter(Files::isDirectory)
                     .forEach(d -> dirs.add(Map.of(
                             "name", d.getFileName().toString(),
-                            "path", root.relativize(d).toString().replace(java.io.File.separator, "/"))));
+                            "path", root.relativize(d).toString().replace(File.separator, "/"))));
         } catch (IOException ignored) {
             // 跳过
         }
-        String parent = base.equals(root) ? "" : root.relativize(base.getParent()).toString().replace(java.io.File.separator, "/");
-        String current = root.relativize(base).toString().replace(java.io.File.separator, "/");
+        String parent = base.equals(root) ? "" : root.relativize(base.getParent()).toString().replace(File.separator, "/");
+        String current = root.relativize(base).toString().replace(File.separator, "/");
         return Map.of("dirs", dirs, "parent", parent, "current", current);
     }
 
@@ -239,23 +250,12 @@ public class ProjectController {
                 return Map.of("ok", false, "error", "already exists");
             }
             Files.createDirectories(newPath);
-            return Map.of("path", root.relativize(newPath).toString().replace(java.io.File.separator, "/"), "ok", true);
+            return Map.of("path", root.relativize(newPath).toString().replace(File.separator, "/"), "ok", true);
         } catch (SecurityException se) {
             return Map.of("ok", false, "error", "path traversal denied");
         } catch (IOException e) {
             return Map.of("ok", false, "error", e.getMessage());
         }
-    }
-
-    // ===== 目录树构建（对齐 deepagent list_tree 节点形状） =====
-
-    /** 前端文件树节点：目录含 children，文件不含。 */
-    public static class TreeNode {
-        public String path;
-        public String name;
-        public String type;
-        public boolean expanded;
-        public List<TreeNode> children;
     }
 
     /**

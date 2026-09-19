@@ -2,29 +2,33 @@ package com.aitool.springai.rest;
 
 import com.aitool.springai.config.AppConfig;
 import com.aitool.springai.config.ConfigService;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
 
 /**
  * 配置接口：与 ai-tool-core / Python deepagent 共享 {@code ~/.ai-coding-tool/config.json}。
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
+
 @RestController
 @RequestMapping("/api")
 public class ConfigController {
 
-    /** 配置服务：读取/保存 config.json。 */
+    /**
+     * 配置服务：读取/保存 config.json。
+     */
     private final ConfigService configService;
 
+    /**
+     * Config Controller。
+     *
+     * @param configService config Service
+     */
     public ConfigController(ConfigService configService) {
         this.configService = configService;
     }

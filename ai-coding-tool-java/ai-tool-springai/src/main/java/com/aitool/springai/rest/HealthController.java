@@ -8,11 +8,11 @@ import java.util.Map;
 
 /**
  * 健康检查：始终开放（对齐 deepagent /api/health）。
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
 @RestController
 public class HealthController {
 

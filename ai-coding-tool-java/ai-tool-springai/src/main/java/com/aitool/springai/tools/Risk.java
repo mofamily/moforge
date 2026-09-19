@@ -7,11 +7,11 @@ package com.aitool.springai.tools;
  *   <li>{@link #RISKY}：会修改状态，需规划层确认后执行（如写文件）。</li>
  *   <li>{@link #DANGEROUS}：可能执行命令/破坏，需 HITL 授权门（如 run_command）。</li>
  * </ul>
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
 public enum Risk {
     SAFE,
     RISKY,

@@ -1,30 +1,32 @@
 package com.aitool.springai.rest;
 
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.Map;
 
 /**
  * 工作区 CRUD（对齐 deepagent /api/workspaces）。
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
+
 @RestController
 @RequestMapping("/api/workspaces")
 public class WorkspaceController {
 
-    /** 工作区服务：CRUD 并持久化工作区清单。 */
+    /**
+     * 工作区服务：CRUD 并持久化工作区清单。
+     */
     private final WorkspaceService workspaceService;
 
+    /**
+     * Workspace Controller。
+     *
+     * @param workspaceService workspace Service
+     */
     public WorkspaceController(WorkspaceService workspaceService) {
         this.workspaceService = workspaceService;
     }
@@ -35,7 +37,7 @@ public class WorkspaceController {
      * @return 工作区信息列表
      */
     @GetMapping
-    public java.util.List<WorkspaceService.WorkspaceInfo> list() {
+    public List<WorkspaceInfo> list() {
         return workspaceService.list();
     }
 
@@ -47,7 +49,7 @@ public class WorkspaceController {
      * @return 新建的工作区信息
      */
     @PostMapping
-    public WorkspaceService.WorkspaceInfo create(@RequestParam String name, @RequestParam String path) {
+    public WorkspaceInfo create(@RequestParam String name, @RequestParam String path) {
         return workspaceService.create(name, path);
     }
 
@@ -58,7 +60,7 @@ public class WorkspaceController {
      * @return 工作区信息（不存在返回 null）
      */
     @GetMapping("/{id}")
-    public WorkspaceService.WorkspaceInfo get(@PathVariable String id) {
+    public WorkspaceInfo get(@PathVariable String id) {
         return workspaceService.get(id);
     }
 
@@ -71,9 +73,9 @@ public class WorkspaceController {
      * @return 更新后的工作区信息（不存在返回 null）
      */
     @PutMapping("/{id}")
-    public WorkspaceService.WorkspaceInfo update(@PathVariable String id,
-                                                 @RequestParam(required = false) String name,
-                                                 @RequestParam(required = false) String path) {
+    public WorkspaceInfo update(@PathVariable String id,
+                                @RequestParam(required = false) String name,
+                                @RequestParam(required = false) String path) {
         return workspaceService.update(id, name, path);
     }
 

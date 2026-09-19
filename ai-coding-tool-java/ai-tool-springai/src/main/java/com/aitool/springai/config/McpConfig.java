@@ -5,6 +5,7 @@ import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
+import io.modelcontextprotocol.json.McpJsonMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
@@ -23,19 +24,29 @@ import java.util.Map;
  * <p>读取 {@code config.json#mcpServers} 中 enabled 的 server，用 Spring AI 原生 MCP client（stdio 传输）
  * 连接，并把远程工具暴露为 {@link ToolCallbackProvider}，供 {@code ReactAgentFactory} 注入 Agent。
  * 没有任何 enabled server 时返回一个空 provider（不影响主链路）。</p>
- 
+ *
  * @author jizhen
  * @CreateDate: 2026/9/10 00:48
  * @Version: 1.0
-*/
+ */
 @Configuration
 public class McpConfig {
+    /**
+     * 日志记录器。
+     */
 
     private static final Logger log = LoggerFactory.getLogger(McpConfig.class);
 
-    /** 配置服务：读取 config.json 中的 mcpServers 列表。 */
+    /**
+     * 配置服务：读取 config.json 中的 mcpServers 列表。
+     */
     private final ConfigService configService;
 
+    /**
+     * Mcp Config。
+     *
+     * @param configService config Service
+     */
     public McpConfig(ConfigService configService) {
         this.configService = configService;
     }
@@ -59,7 +70,7 @@ public class McpConfig {
                         .args(s.getArgs() == null ? List.of() : s.getArgs())
                         .env(s.getEnv() == null ? Map.of() : s.getEnv())
                         .build();
-                StdioClientTransport transport = new StdioClientTransport(params);
+                StdioClientTransport transport = new StdioClientTransport(params, McpJsonMapper.createDefault());
                 McpSyncClient client = McpClient.sync(transport)
                         .requestTimeout(Duration.ofSeconds(30))
                         .build();
