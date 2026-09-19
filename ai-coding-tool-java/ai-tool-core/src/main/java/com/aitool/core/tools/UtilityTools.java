@@ -2,9 +2,14 @@ package com.aitool.core.tools;
 
 import com.aitool.core.model.*;
 
-import java.io.*;
-import java.net.*;
-import java.util.*;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 环境探测与预览工具集 — 提供运行时环境检查与本地端口预览能力。
@@ -13,6 +18,10 @@ import java.util.*;
  * - env_check: 检查 OS、各类运行时版本、GPU、磁盘、监听端口等
  * - preview:   为本地端口请求一个可公开访问的预览 URL
  * 两者均为只读探测，风险 SAFE，无需用户批准。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class UtilityTools {
 
@@ -28,34 +37,76 @@ public class UtilityTools {
     // ================================================================
     // env_check
     // ================================================================
+
     /**
      * 创建 env_check 工具：检查运行时环境（OS、Node/Python/Java/Go/Rust/Docker、GPU、磁盘、端口等）。风险 SAFE。
      *
      * @return env_check 工具实例
      */
     public static Tool envCheck() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "env_check",
-                    "Check runtime environment: OS, Node.js, Python, Java, Go, Rust, Docker, GPU, ports, memory, disk.",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "items", Map.of(
-                                "type", "array",
-                                "description", "Items to check: os, node, python, java, go, rust, docker, gpu, ports, memory, disk",
-                                "items", Map.of("type", "string")
-                            )
+                        "env_check",
+                        "Check runtime environment: OS, Node.js, Python, Java, Go, Rust, Docker, GPU, ports, memory, disk.",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "items", Map.of(
+                                                "type", "array",
+                                                "description", "Items to check: os, node, python, java, go, rust, docker, gpu, ports, memory, disk",
+                                                "items", Map.of("type", "string")
+                                        )
+                                )
                         )
-                    )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @SuppressWarnings("unchecked")
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 List<String> items = (List<String>) params.get("items");
                 if (items == null) items = List.of("os", "node", "ports");
@@ -69,17 +120,27 @@ public class UtilityTools {
                     lines.add("Memory: " + (total / 1024 / 1024 / 1024) + "GB total, " + (free / 1024 / 1024) + "MB free");
                 }
 
-                record Check(String key, String label, String cmd) {}
+                /**
+                 * 校验。
+                 *
+                 * @param key key
+                 * @param label label
+                 * @param cmd cmd
+                 *
+                 * @return 执行结果
+                 */
+                record Check(String key, String label, String cmd) {
+                }
 
                 List<Check> checks = List.of(
-                    new Check("node", "Node.js", "node --version 2>/dev/null || echo -"),
-                    new Check("python", "Python", "python3 --version 2>/dev/null || python --version 2>/dev/null || echo -"),
-                    new Check("java", "Java", "java -version 2>&1 | head -1 || echo -"),
-                    new Check("go", "Go", "go version 2>/dev/null || echo -"),
-                    new Check("rust", "Rust", "rustc --version 2>/dev/null || echo -"),
-                    new Check("docker", "Docker", "docker --version 2>/dev/null || echo -"),
-                    new Check("gpu", "GPU", "nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || echo -"),
-                    new Check("disk", "Disk", "df -h / | tail -1")
+                        new Check("node", "Node.js", "node --version 2>/dev/null || echo -"),
+                        new Check("python", "Python", "python3 --version 2>/dev/null || python --version 2>/dev/null || echo -"),
+                        new Check("java", "Java", "java -version 2>&1 | head -1 || echo -"),
+                        new Check("go", "Go", "go version 2>/dev/null || echo -"),
+                        new Check("rust", "Rust", "rustc --version 2>/dev/null || echo -"),
+                        new Check("docker", "Docker", "docker --version 2>/dev/null || echo -"),
+                        new Check("gpu", "GPU", "nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || echo -"),
+                        new Check("disk", "Disk", "df -h / | tail -1")
                 );
 
                 for (Check c : checks) {
@@ -91,7 +152,9 @@ public class UtilityTools {
                             lines.add(c.label + ": " + (line != null ? line.trim() : "N/A"));
                         }
                         p.waitFor();
-                    } catch (Exception e) { lines.add(c.label + ": N/A"); }
+                    } catch (Exception e) {
+                        lines.add(c.label + ": N/A");
+                    }
                 }
 
                 if (items.contains("ports")) {
@@ -106,7 +169,9 @@ public class UtilityTools {
                             }
                             lines.add("Listening ports: " + (ports.length() > 0 ? ports : "none"));
                         }
-                    } catch (Exception e) { lines.add("Listening ports: N/A"); }
+                    } catch (Exception e) {
+                        lines.add("Listening ports: N/A");
+                    }
                 }
 
                 return new ToolResult(true, String.join("\n", lines), null);
@@ -117,30 +182,72 @@ public class UtilityTools {
     // ================================================================
     // preview
     // ================================================================
+
     /**
      * 创建 preview 工具：为本地端口请求一个可公开访问的预览 URL（需先以 background_terminal 启动服务）。风险 SAFE。
      *
      * @return preview 工具实例
      */
     public static Tool preview() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "preview",
-                    "Request a publicly accessible preview URL for a local port. Use after starting a dev server with background_terminal.",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "port", Map.of("type", "number", "description", "Local port number (1-65535)")
-                        ),
-                        "required", List.of("port")
-                    )
+                        "preview",
+                        "Request a publicly accessible preview URL for a local port. Use after starting a dev server with background_terminal.",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "port", Map.of("type", "number", "description", "Local port number (1-65535)")
+                                ),
+                                "required", List.of("port")
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 int port = ((Number) params.get("port")).intValue();
                 // 端口范围校验：仅允许 1–65535 的合法 TCP 端口，避免越界或异常端口
