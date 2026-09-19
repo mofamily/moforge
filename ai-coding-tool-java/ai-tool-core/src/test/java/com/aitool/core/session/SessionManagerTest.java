@@ -1,8 +1,9 @@
 package com.aitool.core.session;
 
 import com.aitool.core.model.Message;
-import org.junit.jupiter.api.*;
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,22 +12,60 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 会话管理器单元测试。
+ * <p>
+ * 覆盖会话 ID 唯一性、会话写入与重载，以及临时测试库清理等场景。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
+ */
 class SessionManagerTest {
+    /**
+     * TEST_DB。
+     */
 
     private static final Path TEST_DB = Path.of("/tmp/java-test-sessions.db");
+    /**
+     * 被测会话管理器实例（SessionManager），每个用例复用
+     */
     private SessionManager sm;
 
     @BeforeEach
+
+    /**
+     * set Up。
+     *
+     * @return 无返回值
+     */
     void setUp() {
-        sm = new SessionManager(TEST_DB.toString());
+        this.sm = new SessionManager(TEST_DB.toString());
     }
 
     @AfterEach
+
+    /**
+     * tear Down。
+     *
+     * @return 无返回值
+     */
     void tearDown() {
-        try { Files.deleteIfExists(TEST_DB); } catch (IOException ignored) { }
+        try {
+            Files.deleteIfExists(TEST_DB);
+        } catch (IOException ignored) {
+        }
     }
 
     @Test
+
+    /**
+     * generate Id Produces Unique Ids。
+     *
+     * @return 无返回值
+     */
     void generateIdProducesUniqueIds() throws InterruptedException {
         String id1 = sm.generateId();
         Thread.sleep(1100); // ensure different time segments
@@ -37,11 +76,17 @@ class SessionManagerTest {
     }
 
     @Test
+
+    /**
+     * save And Load Session。
+     *
+     * @return 无返回值
+     */
     void saveAndLoadSession() throws SQLException {
         String id = sm.generateId();
         List<Message> msgs = List.of(
-            new Message("user", "hello", null, null),
-            new Message("assistant", "hi there", null, null)
+                new Message("user", "hello", null, null),
+                new Message("assistant", "hi there", null, null)
         );
         sm.saveSession(id, "Test Session", msgs, "/workspace/test", "test-model");
 
@@ -59,13 +104,19 @@ class SessionManagerTest {
     }
 
     @Test
+
+    /**
+     * save Session Updates Existing。
+     *
+     * @return 无返回值
+     */
     void saveSessionUpdatesExisting() throws SQLException {
         String id = sm.generateId();
         sm.saveSession(id, "Initial", List.of(new Message("user", "msg1", null, null)), "/tmp", "gpt");
         sm.saveSession(id, "Updated", List.of(
-            new Message("user", "msg1", null, null),
-            new Message("assistant", "reply1", null, null),
-            new Message("user", "msg2", null, null)
+                new Message("user", "msg1", null, null),
+                new Message("assistant", "reply1", null, null),
+                new Message("user", "msg2", null, null)
         ), "/tmp", "gpt");
 
         Map<String, Object> meta = sm.getSessionMeta(id);
@@ -75,6 +126,12 @@ class SessionManagerTest {
     }
 
     @Test
+
+    /**
+     * list Sessions。
+     *
+     * @return 无返回值
+     */
     void listSessions() throws SQLException {
         String id1 = sm.generateId();
         sm.saveSession(id1, "Session A", List.of(), "/tmp", "");
@@ -89,6 +146,12 @@ class SessionManagerTest {
     }
 
     @Test
+
+    /**
+     * delete Session。
+     *
+     * @return 无返回值
+     */
     void deleteSession() throws SQLException {
         String id = sm.generateId();
         sm.saveSession(id, "ToDelete", List.of(new Message("user", "test", null, null)), "/tmp", "");
@@ -98,16 +161,28 @@ class SessionManagerTest {
     }
 
     @Test
+
+    /**
+     * delete Non Existent Session Does Not Throw。
+     *
+     * @return 无返回值
+     */
     void deleteNonExistentSessionDoesNotThrow() {
         assertDoesNotThrow(() -> sm.deleteSession("non-existent"));
     }
 
     @Test
+
+    /**
+     * export And Import Session。
+     *
+     * @return 无返回值
+     */
     void exportAndImportSession() throws SQLException {
         String id = sm.generateId();
         sm.saveSession(id, "Export Test", List.of(
-            new Message("user", "what is java", null, null),
-            new Message("assistant", "Java is...", null, null)
+                new Message("user", "what is java", null, null),
+                new Message("assistant", "Java is...", null, null)
         ), "/workspace/java", "claude");
 
         Path exportFile = Path.of("/tmp/java-test-export.json");
@@ -122,10 +197,19 @@ class SessionManagerTest {
         assertEquals("what is java", imported.get(0).content());
 
         assertEquals("Export Test", sm.getSessionMeta(importedId).get("name"));
-        try { Files.deleteIfExists(exportFile); } catch (IOException ignored) { }
+        try {
+            Files.deleteIfExists(exportFile);
+        } catch (IOException ignored) {
+        }
     }
 
     @Test
+
+    /**
+     * import Non Existent File Returns Null。
+     *
+     * @return 无返回值
+     */
     void importNonExistentFileReturnsNull() {
         assertNull(sm.importSession("/tmp/non-existent-file.json"));
     }
