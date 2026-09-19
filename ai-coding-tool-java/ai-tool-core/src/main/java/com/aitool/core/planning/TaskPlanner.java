@@ -2,23 +2,37 @@ package com.aitool.core.planning;
 
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.model.ChatChunk;
-import com.aitool.core.model.Message;
 import com.aitool.core.model.ChatOptions;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aitool.core.model.Message;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 任务规划器 -- 使用 LLM 将任务分解为有序执行步骤。
- *
+ * <p>
  * 对应 TS 端 TaskPlanner，实现相同的 prompting 策略和降级逻辑。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class TaskPlanner {
+    /**
+     * 服务商。
+     */
 
     private final LLMProvider provider;
+    /**
+     * JSON 对象映射器（ObjectMapper），用于结构体的序列化
+     */
     private final ObjectMapper mapper = new ObjectMapper();
 
     /**
@@ -42,27 +56,27 @@ public class TaskPlanner {
      */
     public ExecutionPlan plan(TaskIntent intent) {
         String constraints = intent.getConstraints() != null && !intent.getConstraints().isEmpty()
-            ? String.join(", ", intent.getConstraints()) : "无";
+                ? String.join(", ", intent.getConstraints()) : "无";
 
         String prompt = String.format("""
-            将以下任务分解为有序执行步骤，每个步骤包含:
-            - description: 步骤描述（中文）
-            - 安全等级: "safe"(只读操作/搜索), "caution"(写文件/执行脚本), "danger"(删除文件/系统操作)
-            - complexity: 预估子步骤数(1-10)
-            - dependencies: 依赖的步骤序号列表(从1开始)，无依赖则为空数组
-
-            任务目标: %s
-            约束条件: %s
-
-            以JSON输出（仅输出JSON数组）:
-            [{
-              "index": 1,
-              "description": "步骤描述",
-              "safety": "safe/caution/danger",
-              "complexity": 3,
-              "dependencies": []
-            }]
-            """, intent.getGoal(), constraints);
+                将以下任务分解为有序执行步骤，每个步骤包含:
+                - description: 步骤描述（中文）
+                - 安全等级: "safe"(只读操作/搜索), "caution"(写文件/执行脚本), "danger"(删除文件/系统操作)
+                - complexity: 预估子步骤数(1-10)
+                - dependencies: 依赖的步骤序号列表(从1开始)，无依赖则为空数组
+                
+                任务目标: %s
+                约束条件: %s
+                
+                以JSON输出（仅输出JSON数组）:
+                [{
+                  "index": 1,
+                  "description": "步骤描述",
+                  "safety": "safe/caution/danger",
+                  "complexity": 3,
+                  "dependencies": []
+                }]
+                """, intent.getGoal(), constraints);
 
         try {
             String content = chat(prompt);
@@ -99,11 +113,11 @@ public class TaskPlanner {
                 plan.setSteps(steps);
                 // 把语义化复杂度映射为数值权重：simple=3 / moderate=5 / complex=8
                 plan.setTotalComplexity(steps.stream().mapToInt(s ->
-                    switch (s.getComplexity()) {
-                        case "simple" -> 3;
-                        case "complex" -> 8;
-                        default -> 5;
-                    }).sum());
+                        switch (s.getComplexity()) {
+                            case "simple" -> 3;
+                            case "complex" -> 8;
+                            default -> 5;
+                        }).sum());
                 // 粗估耗时：每步约 5 秒，仅作展示用，不参与执行决策
                 plan.setEstimatedDuration((steps.size() * 5) + "s");
                 return plan;
@@ -186,21 +200,58 @@ public class TaskPlanner {
         CompletableFuture<String> future = new CompletableFuture<>();
         StringBuilder sb = new StringBuilder();
         Flow.Publisher<ChatChunk> publisher = provider.chat(
-            List.of(new Message("user", prompt, null, null)),
-            new ChatOptions(null, 1024, 0.7, null, false)
+                List.of(new Message("user", prompt, null, null)),
+                new ChatOptions(null, 1024, 0.7, null, false)
         );
         publisher.subscribe(new Flow.Subscriber<>() {
+            /**
+             * sub。
+             */
             private Flow.Subscription sub;
-            public void onSubscribe(Flow.Subscription s) { sub = s; sub.request(1); }
+
+            /**
+             * on Subscribe。
+             *
+             * @param s s
+             *
+             * @return 无返回值
+             */
+            public void onSubscribe(Flow.Subscription s) {
+                sub = s;
+                sub.request(1);
+            }
+
+            /**
+             * 执行 onNext 操作。
+             * @param chunk chunk
+             */
             public void onNext(ChatChunk chunk) {
                 if (chunk.content() != null) sb.append(chunk.content());
                 sub.request(1);
             }
-            public void onError(Throwable t) { future.completeExceptionally(t); }
-            public void onComplete() { future.complete(sb.toString()); }
+
+            /**
+             * on Error。
+             *
+             * @param t t
+             *
+             * @return 无返回值
+             */
+            public void onError(Throwable t) {
+                future.completeExceptionally(t);
+            }
+
+            /**
+             * on Complete。
+             *
+             * @return 无返回值
+             */
+            public void onComplete() {
+                future.complete(sb.toString());
+            }
         });
         try {
-            return future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            return future.get(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             return "";
         }

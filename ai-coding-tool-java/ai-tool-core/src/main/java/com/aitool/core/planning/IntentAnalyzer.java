@@ -2,23 +2,36 @@ package com.aitool.core.planning;
 
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.model.ChatChunk;
-import com.aitool.core.model.Message;
 import com.aitool.core.model.ChatOptions;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aitool.core.model.Message;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 意图分析器 -- 使用 LLM 将用户输入分析为结构化任务意图。
- *
+ * <p>
  * 对应 TS 端 IntentAnalyzer，实现相同的 prompting 策略和降级逻辑。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class IntentAnalyzer {
+    /**
+     * 服务商。
+     */
 
     private final LLMProvider provider;
+    /**
+     * JSON 对象映射器（ObjectMapper），用于结构体的序列化
+     */
     private final ObjectMapper mapper = new ObjectMapper();
 
     /**
@@ -74,22 +87,22 @@ public class IntentAnalyzer {
         String ctx = contextText.isEmpty() ? "无" : contextText.toString();
 
         String prompt = String.format("""
-            分析以下用户请求，按JSON格式输出（仅输出JSON，不要其他内容）:
-            {
-              "goal": "一句话描述目标",
-              "scope": {
-                "files": ["涉及的文件路径"],
-                "operations": ["操作类型: read/write/delete/search/run/install"],
-                "riskLevel": "low/medium/high"
-              },
-              "constraints": ["约束条件"],
-              "missingInfo": ["缺少的信息，用户未明确提供"]
-            }
-
-            历史上下文:
-            %s
-
-            用户请求: %s""", ctx, message);
+                分析以下用户请求，按JSON格式输出（仅输出JSON，不要其他内容）:
+                {
+                  "goal": "一句话描述目标",
+                  "scope": {
+                    "files": ["涉及的文件路径"],
+                    "operations": ["操作类型: read/write/delete/search/run/install"],
+                    "riskLevel": "low/medium/high"
+                  },
+                  "constraints": ["约束条件"],
+                  "missingInfo": ["缺少的信息，用户未明确提供"]
+                }
+                
+                历史上下文:
+                %s
+                
+                用户请求: %s""", ctx, message);
 
         try {
             String content = chat(prompt);
@@ -197,22 +210,59 @@ public class IntentAnalyzer {
         CompletableFuture<String> future = new CompletableFuture<>();
         StringBuilder sb = new StringBuilder();
         Flow.Publisher<ChatChunk> publisher = provider.chat(
-            List.of(new Message("user", prompt, null, null)),
-            new ChatOptions(null, 512, 0.7, null, false)
+                List.of(new Message("user", prompt, null, null)),
+                new ChatOptions(null, 512, 0.7, null, false)
         );
         publisher.subscribe(new Flow.Subscriber<>() {
+            /**
+             * sub。
+             */
             private Flow.Subscription sub;
-            public void onSubscribe(Flow.Subscription s) { sub = s; sub.request(1); }
+
+            /**
+             * on Subscribe。
+             *
+             * @param s s
+             *
+             * @return 无返回值
+             */
+            public void onSubscribe(Flow.Subscription s) {
+                sub = s;
+                sub.request(1);
+            }
+
+            /**
+             * 执行 onNext 操作。
+             * @param chunk chunk
+             */
             public void onNext(ChatChunk chunk) {
                 if (chunk.content() != null) sb.append(chunk.content());
                 sub.request(1);
             }
-            public void onError(Throwable t) { future.completeExceptionally(t); }
-            public void onComplete() { future.complete(sb.toString()); }
+
+            /**
+             * on Error。
+             *
+             * @param t t
+             *
+             * @return 无返回值
+             */
+            public void onError(Throwable t) {
+                future.completeExceptionally(t);
+            }
+
+            /**
+             * on Complete。
+             *
+             * @return 无返回值
+             */
+            public void onComplete() {
+                future.complete(sb.toString());
+            }
         });
         try {
             // 30s 硬超时：避免 LLM 卡死导致整个分析流程挂起
-            return future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            return future.get(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             return "";
         }
