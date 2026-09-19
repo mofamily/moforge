@@ -13,16 +13,6 @@
         <span v-if="taskStore.runningStep">当前 {{ taskStore.runningStep.title }}</span>
       </div>
 
-      <!-- 深度思考区（G1，§4.4）：规划理由，默认折叠，运行中可展开 -->
-      <div v-if="planThinking.length" class="thinking-area">
-        <div class="thinking-head" @click="thinkingOpen = !thinkingOpen">
-          <span class="thinking-caret">{{ thinkingOpen ? '▾' : '▸' }}</span>
-          <span class="thinking-title">深度思考</span>
-          <span class="thinking-hint">{{ thinkingOpen ? '收起' : '展开' }}</span>
-        </div>
-        <pre v-if="thinkingOpen" class="thinking-text">{{ planThinkingText }}</pre>
-      </div>
-
       <div v-if="taskStore.paused" class="pause-banner">
         <span class="pause-icon">PAUSED</span>
         <span v-if="taskStore.pauseMessage" class="pause-msg">{{ taskStore.pauseMessage }}</span>
@@ -36,14 +26,19 @@
         </div>
       </div>
 
+      <!-- 顶层拆分任务列表（仅粗粒度）：详细步骤（思考/工具调用）在对话区任务卡内展示，
+           右栏只呈现拆分后的大体步骤清单，避免与对话区重复（用户反馈）。 -->
       <div class="task-list">
-        <!-- P2-2 递归渲染嵌套步骤树：只渲染根步骤，子步骤由 TaskStepNode 按 parentStepId 递归展开 -->
-        <TaskStepNode
-          v-for="root in rootSteps"
+        <div
+          v-for="(root, i) in rootSteps"
           :key="root.id"
-          :step="root"
-          :depth="0"
-        />
+          class="tl-row"
+          :class="`st-${root.status}`"
+        >
+          <span class="tl-index">{{ i + 1 }}</span>
+          <span class="tl-title">{{ root.title }}</span>
+          <span class="tl-status" :class="`sp-${root.status}`">{{ statusLabel(root.status) }}</span>
+        </div>
       </div>
 
       <!-- 任务总结卡片（G4，§4.1.3/§4.4）：结构化总结，按 severity 着色 -->
@@ -76,7 +71,7 @@
     <div class="task-header">任务执行</div>
     <div class="simple-task-card">
       <span class="simple-icon">✓</span>
-      <span class="simple-text">简单任务 · 已完成</span>
+      <span class="simple-text">当前任务无需拆解</span>
     </div>
   </div>
 
@@ -92,27 +87,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 import { List } from "@element-plus/icons-vue";
-import TaskStepNode from "./TaskStepNode.vue";
 
 /**
  * TaskPanel —— 计划监控面板（侧边栏底部）。
- * 职责：展示当前任务的执行进度（进度条 + 步骤统计）、深度思考区（G1）、暂停/计划确认横幅、
- * 嵌套步骤树（P2-2），以及任务完成后的结构化总结卡片（G4）。
+ * 职责：仅展示当前任务的「顶层拆分任务列表」（粗粒度），含进度条与步骤统计；
+ * 暂停/计划确认横幅与 G4 结构化总结卡片保留。详细的每个步骤（思考/工具调用/响应）
+ * 由对话区 TaskCard 承载，右栏不再重复展开（用户反馈：右栏只展示大体列表）。
  */
 const taskStore = useTaskStore();
 const { planConfirmResponse } = useAgent();
 const completedCount = computed(() => taskStore.steps.filter((step) => step.status === "completed").length);
-/** 根步骤（无 parentStepId），作为嵌套树入口（P2-2）。 */
+/** 顶层步骤（无 parentStepId），即拆分后的大体任务清单。 */
 const rootSteps = computed(() => taskStore.steps.filter((s) => !s.parentStepId));
-
-// 深度思考（规划期，phase='plan'）渲染源（§4.4 G1）
-const thinkingOpen = ref(false);
-const planThinking = computed(() => taskStore.thinkings["plan"] ?? []);
-const planThinkingText = computed(() => planThinking.value.join("\n\n"));
 
 // 结构化总结（G4）
 const summary = computed(() => taskStore.summary);
@@ -125,6 +115,18 @@ function handleConfirmPlan() {
 /** 用户取消计划。 */
 function handleRejectPlan() {
   planConfirmResponse(false);
+}
+
+/** 步骤状态中文标签（顶层列表用）。 */
+function statusLabel(status: string): string {
+  switch (status) {
+    case "pending": return "待执行";
+    case "running": return "执行中";
+    case "completed": return "已完成";
+    case "failed": return "失败";
+    case "skipped": return "跳过";
+    default: return status;
+  }
 }
 
 /** 严重度中文标签（用于总结卡片着色标题）。 */
@@ -261,57 +263,63 @@ function severityLabel(sev: string): string {
   border-bottom: 1px solid rgba(255,255,255,0.04);
 }
 
+/* 顶层拆分任务列表（粗粒度） */
 .task-list {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  gap: 4px;
 }
-
-/* 深度思考区（G1） */
-.thinking-area {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-  background: rgba(99, 102, 241, 0.04);
-}
-
-.thinking-head {
+.tl-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.thinking-head:hover {
-  background: rgba(99, 102, 241, 0.08);
-}
-
-.thinking-caret {
-  font-size: 9px;
-  color: var(--text-muted);
-}
-
-.thinking-title {
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
   font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
 }
-
-.thinking-hint {
-  margin-left: auto;
+.tl-row.st-running { border-color: rgba(59,130,246,0.5); }
+.tl-row.st-completed { border-color: rgba(22,163,74,0.4); }
+.tl-row.st-failed { border-color: rgba(220,38,38,0.4); }
+.tl-index {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
   font-size: 10px;
-  color: var(--text-muted);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
-
-.thinking-text {
-  margin: 0;
-  padding: 0 14px 10px;
-  font-size: 11px;
-  line-height: 1.55;
-  color: var(--text-muted);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 240px;
-  overflow: auto;
+.tl-row.st-completed .tl-index { background: var(--success, #16a34a); }
+.tl-row.st-failed .tl-index { background: var(--danger, #dc2626); }
+.tl-row.st-skipped .tl-index { background: var(--text-muted); }
+.tl-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.tl-status {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+.sp-pending { background: rgba(130,140,170,0.16); color: var(--text-muted); }
+.sp-running { background: rgba(59,130,246,0.14); color: var(--accent); }
+.sp-completed { background: rgba(22,163,74,0.14); color: var(--success); }
+.sp-failed { background: rgba(220,38,38,0.14); color: var(--danger); }
+.sp-skipped { background: rgba(130,140,170,0.16); color: var(--text-muted); }
 
 /* 任务总结卡片（G4） */
 .summary-card {

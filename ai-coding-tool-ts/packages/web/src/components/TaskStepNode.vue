@@ -129,12 +129,13 @@ const markerText = computed(() => {
   }
 });
 
-// 自动折叠：运行态展开，终态折叠为一行（可手动回看）
+// 自动展开：仅运行态自动展开；终态（completed/failed/skipped）不再自动折叠，
+// 保留每步的「推理 + 工具调用明细」，使对话区任务卡完整呈现本轮执行过程
+// （用户反馈的「授权后对话区空白」即源于终态自动折叠把明细收起）。
 watch(
   () => props.step.status,
   (s) => {
     if (s === "running") expanded.value = true;
-    else if (s === "completed" || s === "failed" || s === "skipped") expanded.value = false;
   },
 );
 

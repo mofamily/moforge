@@ -167,6 +167,17 @@ export const useSessionStore = defineStore("session", () => {
           }
         }
         timelineStore.hydrateFromHistory(id, chatStore.messages, snapshot);
+
+        // #36 修复：hydratePlan 内部会调 clearTransient()，清空 roundSummaries / summary；
+        // 而「本轮对话总结」原本只由 ChatPanelV3 的 activity.load **异步**回填 —— 两者竞态时可能被清掉，
+        // 表现为「切回会话后总结卡消失」。这里在同一流程内**顺序**地再回填一次执行流 + 逐轮总结，
+        // 保证 clear → fill 的先后确定（后续 ChatPanelV3 的重复回填是幂等的，不会造成回退）。
+        try {
+          const { useActivityStore } = await import("../stores/activity");
+          await useActivityStore().load(id);
+        } catch {
+          /* 回填失败不阻断切会话 */
+        }
       } catch {
         taskStore.clear();
         timelineStore.hydrateFromHistory(id, chatStore.messages, { plan: null, steps: [], toolCalls: [] });

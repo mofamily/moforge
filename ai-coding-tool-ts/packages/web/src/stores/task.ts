@@ -42,6 +42,9 @@ export const useTaskStore = defineStore("task", () => {
   const taskMessageIds = ref<Set<string>>(new Set());
   /** 最新活动任务的脏气泡 id（用于最终总结回退取 SUMMARY 尾部） */
   const activeTaskMessageId = ref<string | null>(null);
+  /** Issue C：逐轮结果汇总容器，key=助手消息 id，value=该轮结构化 TaskSummary。
+   *  取代全局单值 summary，使「每个完整回合末尾各一张独立汇总卡」成立（多轮互不覆盖）。 */
+  const roundSummaries = ref<Map<string, TaskSummary>>(new Map());
 
   /** §10.6 快捷键信号:递增计数触发 TaskCard 相应动作（解耦全局快捷键与卡片本地状态）。
    *  collapse=Ctrl+. 折叠/展开任务卡；pin=Ctrl+Enter 标注思考；replay=Ctrl+R 打开重放。 */
@@ -104,6 +107,15 @@ export const useTaskStore = defineStore("task", () => {
 
   /** 设置结构化任务总结（G4，§4.1.3） */
   function setSummary(s: TaskSummary | null) {
+    summary.value = s;
+  }
+
+  /** Issue C：把某一轮的汇总写入逐轮容器（按助手消息 id 归档，多轮互不覆盖）；
+   *  同时镜像到全局 summary（供 TaskPanel 任务详情面板展示最近一轮，避免回归）。 */
+  function setRoundSummary(msgId: string, s: TaskSummary) {
+    const next = new Map(roundSummaries.value);
+    next.set(msgId, s);
+    roundSummaries.value = next;
     summary.value = s;
   }
 
@@ -180,6 +192,7 @@ export const useTaskStore = defineStore("task", () => {
   function clearTransient() {
     thinkings.value = {};
     summary.value = null;
+    roundSummaries.value = new Map();
     pendingInterrupt.value = null;
     planSteps.value = [];
     steps.value = [];
@@ -266,6 +279,9 @@ export const useTaskStore = defineStore("task", () => {
     planConfirming.value = false;
     thinkings.value = {};
     summary.value = null;
+    // 隐藏问题 2：roundSummaries 是按「助手消息 id」归档的逐轮汇总，属会话级数据，
+    // 不应随任务态清理而被清空（否则计划取消会连带抹掉之前所有轮次的汇总卡）。
+    // 仅在切换会话（clearTransient）时随对话整体清空。单轮清理用 clearRoundSummary。
     planSteps.value = [];
     pendingInterrupt.value = null;
     fileDiffs.value = [];
@@ -275,15 +291,23 @@ export const useTaskStore = defineStore("task", () => {
     activeTaskMessageId.value = null;
   }
 
+  /** 隐藏问题 2：仅清除某一轮（按助手消息 id）的逐轮汇总，不影响其他轮次 */
+  function clearRoundSummary(msgId: string) {
+    if (!roundSummaries.value.has(msgId)) return;
+    const next = new Map(roundSummaries.value);
+    next.delete(msgId);
+    roundSummaries.value = next;
+  }
+
   return {
     plan, steps, simpleTaskDone, paused, pauseReason, pauseMessage, planConfirming,
     planConfirmStepsCount, planConfirmPendingCount, planConfirmPendingSteps,
-    thinkings, summary, planSteps, pendingInterrupt, fileDiffs, cost, stuckWarning,
+    thinkings, summary, roundSummaries, planSteps, pendingInterrupt, fileDiffs, cost, stuckWarning,
     taskMessageIds, activeTaskMessageId,
     sigCollapse, sigPin, sigReplay,
     pendingSteps, completedSteps, progress, runningStep,
     setPlan, hydratePlan, clearTransient, setSimpleTaskDone, updateStep, setPause, setDone, setPlanConfirming, resetRunning, clear, mergePlanSteps,
-    setPlanSteps, setThinking, setSummary, setInterrupt, clearInterrupt, markTaskMessage,
+    setPlanSteps, setThinking, setSummary, setRoundSummary, clearRoundSummary, setInterrupt, clearInterrupt, markTaskMessage,
     addFileDiff, setCost, setStuckWarning,
     bumpCollapse, bumpPin, bumpReplay,
   };

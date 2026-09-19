@@ -50,13 +50,13 @@
           <button class="toolbar-btn" title="调用技能" @click="$emit('skill')">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </button>
-          <!-- P2 执行模式切换：直接 / 计划 -->
+          <!-- 执行模式切换：自动 / 直接 / 计划 -->
           <button
             class="toolbar-btn mode-btn"
-            :title="mode === 'plan' ? '当前：计划模式（先出计划再执行，适合复杂任务）' : '当前：直接模式（立即执行，适合简单任务）'"
+            :title="modeTitle"
             @click="toggleMode"
           >
-            {{ mode === 'plan' ? '📋 计划' : '⚡ 直接' }}
+            {{ modeLabel }}
           </button>
           <!-- 问题10/§4.10：图片上传按钮 -->
           <button class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
@@ -66,18 +66,39 @@
         </div>
         <div class="toolbar-right">
           <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
+          <!-- #24 运行中：指定发送（插队队首/必要时打断当前轮）。空闲时不显示（直接发即可）。 -->
+          <button
+            v-if="running"
+            class="toolbar-btn send-now-btn"
+            title="指定发送：让 Agent 立即处理这条（插队队首）"
+            @click="sendNow"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </button>
+          <!-- 发送键：始终可用（有内容时）。运行中点击 = 加入队列，当前任务完成后自动发送。 -->
           <button
             class="send-btn"
-            :class="{ ready: content.trim() || running }"
-            :disabled="!content.trim() && !running"
-            @click="running ? $emit('stop') : emit('send', content, pendingImages.length > 0 ? [...pendingImages] : undefined)"
+            :class="{ ready: content.trim() || running, queued: running }"
+            :disabled="!content.trim()"
+            :title="running ? '加入队列（当前任务完成后自动发送）' : '发送'"
+            @click="send()"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
           </button>
+          <!-- #24 运行中：停止键从发送键独立出来，不再抢占发送位 -->
+          <button
+            v-if="running"
+            class="toolbar-btn stop-btn"
+            title="停止当前任务"
+            @click="$emit('stop')"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
         </div>
       </div>
-      <!-- 第二行：工作区路径（左对齐，可点击切换） -->
-      <div class="toolbar-row toolbar-top">
+      <!-- 第二行：工作区路径（只读展示）。目录由「会话」绑定或「新任务」时选定；
+           无目录时不显示选择入口，避免初始化阶段诱导用户选目录。 -->
+      <div v-if="workspacePath" class="toolbar-row toolbar-top">
         <WorkspaceIndicator :path="workspacePath" :clickable="!workspaceReadonly" @click="workspaceReadonly ? undefined : $emit('pickWorkspace')" />
       </div>
     </div>
@@ -115,6 +136,8 @@ defineProps<{
 const emit = defineEmits<{
   send: [content: string, images?: { dataUrl: string }[]];
   stop: [];
+  /** #24 指定发送：让 Agent 立即处理这条（空闲直接发 / 运行中插队队首） */
+  sendNow: [content: string, images?: { dataUrl: string }[]];
   attach: [];
   reference: [];
   skill: [];
@@ -127,11 +150,25 @@ const isFocused = ref(false);
 const editorRef = ref<HTMLTextAreaElement>();
 const fileInputRef = ref<HTMLInputElement>();
 
-// P2 执行模式（直接/计划）：从设置 store 读取并切换时持久化
+// 执行模式（auto/direct/plan）：从设置 store 读取并切换时持久化（§设置有效性）
 const settingsStore = useSettingsStore();
 const mode = computed(() => settingsStore.settings.execution.mode);
+const MODE_ORDER = ["auto", "direct", "plan"] as const;
+const MODE_LABEL: Record<string, string> = {
+  auto: "🤖 自动",
+  direct: "⚡ 直接",
+  plan: "📋 计划",
+};
+const MODE_TITLE: Record<string, string> = {
+  auto: "当前：自动（由意图分析决定先计划或直接执行，推荐默认）",
+  direct: "当前：直接模式（立即执行，适合简单任务）",
+  plan: "当前：计划模式（先出多步计划再执行，适合复杂/高风险任务）",
+};
+const modeLabel = computed(() => MODE_LABEL[mode.value] || MODE_LABEL.auto);
+const modeTitle = computed(() => MODE_TITLE[mode.value] || MODE_TITLE.auto);
 function toggleMode() {
-  const next = mode.value === "plan" ? "direct" : "plan";
+  const idx = MODE_ORDER.indexOf(mode.value as (typeof MODE_ORDER)[number]);
+  const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
   settingsStore.updateSettings({ execution: { ...settingsStore.settings.execution, mode: next } });
   settingsStore.saveToServer();
 }
@@ -299,14 +336,28 @@ function handleKeydown(e: KeyboardEvent) {
   }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    if (content.value.trim()) {
-      const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
-      emit("send", content.value, imgs);
-      content.value = "";
-      pendingImages.value = [];
-      nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
-    }
+    send();
   }
+}
+
+// 发送并清空输入框（Enter 与发送按钮共用，确保无论哪种方式发送后输入框都被清空）
+function send() {
+  if (!content.value.trim()) return;
+  const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
+  emit("send", content.value, imgs);
+  content.value = "";
+  pendingImages.value = [];
+  nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
+}
+
+// #24 指定发送：与 send() 类似但 emit "sendNow"（空闲直接发 / 运行中插队队首）
+function sendNow() {
+  if (!content.value.trim()) return;
+  const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
+  emit("sendNow", content.value, imgs);
+  content.value = "";
+  pendingImages.value = [];
+  nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
 }
 
 defineExpose({ content, focus: () => editorRef.value?.focus() });
@@ -374,16 +425,20 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
   position: relative;
 }
 
-/* P2 执行模式切换按钮 */
-.mode-btn {
+/* P2 执行模式切换按钮：用 .toolbar-btn.mode-btn 提高特异性，覆盖基类 .toolbar-btn 的
+   width:30px / max-width:80px（否则「⚡ 直接」这类带文字按钮会被挤成竖排）。 */
+.toolbar-btn.mode-btn {
+  width: auto;
+  max-width: none;
+  white-space: nowrap;
+  padding: 0 10px;
   font-size: 12px;
   line-height: 1;
-  padding: 0 8px;
-  width: auto;
   border-radius: 7px;
   color: var(--text-secondary);
+  background: rgba(205, 214, 244, 0.06);
 }
-.mode-btn:hover {
+.toolbar-btn.mode-btn:hover {
   color: var(--accent);
   background: rgba(166, 227, 161, 0.12);
 }
@@ -549,5 +604,38 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
 .send-btn:disabled {
   cursor: not-allowed;
   opacity: 0.4;
+}
+
+/* #24 运行中：发送键入队态（橙黄描边提示「这会进队列」） */
+.send-btn.queued {
+  background: linear-gradient(135deg, #f9b44c, #f6a03c);
+  color: #1e1e2e;
+  box-shadow: 0 2px 8px rgba(249, 180, 76, 0.3);
+}
+
+/* #24 指定发送键（闪电） */
+.send-now-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: rgba(166, 227, 161, 0.12);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.send-now-btn:hover {
+  background: rgba(166, 227, 161, 0.22);
+}
+
+/* #24 停止键（方块） */
+.stop-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: rgba(243, 139, 168, 0.14);
+  color: #f38ba8;
+  flex-shrink: 0;
+}
+.stop-btn:hover {
+  background: rgba(243, 139, 168, 0.26);
 }
 </style>

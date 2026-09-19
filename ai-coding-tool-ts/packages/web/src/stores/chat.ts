@@ -94,7 +94,9 @@ export const useChatStore = defineStore("chat", () => {
       activeToolCalls.value = [];
       pendingConfirmation.value = null;
       isStreaming.value = false;
-      messages.value = msgs;
+      // 历史消息不可能处于「正在流式」态：若某条曾因运行中断（刷新/WS 断开/done 丢失）
+      // 被持久化为 streaming:true，重载后必须强制复位，否则对话区会一直显示「Agent 正在思考…」尾巴。
+      messages.value = msgs.map((m) => ({ ...m, streaming: false }));
     } catch {
       activeToolCalls.value = [];
       pendingConfirmation.value = null;

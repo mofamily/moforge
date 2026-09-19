@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="visible"
     title="新建任务"
-    width="520px"
+    width="640px"
     align-center
     @update:model-value="(v: boolean) => !v && closeAndReset()"
   >
@@ -27,11 +27,6 @@
 
       <el-form-item label="工作目录" required>
         <DirectoryBrowser v-model="path" @confirm="handleConfirm" />
-        <!-- 两层目录模型提示（§2.5）：选的是项目工作根（层1）；任务子目录（层2）自动生成 -->
-        <div v-if="path.trim()" class="isolation-tip">
-          将在 <code>{{ path.replace(/[\\/]+$/, "") }}/task-&lt;时间&gt;-&lt;任务名&gt;/</code> 创建任务隔离目录；
-          该目录绑定的 agent 会跨任务持续学习你的偏好。
-        </div>
       </el-form-item>
     </el-form>
 
@@ -119,16 +114,4 @@ watch(
 </script>
 
 <style scoped>
-/* 两层目录模型提示（§2.5）：告知任务隔离子目录与 agent 持续学习 */
-.isolation-tip {
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-muted, #909399);
-}
-.isolation-tip code {
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  word-break: break-all;
-}
 </style>
