@@ -7,15 +7,6 @@
       >
         <div class="fpm-header" @mousedown="startDrag" @dblclick="toggleMaximize">
           <span class="fpm-title">{{ fileName }}</span>
-          <!-- 问题5/§4.5.3：最近打开下拉 -->
-          <el-dropdown v-if="projectStore.recentFiles.length > 1" trigger="click" @command="onSelectRecent" class="fpm-recent">
-            <span class="fpm-recent-btn">📂 最近</span>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item v-for="f in projectStore.recentFiles" :key="f" :command="f">{{ shortName(f) }}</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
           <div class="fpm-actions">
             <button class="fpm-btn" @click="toggleMaximize" :title="isMax ? '还原' : '最大化'">
               {{ isMax ? 'R' : 'M' }}
@@ -23,24 +14,43 @@
             <button class="fpm-btn" @click="$emit('close')" title="关闭">X</button>
           </div>
         </div>
-        <!-- 问题5/§4.5.3：大文件提示 -->
-        <div v-if="isLargeFile" class="fpm-warn">⚠️ 文件较大，可能影响性能</div>
+        <!-- 弹窗主体：左侧「最近打开」列表（点击可切换预览文件）+ 右侧编辑器 -->
         <div class="fpm-body">
-          <div v-if="loading" class="fpm-loading">加载中...</div>
-          <div v-else-if="error" class="fpm-error">{{ error }}</div>
-          <CodeEditor
-            v-else
-            :file-path="filePath"
-            :content="content"
-            compact
-            @close="$emit('close')"
-            @save="onSave"
-          />
+          <aside v-if="projectStore.recentFiles.length" class="fpm-recent">
+            <div class="fpm-recent-title">📂 最近打开</div>
+            <ul class="fpm-recent-list">
+              <li
+                v-for="f in projectStore.recentFiles"
+                :key="f"
+                class="fpm-recent-item"
+                :class="{ active: f === filePath }"
+                :title="f"
+                @click="onSelectRecent(f)"
+              >
+                <span class="fpm-recent-name">{{ shortName(f) }}</span>
+                <span class="fpm-recent-dir">{{ dirName(f) }}</span>
+              </li>
+            </ul>
+          </aside>
+          <div class="fpm-main">
+            <!-- 问题5/§4.5.3：大文件提示 -->
+            <div v-if="isLargeFile" class="fpm-warn">⚠️ 文件较大，可能影响性能</div>
+            <div v-if="loading" class="fpm-loading">加载中...</div>
+            <div v-else-if="error" class="fpm-error">{{ error }}</div>
+            <CodeEditor
+              v-else
+              :file-path="filePath"
+              :content="content"
+              compact
+              @close="$emit('close')"
+              @save="onSave"
+            />
+          </div>
         </div>
-        <div v-if="resizing" class="fpm-resize fpm-resize-nw" @mousedown.stop="startResize('nw', $event)" />
-        <div v-if="resizing" class="fpm-resize fpm-resize-ne" @mousedown.stop="startResize('ne', $event)" />
-        <div v-if="resizing" class="fpm-resize fpm-resize-sw" @mousedown.stop="startResize('sw', $event)" />
-        <div v-if="resizing" class="fpm-resize fpm-resize-se" @mousedown.stop="startResize('se', $event)" />
+        <div v-show="!isMax" class="fpm-resize fpm-resize-nw" @mousedown.stop="startResize('nw', $event)" />
+        <div v-show="!isMax" class="fpm-resize fpm-resize-ne" @mousedown.stop="startResize('ne', $event)" />
+        <div v-show="!isMax" class="fpm-resize fpm-resize-sw" @mousedown.stop="startResize('sw', $event)" />
+        <div v-show="!isMax" class="fpm-resize fpm-resize-se" @mousedown.stop="startResize('se', $event)" />
       </div>
     </div>
   </Teleport>
@@ -82,6 +92,8 @@ const error = ref("");
 const dragging = ref(false);
 /** 是否处于缩放中（控制四角缩放手柄显隐，§18.6.8 修复：此前该 ref 缺失导致手柄永不渲染） */
 const resizing = ref(false);
+/** 最大化前的几何快照，用于「最大化 / 还原」切换（restore 时写回） */
+const prevRect = ref<{ x: number; y: number; w: number; h: number } | null>(null);
 let dragStartX = 0;
 let dragStartY = 0;
 let dragStartW = 0;
@@ -102,10 +114,16 @@ const content = computed(() => props.filePath ? projectStore.fileContent[props.f
 /** 问题5/§4.5.3：大文件提示（content 长度 > 500KB 近似为"大文件"，设计阈值 2MB 但无精确大小信息） */
 const isLargeFile = computed(() => content.value.length > 500000);
 
-/** 问题5/§4.5.3：从路径取末段用于「最近打开」下拉展示 */
+/** 问题5/§4.5.3：从路径取末段用于「最近打开」列表展示 */
 function shortName(path: string): string {
   const parts = path.split("/");
   return parts[parts.length - 1] || path;
+}
+
+/** 左侧「最近打开」列表：取父目录用于副标题展示（末段文件名由 shortName 展示）。 */
+function dirName(path: string): string {
+  const parts = path.split("/");
+  return parts.length > 1 ? parts.slice(0, -1).join("/") : "";
 }
 
 /** 问题5/§4.5.3：从「最近打开」切换文件 */
@@ -169,9 +187,28 @@ function stopDrag() {
   document.removeEventListener("mouseup", stopDrag);
 }
 
-/** 切换最大化 / 还原。 */
+/**
+ * 切换最大化 / 还原：最大化时记录当前几何并铺满视口；还原时写回快照。
+ * 标题栏双击与右上角 M/R 按钮均触发；最大化态下拖拽/缩放已被 startDrag/startResize 拦截。
+ */
 function toggleMaximize() {
-  isMax.value = !isMax.value;
+  if (isMax.value) {
+    if (prevRect.value) {
+      x.value = prevRect.value.x;
+      y.value = prevRect.value.y;
+      w.value = prevRect.value.w;
+      h.value = prevRect.value.h;
+      prevRect.value = null;
+    }
+    isMax.value = false;
+  } else {
+    prevRect.value = { x: x.value, y: y.value, w: w.value, h: h.value };
+    x.value = 0;
+    y.value = 0;
+    w.value = window.innerWidth;
+    h.value = window.innerHeight;
+    isMax.value = true;
+  }
 }
 
 // 缩放监听（提升为组件作用域，便于 onUnmounted 统一解绑，M3/§18.6.8）
@@ -285,35 +322,91 @@ onUnmounted(() => {
   overflow: hidden;
   position: relative;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  min-height: 0;
 }
 
-/* 问题5/§4.5.3：大文件提示 + 最近打开下拉 */
+/* 左侧「最近打开」列表（替代原先顶部的下拉，改为常驻侧栏展示最近预览的文件） */
+.fpm-recent {
+  width: 190px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+.fpm-recent-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 8px 10px 6px;
+  flex-shrink: 0;
+}
+.fpm-recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 6px;
+  overflow-y: auto;
+  flex: 1;
+}
+.fpm-recent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.fpm-recent-item:hover {
+  background: var(--bg-hover);
+}
+.fpm-recent-item.active {
+  background: rgba(var(--accent-rgb), 0.14);
+}
+.fpm-recent-name {
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fpm-recent-item.active .fpm-recent-name {
+  color: var(--accent);
+  font-weight: 500;
+}
+.fpm-recent-dir {
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右侧主区（提示条 + 加载/错误/编辑器） */
+.fpm-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 问题5/§4.5.3：大文件提示 */
 .fpm-warn {
   padding: 4px 12px;
   font-size: 12px;
   color: var(--warning, #e0a000);
   background: rgba(240, 180, 40, 0.1);
   border-bottom: 1px solid var(--border);
-}
-
-.fpm-recent {
-  margin-left: auto;
-  margin-right: 8px;
-}
-.fpm-recent-btn {
-  font-size: 12px;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 2px 8px;
-  border-radius: var(--radius);
-}
-.fpm-recent-btn:hover {
-  background: var(--bg-input);
-  color: var(--text-primary);
+  flex-shrink: 0;
 }
 
 .fpm-loading, .fpm-error {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 24px;
   text-align: center;
   color: var(--text-muted);
@@ -344,6 +437,16 @@ onUnmounted(() => {
   position: absolute;
   width: 16px;
   height: 16px;
+  z-index: 6;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.fpm-dialog:hover .fpm-resize {
+  opacity: 0.55;
+}
+.fpm-resize:hover {
+  opacity: 1;
+  background: rgba(var(--accent-rgb), 0.35);
 }
 
 .fpm-resize-se {

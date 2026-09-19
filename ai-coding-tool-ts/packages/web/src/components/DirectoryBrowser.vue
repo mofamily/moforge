@@ -195,21 +195,30 @@ function selectDir(dirPath: string) {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 宽度约束：本组件在 el-form-item__content（Element Plus 默认 display:flex）内使用时，
+     若不定宽会按内容最大宽度撑开，长路径会把「浏览 / + 新建」按钮挤出弹框（见 CreateTaskModal） */
+  width: 100%;
+  min-width: 0;
 }
 .path-row {
   display: flex;
   gap: 8px;
+  min-width: 0;
 }
 .path-row .el-input {
-  flex: 1;
+  flex: 1 1 auto;
+  /* 关键：flex 项默认 min-width:auto 不收缩，长内容会撑破容器；置 0 才允许收缩 */
+  min-width: 0;
 }
 .newdir-row {
   display: flex;
   gap: 6px;
   align-items: center;
+  min-width: 0;
 }
 .newdir-row .el-input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .browser {
   border: 1px solid var(--border);
@@ -218,6 +227,7 @@ function selectDir(dirPath: string) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  min-width: 0;
 }
 .browser-nav {
   display: flex;
@@ -226,6 +236,7 @@ function selectDir(dirPath: string) {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
+  min-width: 0;
 }
 .browser-current {
   font-size: 12px;
@@ -233,6 +244,8 @@ function selectDir(dirPath: string) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1;
+  min-width: 0;
 }
 .browser-favorites {
   display: flex;

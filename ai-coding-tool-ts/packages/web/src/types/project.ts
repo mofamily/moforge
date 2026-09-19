@@ -27,4 +27,6 @@ export interface ProjectFile {
   children?: ProjectFile[];
   /** 目录当前是否已展开 */
   expanded?: boolean;
+  /** 子级是否已从后端拉取（懒加载）：false 表示尚未拉取，展开时需先 /files?path= 请求 */
+  loaded?: boolean;
 }

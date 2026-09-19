@@ -60,9 +60,11 @@ export const useProjectStore = defineStore("project", () => {
       const res = await fetch(`/api/project/info${q ? "?" + q : ""}`, { headers: { ...getAuthHeaders() } });
       if (res.ok) {
         const data = await res.json();
-        rootPath.value = data.rootPath;
-        projectName.value = data.name;
-        projectType.value = data.type;
+        // 后端 /api/project/info 返回 { project: { name, rootPath } }；兼容旧式扁平 { rootPath, name }
+        const proj = data.project ?? data;
+        rootPath.value = proj.rootPath ?? rootPath.value;
+        projectName.value = proj.name ?? projectName.value;
+        projectType.value = proj.type ?? projectType.value;
       }
     } catch {
       // ignore
@@ -74,7 +76,9 @@ export const useProjectStore = defineStore("project", () => {
       const q = _query();
       const res = await fetch(`/api/project/files${q ? "?" + q : ""}`, { headers: { ...getAuthHeaders() } });
       if (res.ok) {
-        files.value = await res.json();
+        // 兼容两种返回：直接数组，或 { tree, root }（后端 project 路由实际返回前者包裹后者）。
+        const data = await res.json();
+        files.value = Array.isArray(data) ? data : (data?.tree ?? []);
       }
     } catch {
       // ignore
@@ -110,18 +114,60 @@ export const useProjectStore = defineStore("project", () => {
     changesVersion.value++;
   }
 
-  function toggleExpand(filePath: string) {
-    const toggle = (items: ProjectFile[]): boolean => {
-      for (const item of items) {
-        if (item.path === filePath) {
-          item.expanded = !item.expanded;
-          return true;
-        }
-        if (item.children && toggle(item.children)) return true;
+  /**
+   * 展开/收起目录。展开未加载过的目录时先懒加载其直接子项（/files?path=），再展开；
+   * 已加载过则直接切换，避免重复请求。
+   */
+  async function toggleExpand(filePath: string) {
+    const node = findNode(files.value, filePath);
+    if (!node || node.type !== "directory") return;
+    if (!node.expanded) {
+      // 先展开（即时反馈），再按需拉取子级
+      node.expanded = true;
+      if (!node.loaded && (!node.children || node.children.length === 0)) {
+        await loadDirChildren(filePath);
       }
-      return false;
-    };
-    toggle(files.value);
+    } else {
+      node.expanded = false;
+    }
+  }
+
+  /** 在文件树中按 path 递归查找节点（懒加载后子级已写入，可逐层定位）。 */
+  function findNode(items: ProjectFile[], filePath: string): ProjectFile | null {
+    for (const item of items) {
+      if (item.path === filePath || (!item.path && item.name === filePath)) return item;
+      if (item.children && item.children.length) {
+        const found = findNode(item.children, filePath);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 懒加载某目录的子级：请求 /files?path=<相对路径>，写入对应节点 children 并标记 loaded。
+   * 点开未加载过的目录时调用，实现"点文件夹才拉下级目录文件"。
+   */
+  async function loadDirChildren(filePath: string): Promise<ProjectFile[]> {
+    const node = findNode(files.value, filePath);
+    try {
+      const q = _query();
+      const res = await fetch(`/api/project/files?path=${encodeURIComponent(filePath)}${q ? "&" + q : ""}`, {
+        headers: { ...getAuthHeaders() },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const children: ProjectFile[] = Array.isArray(data) ? data : (data?.tree ?? []);
+        if (node) {
+          node.children = children;
+          node.loaded = true;
+        }
+        return children;
+      }
+    } catch {
+      // 网络异常不致命
+    }
+    return [];
   }
 
   function selectFile(path: string) {
