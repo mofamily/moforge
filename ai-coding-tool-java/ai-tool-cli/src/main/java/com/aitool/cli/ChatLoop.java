@@ -1,70 +1,105 @@
 package com.aitool.cli;
 
 import com.aitool.core.agent.*;
-import com.aitool.core.llm.*;
-import com.aitool.core.model.*;
-import com.aitool.core.tools.*;
 import com.aitool.core.config.ConfigPersistence;
 import com.aitool.core.context.ProjectContextManager;
 import com.aitool.core.context.ProjectContextManager.AitoolrcConfig;
 import com.aitool.core.context.ProjectContextManager.RuleFileStatus;
+import com.aitool.core.llm.AnthropicProvider;
+import com.aitool.core.llm.LLMProvider;
+import com.aitool.core.llm.OpenAICompatibleEmbeddingProvider;
+import com.aitool.core.llm.OpenAICompatibleProvider;
+import com.aitool.core.model.Message;
+import com.aitool.core.rag.RagService;
 import com.aitool.core.session.SessionManager;
 import com.aitool.core.session.SessionManagerPlanRecorder;
-import com.aitool.core.rag.RagService;
-
+import com.aitool.core.tools.*;
 import org.jline.reader.*;
-import org.jline.reader.impl.completer.*;
-import org.jline.terminal.*;
-import org.jline.utils.*;
+import org.jline.terminal.Terminal;
+import org.jline.terminal.TerminalBuilder;
 
 import java.io.IOException;
-import java.nio.file.*;
-import java.util.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * CLI 对话循环 -- Phase 3 JLine3 增强版
- *
+ * <p>
  * Phase 3 增强:
  * - JLine3 LineReader: 替代 Scanner，提供历史搜索 (Ctrl+R)、命令补全 (Tab)
  * - Ctrl+C 中断: 注册 signal handler，中断 Agent 运行
  * - 彩色输出: 使用 JLine AttributedStyle 或 ANSI 转义
  * - 历史持久化: 保存到 ~/.ai-coding-tool/history
- *
+ * <p>
  * 命令补全:
  * - /help, /exit, /clear, /models, /model, /session
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/18 19:56
+ * @Version: 1.0
  */
 public class ChatLoop {
 
-    /** 当前 Agent 循环实例（切换模型 / 会话时会被重建） */
+    /**
+     * 当前 Agent 循环实例（切换模型 / 会话时会被重建）
+     */
     private AgentLoopImpl agent;
-    /** Agent 操作的文件根目录（来自 --project，默认当前目录） */
+    /**
+     * Agent 操作的文件根目录（来自 --project，默认当前目录）
+     */
     private final String workspacePath;
-    /** 配置持久化，用于 /model 切换后落盘 activeProvider */
+    /**
+     * 配置持久化，用于 /model 切换后落盘 activeProvider
+     */
     private final ConfigPersistence configPersistence;
-    /** 会话管理器，负责会话的保存、加载与列表 */
+    /**
+     * 会话管理器，负责会话的保存、加载与列表
+     */
     private final SessionManager sessionManager;
-    /** JLine3 行读取器：提供命令历史、Tab 补全与终端控制 */
+    /**
+     * JLine3 行读取器：提供命令历史、Tab 补全与终端控制
+     */
     private final LineReader reader;
 
-    /** 当前服务商名称（如 qwen / deepseek，用于重建 Agent 与列表高亮） */
+    /**
+     * 当前服务商名称（如 qwen / deepseek，用于重建 Agent 与列表高亮）
+     */
     private String currentProviderName;
-    /** 当前模型名称 */
+    /**
+     * 当前模型名称
+     */
     private String currentModel;
-    /** 当前 API Key（Ollama 模式下为占位 "ollama"） */
+    /**
+     * 当前 API Key（Ollama 模式下为占位 "ollama"）
+     */
     private String currentApiKey;
-    /** 自定义 API 端点（可为空，空则回退服务商预设 baseURL） */
+    /**
+     * 自定义 API 端点（可为空，空则回退服务商预设 baseURL）
+     */
     private String currentBaseURL;
 
-    /** 当前会话的唯一 ID（保存/切换会话时使用） */
+    /**
+     * 当前会话的唯一 ID（保存/切换会话时使用）
+     */
     private String currentSessionId;
-    /** 当前会话的展示名（如 "Session <时间>"） */
+    /**
+     * 当前会话的展示名（如 "Session <时间>"）
+     */
     private String currentSessionName;
 
-    /** SIGINT 中断标记 */
+    /**
+     * SIGINT 中断标记
+     */
     private volatile boolean agentAborted = false;
     private volatile int sigintCount = 0;
 
-    /** ANSI 颜色 */
+    /**
+     * ANSI 颜色
+     */
     private static final String ANSI_RESET = "\u001b[0m";
     private static final String ANSI_GREEN = "\u001b[32m";
     private static final String ANSI_CYAN = "\u001b[36m";
@@ -74,12 +109,16 @@ public class ChatLoop {
     private static final String ANSI_GRAY = "\u001b[90m";
     private static final String ANSI_BOLD = "\u001b[1m";
 
-    /** 命令候选列表 */
+    /**
+     * 命令候选列表
+     */
     private static final List<String> COMMANDS = List.of(
-        "/help", "/exit", "/clear", "/models", "/model", "/session", "/rules"
+            "/help", "/exit", "/clear", "/models", "/model", "/session", "/rules"
     );
 
-    /** 历史文件路径 */
+    /**
+     * 历史文件路径
+     */
     private static final Path HISTORY_FILE = Path.of(
             System.getProperty("user.home"), ".ai-coding-tool", "history");
 
@@ -87,12 +126,12 @@ public class ChatLoop {
      * 构建对话循环：初始化会话状态、构建 Agent、配置 JLine3 终端与补全器，
      * 注册 Ctrl+C 中断处理器并加载历史记录。
      *
-     * @param provider 已解析的 LLM 服务商封装
-     * @param model 当前模型名称
-     * @param workspacePath 工作区根路径
-     * @param providerName 服务商标识（用于 embedding/RAG 与列表高亮）
-     * @param apiKey 当前 API Key
-     * @param baseURL 自定义端点（可为空）
+     * @param provider          已解析的 LLM 服务商封装
+     * @param model             当前模型名称
+     * @param workspacePath     工作区根路径
+     * @param providerName      服务商标识（用于 embedding/RAG 与列表高亮）
+     * @param apiKey            当前 API Key
+     * @param baseURL           自定义端点（可为空）
      * @param configPersistence 配置持久化实例
      * @throws IOException 终端或历史文件初始化失败时抛出
      */
@@ -130,7 +169,8 @@ public class ChatLoop {
                     // 等待中断信号，由 JLine 处理
                     Thread.sleep(1000);
                 }
-            } catch (InterruptedException ignored) { }
+            } catch (InterruptedException ignored) {
+            }
         });
         sigintThread.setDaemon(true);
         sigintThread.start();
@@ -144,20 +184,25 @@ public class ChatLoop {
                     reader.getTerminal().writer().println(
                             ANSI_YELLOW + "[中断] 正在停止 Agent... 再按一次 Ctrl+C 退出" + ANSI_RESET);
                     reader.getTerminal().writer().flush();
-                } catch (Exception ignored) { }
+                } catch (Exception ignored) {
+                }
             } else {
                 try {
                     autoSave();
                     reader.getTerminal().writer().println(
                             ANSI_RED + "[退出]" + ANSI_RESET);
                     reader.getTerminal().writer().flush();
-                } catch (Exception ignored) { }
+                } catch (Exception ignored) {
+                }
                 System.exit(0);
             }
             // 3秒后重置计数
             new Thread(() -> {
-                try { Thread.sleep(3000); sigintCount = 0; }
-                catch (InterruptedException ignored) { }
+                try {
+                    Thread.sleep(3000);
+                    sigintCount = 0;
+                } catch (InterruptedException ignored) {
+                }
             }).start();
         });
 
@@ -169,7 +214,8 @@ public class ChatLoop {
                     if (!line.isBlank()) reader.getHistory().add(line);
                 }
             }
-        } catch (IOException ignored) { }
+        } catch (IOException ignored) {
+        }
     }
 
     /**
@@ -180,7 +226,7 @@ public class ChatLoop {
      * 端点时 embedder 工厂返回 null，自动跳过 RAG。</p>
      *
      * @param provider LLM 服务商封装
-     * @param model 模型名称
+     * @param model    模型名称
      * @return 配置完成的 AgentLoopImpl 实例
      */
     private AgentLoopImpl buildAgent(LLMProvider provider, String model) {
@@ -194,16 +240,16 @@ public class ChatLoop {
         toolRegistry.registerAll(GitExtendedTools.createAll());
         toolRegistry.registerAll(TaskTools.createAll());
         toolRegistry.registerAll(UtilityTools.createAll());
-        AgentLoopImpl a = new AgentLoopImpl(provider, toolRegistry, model, 30, workspacePath);
+        AgentLoopImpl a = new AgentLoopImpl(provider, toolRegistry, model, 30, this.workspacePath);
         // G5: 真实 embedding + RAG（Ollama 无 embedding 端点时跳过）
         OpenAICompatibleEmbeddingProvider embedder =
-                OpenAICompatibleEmbeddingProvider.create(currentProviderName, currentApiKey, model, currentBaseURL);
+                OpenAICompatibleEmbeddingProvider.create(this.currentProviderName, this.currentApiKey, model, this.currentBaseURL);
         if (embedder != null) {
             a.setRagService(new RagService(embedder));
         }
         // G7: 任务持久化
-        a.setPlanRecorder(new SessionManagerPlanRecorder(sessionManager));
-        a.setSessionId(currentSessionId);
+        a.setPlanRecorder(new SessionManagerPlanRecorder(this.sessionManager));
+        a.setSessionId(this.currentSessionId);
         a.setConfirmationCallback((toolName, message) -> {
             reader.getTerminal().writer().print(
                     ANSI_YELLOW + "\n[需要确认] " + message + "\n输入 y 批准，其他任意键拒绝: " + ANSI_RESET);
@@ -221,9 +267,9 @@ public class ChatLoop {
     /**
      * 按服务商标识构造对应的 LLM 服务商封装（CLI 内部切换模型/会话时复用）。
      *
-     * @param pn 服务商标识（不区分大小写）
-     * @param key API Key
-     * @param model 模型名称
+     * @param pn      服务商标识（不区分大小写）
+     * @param key     API Key
+     * @param model   模型名称
      * @param baseURL 自定义端点（非空时优先走 OpenAI 兼容自定义端点）
      * @return 构造好的 LLMProvider；未知服务商回退到 qwen
      */
@@ -280,17 +326,32 @@ public class ChatLoop {
                 break;
             }
 
-            if ("/help".equals(trimmed)) { showHelp(); continue; }
+            if ("/help".equals(trimmed)) {
+                showHelp();
+                continue;
+            }
             if ("/clear".equals(trimmed)) {
                 agent.clearHistory();
                 writer.println(ANSI_GREEN + "对话历史已清空。" + ANSI_RESET);
                 writer.flush();
                 continue;
             }
-            if ("/models".equals(trimmed)) { showModels(); continue; }
-            if (trimmed.startsWith("/model")) { handleModelSwitch(trimmed); continue; }
-            if (trimmed.startsWith("/session")) { handleSessionCommand(trimmed); continue; }
-            if ("/rules".equals(trimmed)) { showRules(); continue; }
+            if ("/models".equals(trimmed)) {
+                showModels();
+                continue;
+            }
+            if (trimmed.startsWith("/model")) {
+                handleModelSwitch(trimmed);
+                continue;
+            }
+            if (trimmed.startsWith("/session")) {
+                handleSessionCommand(trimmed);
+                continue;
+            }
+            if ("/rules".equals(trimmed)) {
+                showRules();
+                continue;
+            }
 
             // ---- Agent 对话 ----
             if ((currentApiKey == null || currentApiKey.isEmpty()) && !"ollama".equalsIgnoreCase(currentProviderName)) {
@@ -334,7 +395,8 @@ public class ChatLoop {
                         writer.println(ANSI_RED + "\n[错误] " + ee.message() + ANSI_RESET);
                     }
                     writer.flush();
-                } catch (Exception ignored) { }
+                } catch (Exception ignored) {
+                }
             });
 
             if (agentAborted) {
@@ -357,10 +419,11 @@ public class ChatLoop {
         try {
             List<Message> messages = agent.getMessages();
             if (!messages.isEmpty()) {
-                sessionManager.saveSession(currentSessionId, currentSessionName,
-                        messages, workspacePath, currentModel);
+                sessionManager.saveSession(this.currentSessionId, this.currentSessionName,
+                        messages, this.workspacePath, this.currentModel);
             }
-        } catch (Exception ignored) { }
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -370,18 +433,18 @@ public class ChatLoop {
         var writer = reader.getTerminal().writer();
         writer.println(ANSI_BOLD + "\n可用命令:" + ANSI_RESET);
         String[][] cmds = {
-            {"/exit", "退出并保存会话"},
-            {"/clear", "清空当前会话历史"},
-            {"/models", "列出所有可用模型"},
-            {"/model <id> [model] [key]", "切换模型，可选传入 API Key"},
-            {"/session", "列出所有会话"},
-            {"/session new", "创建新会话"},
-            {"/session <id>", "切换到指定会话"},
-            {"/rules", "显示当前项目 .aitoolrc 规则"},
-            {"/help", "显示此帮助"},
-            {"Ctrl+C", "中断 Agent 运行"},
-            {"Tab", "自动补全命令"},
-            {"Ctrl+R", "搜索历史命令"},
+                {"/exit", "退出并保存会话"},
+                {"/clear", "清空当前会话历史"},
+                {"/models", "列出所有可用模型"},
+                {"/model <id> [model] [key]", "切换模型，可选传入 API Key"},
+                {"/session", "列出所有会话"},
+                {"/session new", "创建新会话"},
+                {"/session <id>", "切换到指定会话"},
+                {"/rules", "显示当前项目 .aitoolrc 规则"},
+                {"/help", "显示此帮助"},
+                {"Ctrl+C", "中断 Agent 运行"},
+                {"Tab", "自动补全命令"},
+                {"Ctrl+R", "搜索历史命令"},
         };
         for (String[] cmd : cmds) {
             writer.println(String.format("  %s%-20s%s %s%s%s",
@@ -400,12 +463,12 @@ public class ChatLoop {
         writer.println(ANSI_GRAY + "-".repeat(65) + ANSI_RESET);
         String[][] providers = OpenAICompatibleProvider.listProviders();
         for (String[] p : providers) {
-            String marker = p[0].equals(currentProviderName)
+            String marker = p[0].equals(this.currentProviderName)
                     ? ANSI_GREEN + " *" + ANSI_RESET : "  ";
             writer.println(String.format("%s %-14s %-22s %s", marker, p[0], p[1], p[3]));
         }
         // Anthropic
-        String marker = "anthropic".equals(currentProviderName)
+        String marker = "anthropic".equals(this.currentProviderName)
                 ? ANSI_GREEN + " *" + ANSI_RESET : "  ";
         writer.println(String.format("%s %-14s %-22s %s", marker, "anthropic",
                 "Anthropic Claude", "claude-sonnet-4-20250514"));
@@ -443,16 +506,16 @@ public class ChatLoop {
             for (int i = 2; i < parts.length; i++) {
                 if (parts[i].length() > 50 || parts[i].startsWith("sk-") || parts[i].startsWith("fp_")
                         || parts[i].startsWith("glm-") || parts[i].startsWith("anthropic-")) {
-                    currentApiKey = parts[i];
+                    this.currentApiKey = parts[i];
                     hasApiKey = true;
                 } else {
-                    currentModel = parts[i];
+                    this.currentModel = parts[i];
                 }
             }
-            if ("ollama".equalsIgnoreCase(parts[1])) currentApiKey = "ollama";
+            if ("ollama".equalsIgnoreCase(parts[1])) this.currentApiKey = "ollama";
 
-            LLMProvider provider = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
-            agent = buildAgent(provider, currentModel);
+            LLMProvider provider = createProvider(currentProviderName, this.currentApiKey, this.currentModel, this.currentBaseURL);
+            this.agent = buildAgent(provider, this.currentModel);
 
             try {
                 Map<String, Object> cfg = configPersistence.load();
@@ -460,15 +523,16 @@ public class ChatLoop {
                 Map<String, Object> provs = (Map<String, Object>)
                         cfg.getOrDefault("providers", new LinkedHashMap<>());
                 Map<String, Object> entry = new LinkedHashMap<>();
-                entry.put("baseURL", currentBaseURL != null ? currentBaseURL : "");
-                entry.put("apiKey", currentApiKey);
-                entry.put("model", currentModel);
+                entry.put("baseURL", this.currentBaseURL != null ? this.currentBaseURL : "");
+                entry.put("apiKey", this.currentApiKey);
+                entry.put("model", this.currentModel);
                 provs.put(parts[1], entry);
                 cfg.put("providers", provs);
                 configPersistence.save(cfg);
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+            }
 
-            writer.println(ANSI_GREEN + "已切换到: " + parts[1] + " / " + currentModel + " (已保存)" + ANSI_RESET);
+            writer.println(ANSI_GREEN + "已切换到: " + parts[1] + " / " + this.currentModel + " (已保存)" + ANSI_RESET);
         } catch (Exception e) {
             writer.println(ANSI_RED + "切换失败: " + e.getMessage() + ANSI_RESET);
         }
@@ -516,9 +580,9 @@ public class ChatLoop {
         if ("new".equals(parts[1])) {
             autoSave();
             currentSessionId = sessionManager.generateId();
-            currentSessionName = "Session " + new Date();
-            LLMProvider provider = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
-            agent = buildAgent(provider, currentModel);
+            this.currentSessionName = "Session " + new Date();
+            LLMProvider provider = createProvider(this.currentProviderName, this.currentApiKey, this.currentModel, this.currentBaseURL);
+            this.agent = buildAgent(provider, this.currentModel);
             writer.println(ANSI_GREEN + "已创建新会话: " + currentSessionId + ANSI_RESET);
             writer.flush();
             return;
@@ -532,9 +596,9 @@ public class ChatLoop {
         }
         autoSave();
         currentSessionId = parts[1];
-        currentSessionName = String.valueOf(meta.get("name"));
-        LLMProvider provider = createProvider(currentProviderName, currentApiKey, currentModel, currentBaseURL);
-        agent = buildAgent(provider, currentModel);
+        this.currentSessionName = String.valueOf(meta.get("name"));
+        LLMProvider provider = createProvider(this.currentProviderName, this.currentApiKey, this.currentModel, this.currentBaseURL);
+        this.agent = buildAgent(provider, this.currentModel);
         writer.println(ANSI_GREEN + "已切换到: " + meta.get("name") + " ("
                 + meta.get("messageCount") + " 条消息)" + ANSI_RESET);
         writer.flush();
@@ -547,7 +611,7 @@ public class ChatLoop {
     private void showRules() {
         var writer = reader.getTerminal().writer();
         try {
-            ProjectContextManager ctx = new ProjectContextManager(Path.of(workspacePath));
+            ProjectContextManager ctx = new ProjectContextManager(Path.of(this.workspacePath));
             writer.println(ANSI_BOLD + "\n项目规则文件:" + ANSI_RESET);
             for (RuleFileStatus f : ctx.listRuleFiles()) {
                 String icon = f.exists ? ANSI_GREEN + "[存在]" + ANSI_RESET : ANSI_GRAY + "[不存在]" + ANSI_RESET;
@@ -593,6 +657,16 @@ public class ChatLoop {
      */
     static class CommandsCompleter implements Completer {
         @Override
+
+        /**
+         * 为输入框提供 Tab 命令补全候选：按当前已输入词前缀，从已注册命令列表中匹配并追加候选。
+         *
+         * @param reader     JLine 行读取器
+         * @param line       当前已解析的输入行（含光标处词）
+         * @param candidates 补全候选列表（结果追加至此）
+         *
+         * @return 无返回值
+         */
         public void complete(LineReader reader, ParsedLine line, List<Candidate> candidates) {
             String word = line.word().toLowerCase();
             for (String cmd : COMMANDS) {

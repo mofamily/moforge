@@ -1,9 +1,9 @@
 package com.aitool.cli;
 
+import com.aitool.core.config.ConfigPersistence;
+import com.aitool.core.llm.AnthropicProvider;
 import com.aitool.core.llm.LLMProvider;
 import com.aitool.core.llm.OpenAICompatibleProvider;
-import com.aitool.core.llm.AnthropicProvider;
-import com.aitool.core.config.ConfigPersistence;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -14,42 +14,57 @@ import java.util.concurrent.Callable;
 
 /**
  * AI 编程助手 CLI 入口。
- *
+ * <p>
  * 支持的命令行参数：
- *   aitool chat                       启动交互式对话
- *   aitool chat -p qwen -m qwen-plus  指定服务商和模型
- *   aitool chat -k sk-xxx             通过命令行提供 API Key
- *
+ * aitool chat                       启动交互式对话
+ * aitool chat -p qwen -m qwen-plus  指定服务商和模型
+ * aitool chat -k sk-xxx             通过命令行提供 API Key
+ * <p>
  * Phase 1: 纯文本对话
  * Phase 2-3: Agent 模式（工具调用）
  * Phase 4: 桌面应用 IPC 桥接
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 @Command(
-    name = "aitool",
-    description = "AI 编程助手 - 命令行工具",
-    version = "0.1.0",
-    mixinStandardHelpOptions = true,
-    subcommands = {}
-)
+        name = "aitool",
+        description = "AI 编程助手 - 命令行工具",
+        version = "0.1.0",
+        mixinStandardHelpOptions = true,
+        subcommands = {}
+)
+
 public class AIToolCLI implements Callable<Integer> {
 
-    /** 服务商名称（命令行选项，覆盖配置文件） */
+    /**
+     * 服务商名称（命令行选项，覆盖配置文件）
+     */
     @Option(names = {"-p", "--provider"}, description = "LLM 服务商: qwen, deepseek, zhipu, moonshot, openai, ollama, anthropic")
     private String providerName;
 
-    /** 模型名称（不传则使用服务商默认值） */
+    /**
+     * 模型名称（不传则使用服务商默认值）
+     */
     @Option(names = {"-m", "--model"}, description = "模型名称（不传则使用服务商默认模型）")
     private String model;
 
-    /** API Key（命令行传入优先级最高） */
+    /**
+     * API Key（命令行传入优先级最高）
+     */
     @Option(names = {"-k", "--key"}, description = "API Key（也可通过环境变量设置）")
     private String apiKey;
 
-    /** 项目根路径（默认当前目录） */
+    /**
+     * 项目根路径（默认当前目录）
+     */
     @Option(names = {"--project"}, description = "项目路径（Phase 2 使用）", defaultValue = ".")
     private String projectPath;
 
-    /** 自定义 API 端点（覆盖服务商预设 baseURL） */
+    /**
+     * 自定义 API 端点（覆盖服务商预设 baseURL）
+     */
     @Option(names = {"-b", "--base-url"}, description = "自定义 API 端点（覆盖预设 baseURL）")
     private String baseURL;
 
@@ -148,7 +163,7 @@ public class AIToolCLI implements Callable<Integer> {
 
     /**
      * 解析 API Key。
-     *
+     * <p>
      * 优先级：
      * 1. 命令行参数 --key
      * 2. 环境变量（根据服务商不同查找不同的环境变量）
