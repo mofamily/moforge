@@ -2,7 +2,7 @@
   <div class="app-container">
     <aside class="sidebar">
       <div class="sidebar-header">
-        <h2 class="app-title">AI 编程助手</h2>
+        <h2 class="app-title">墨坊</h2>
         <span class="version">v0.1.0</span>
       </div>
       <FileTree />

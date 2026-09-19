@@ -1,6 +1,6 @@
 #[tauri::command]
 fn greet(name: &str) -> String {
-  format!("你好, {}! AI 编程助手已就绪。", name)
+  format!("你好, {}! 墨坊已就绪。", name)
 }
 
 #[tauri::command]

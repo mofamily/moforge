@@ -141,7 +141,7 @@ function handleFontSizeChange(e: Event) {
 }
 
 function handleSave() {
-  localStorage.setItem("aitool-config", JSON.stringify(settingsStore.settings));
+  localStorage.setItem("mofang-config", JSON.stringify(settingsStore.settings));
 }
 </script>
 

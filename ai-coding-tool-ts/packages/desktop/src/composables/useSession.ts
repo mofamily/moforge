@@ -4,7 +4,7 @@ import { ref, watch } from "vue";
  * SessionMeta — 本地会话的元数据快照。
  *
  * 描述一次对话会话的标识、归属项目、所用模型与统计信息，
- * 持久化于 localStorage（键 "aitool-sessions"）。
+ * 持久化于 localStorage（键 "mofang-sessions"）。
  */
 export interface SessionMeta {
   id: string;
@@ -27,7 +27,13 @@ export function useSession() {
   const activeSessionId = ref<string | null>(null);
 
   function loadSessions() {
-    const stored = localStorage.getItem("aitool-sessions");
+    // 品牌改名：旧键 aitool-sessions → mofang-sessions，一次性迁移
+  const legacy = localStorage.getItem("aitool-sessions");
+  if (legacy && !localStorage.getItem("mofang-sessions")) {
+    localStorage.setItem("mofang-sessions", legacy);
+    localStorage.removeItem("aitool-sessions");
+  }
+  const stored = localStorage.getItem("mofang-sessions");
     if (stored) {
       try {
         sessions.value = JSON.parse(stored);
@@ -38,7 +44,7 @@ export function useSession() {
   }
 
   function saveSessions() {
-    localStorage.setItem("aitool-sessions", JSON.stringify(sessions.value));
+    localStorage.setItem("mofang-sessions", JSON.stringify(sessions.value));
   }
 
   function createSession(name: string, projectPath: string, model: string): SessionMeta {
