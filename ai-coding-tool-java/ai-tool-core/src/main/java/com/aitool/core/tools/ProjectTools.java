@@ -2,9 +2,14 @@ package com.aitool.core.tools;
 
 import com.aitool.core.model.*;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -15,10 +20,16 @@ import java.util.concurrent.TimeUnit;
  * <p>工具列表：background_terminal、process_kill、process_list、build、install_deps、
  * test、lint、typecheck、project_detect。构建/测试命令通过项目类型自动探测，
  * 也可由调用方传入自定义命令覆盖。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class ProjectTools {
 
-    /** 后台进程登记表：键为 background_terminal 分配的唯一 ID，值为对应子进程，用于后续查询与终止 */
+    /**
+     * 后台进程登记表：键为 background_terminal 分配的唯一 ID，值为对应子进程，用于后续查询与终止
+     */
     private static final Map<String, Process> activeProcesses = new ConcurrentHashMap<>();
 
     /**
@@ -28,9 +39,9 @@ public class ProjectTools {
      */
     public static List<Tool> createAll() {
         return List.of(
-            backgroundTerminal(), processKill(), processList(),
-            build(), installDeps(), test(),
-            lint(), typecheck(), projectDetect()
+                backgroundTerminal(), processKill(), processList(),
+                build(), installDeps(), test(),
+                lint(), typecheck(), projectDetect()
         );
     }
 
@@ -39,7 +50,7 @@ public class ProjectTools {
      * 进程未在 timeoutSec 秒内结束则强制销毁；异常被吞掉转为 "Error: ..." 说明。
      *
      * @param command    要执行的 Shell 命令
-     * @param cwd       工作目录
+     * @param cwd        工作目录
      * @param timeoutSec 超时秒数
      * @return 输出文本（最长 8000 字符）或错误说明
      */
@@ -70,30 +81,72 @@ public class ProjectTools {
     // ================================================================
     // background_terminal
     // ================================================================
+
     /**
      * 创建 background_terminal 工具：后台启动长运行命令（如开发服务器），返回进程 ID。风险 MODERATE，需批准。
      *
      * @return background_terminal 工具实例
      */
     public static Tool backgroundTerminal() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "background_terminal",
-                    "在后台启动长时间运行的命令(如开发服务器npm run dev)。返回进程 ID 供后续查询或终止。",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "command", Map.of("type", "string", "description", "要执行的 Shell 命令")
-                        ),
-                        "required", List.of("command")
-                    )
+                        "background_terminal",
+                        "在后台启动长时间运行的命令(如开发服务器npm run dev)。返回进程 ID 供后续查询或终止。",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "command", Map.of("type", "string", "description", "要执行的 Shell 命令")
+                                ),
+                                "required", List.of("command")
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return true; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String command = (String) params.get("command");
                 try {
@@ -114,30 +167,72 @@ public class ProjectTools {
     // ================================================================
     // process_kill
     // ================================================================
+
     /**
      * 创建 process_kill 工具：终止由 background_terminal 启动的后台进程。风险 MODERATE，需批准。
      *
      * @return process_kill 工具实例
      */
     public static Tool processKill() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "process_kill",
-                    "Terminate a background process started by background_terminal.",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "id", Map.of("type", "string", "description", "Process ID returned by background_terminal")
-                        ),
-                        "required", List.of("id")
-                    )
+                        "process_kill",
+                        "Terminate a background process started by background_terminal.",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "id", Map.of("type", "string", "description", "Process ID returned by background_terminal")
+                                ),
+                                "required", List.of("id")
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return true; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String id = (String) params.get("id");
                 Process p = activeProcesses.remove(id);
@@ -151,19 +246,66 @@ public class ProjectTools {
     // ================================================================
     // process_list
     // ================================================================
+
+    /**
+     * 执行 processList 操作。
+     *
+     * @return Tool 结果
+     */
     public static Tool processList() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "process_list",
-                    "List all background processes started by background_terminal.",
-                    Map.of("type", "object", "properties", Map.of())
+                        "process_list",
+                        "List all background processes started by background_terminal.",
+                        Map.of("type", "object", "properties", Map.of())
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 if (activeProcesses.isEmpty()) return new ToolResult(true, "No running background processes", null);
                 StringBuilder sb = new StringBuilder("Running processes:\n");
@@ -178,35 +320,77 @@ public class ProjectTools {
     // ================================================================
     // build
     // ================================================================
+
     /**
      * 创建 build 工具：自动探测构建工具并执行构建，或用 custom 参数指定命令。风险 MODERATE。
      *
      * @return build 工具实例
      */
     public static Tool build() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "build",
-                    "Build the project. Auto-detects build tool:\n" +
-                    "- Node.js: npm run build / yarn build\n" +
-                    "- Java/Maven: mvn compile -q\n" +
-                    "- Java/Gradle: gradle build -q\n" +
-                    "- Go: go build ./...\n" +
-                    "- Rust: cargo build\n" +
-                    "- Python: python -m compileall .",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "custom", Map.of("type", "string", "description", "Custom build command, overrides auto-detect")
+                        "build",
+                        "Build the project. Auto-detects build tool:\n" +
+                                "- Node.js: npm run build / yarn build\n" +
+                                "- Java/Maven: mvn compile -q\n" +
+                                "- Java/Gradle: gradle build -q\n" +
+                                "- Go: go build ./...\n" +
+                                "- Rust: cargo build\n" +
+                                "- Python: python -m compileall .",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "custom", Map.of("type", "string", "description", "Custom build command, overrides auto-detect")
+                                )
                         )
-                    )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String cwd = context.workspacePath();
                 String custom = (String) params.get("custom");
@@ -234,7 +418,9 @@ public class ProjectTools {
                 String raw = Files.readString(Path.of(cwd, "package.json"));
                 if (raw.contains("\"build\"")) return "npm run build";
                 return "npx tsc --noEmit";
-            } catch (Exception e) { return "npm run build"; }
+            } catch (Exception e) {
+                return "npm run build";
+            }
         }
         if (new File(cwd, "pom.xml").exists()) return "mvn compile -q -DskipTests";
         if (new File(cwd, "build.gradle").exists() || new File(cwd, "build.gradle.kts").exists())
@@ -256,7 +442,9 @@ public class ProjectTools {
                 String raw = Files.readString(Path.of(cwd, "package.json"));
                 if (raw.contains("\"test\"")) return "npm test";
                 return "npx jest --no-coverage 2>/dev/null || npx vitest run";
-            } catch (Exception e) { return "npm test"; }
+            } catch (Exception e) {
+                return "npm test";
+            }
         }
         if (new File(cwd, "pom.xml").exists()) return "mvn test -q";
         if (new File(cwd, "go.mod").exists()) return "go test ./...";
@@ -267,34 +455,76 @@ public class ProjectTools {
     // ================================================================
     // install_deps
     // ================================================================
+
     /**
      * 创建 install_deps 工具：按包管理器（pnpm/yarn/npm/mvn/go/...）安装依赖。风险 MODERATE。
      *
      * @return install_deps 工具实例
      */
     public static Tool installDeps() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "install_deps",
-                    "Install project dependencies. Auto-detects package manager:\n" +
-                    "- Node.js: npm/yarn/pnpm install (detects lock file)\n" +
-                    "- Python: pip install -r requirements.txt\n" +
-                    "- Java/Maven: mvn dependency:resolve\n" +
-                    "- Go: go mod download\n" +
-                    "- Rust: cargo fetch",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "packages", Map.of("type", "string", "description", "Package names to install (space-separated), empty for all deps")
+                        "install_deps",
+                        "Install project dependencies. Auto-detects package manager:\n" +
+                                "- Node.js: npm/yarn/pnpm install (detects lock file)\n" +
+                                "- Python: pip install -r requirements.txt\n" +
+                                "- Java/Maven: mvn dependency:resolve\n" +
+                                "- Go: go mod download\n" +
+                                "- Rust: cargo fetch",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "packages", Map.of("type", "string", "description", "Package names to install (space-separated), empty for all deps")
+                                )
                         )
-                    )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String cwd = context.workspacePath();
                 String pkgs = (String) params.get("packages");
@@ -324,34 +554,76 @@ public class ProjectTools {
     // ================================================================
     // test
     // ================================================================
+
     /**
      * 创建 test 工具：自动探测测试框架并运行测试，可用 filter 限定范围。风险 SAFE。
      *
      * @return test 工具实例
      */
     public static Tool test() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "test",
-                    "Run project tests. Auto-detects test framework:\n" +
-                    "- Node.js: jest/vitest\n" +
-                    "- Java: mvn test\n" +
-                    "- Go: go test\n" +
-                    "- Rust: cargo test\n" +
-                    "- Python: pytest",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "filter", Map.of("type", "string", "description", "Test filter: file path or test name")
+                        "test",
+                        "Run project tests. Auto-detects test framework:\n" +
+                                "- Node.js: jest/vitest\n" +
+                                "- Java: mvn test\n" +
+                                "- Go: go test\n" +
+                                "- Rust: cargo test\n" +
+                                "- Python: pytest",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "filter", Map.of("type", "string", "description", "Test filter: file path or test name")
+                                )
                         )
-                    )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String cwd = context.workspacePath();
                 String filter = (String) params.get("filter");
@@ -370,34 +642,76 @@ public class ProjectTools {
     // ================================================================
     // lint
     // ================================================================
+
     /**
      * 创建 lint 工具：自动探测并使用对应 Linter（eslint/checkstyle/golangci-lint 等）。风险 SAFE。
      *
      * @return lint 工具实例
      */
     public static Tool lint() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "lint",
-                    "Run code linter. Auto-detects linter:\n" +
-                    "- Node.js: eslint\n" +
-                    "- Java: mvn checkstyle:check\n" +
-                    "- Python: ruff / flake8\n" +
-                    "- Go: golangci-lint\n" +
-                    "- Rust: cargo clippy",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "path", Map.of("type", "string", "description", "File/directory to check, default all")
+                        "lint",
+                        "Run code linter. Auto-detects linter:\n" +
+                                "- Node.js: eslint\n" +
+                                "- Java: mvn checkstyle:check\n" +
+                                "- Python: ruff / flake8\n" +
+                                "- Go: golangci-lint\n" +
+                                "- Rust: cargo clippy",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "path", Map.of("type", "string", "description", "File/directory to check, default all")
+                                )
                         )
-                    )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String cwd = context.workspacePath();
                 String target = params.getOrDefault("path", ".").toString();
@@ -423,27 +737,69 @@ public class ProjectTools {
     // ================================================================
     // typecheck
     // ================================================================
+
     /**
      * 创建 typecheck 工具：运行类型检查（tsc --noEmit / go vet / mypy）。风险 SAFE。
      *
      * @return typecheck 工具实例
      */
     public static Tool typecheck() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "typecheck",
-                    "Run type checker. Auto-detects:\n" +
-                    "- TypeScript: npx tsc --noEmit\n" +
-                    "- Python: mypy .\n" +
-                    "- Go: go vet ./...",
-                    Map.of("type", "object", "properties", Map.of())
+                        "typecheck",
+                        "Run type checker. Auto-detects:\n" +
+                                "- TypeScript: npx tsc --noEmit\n" +
+                                "- Python: mypy .\n" +
+                                "- Go: go vet ./...",
+                        Map.of("type", "object", "properties", Map.of())
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String cwd = context.workspacePath();
                 String cmd;
@@ -463,24 +819,66 @@ public class ProjectTools {
     // ================================================================
     // project_detect
     // ================================================================
+
     /**
      * 创建 project_detect 工具：探测项目类型、框架、包管理器与脚本，建议在任意工程操作前调用。风险 SAFE。
      *
      * @return project_detect 工具实例
      */
     public static Tool projectDetect() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "project_detect",
-                    "Detect project type, framework, package manager, and available scripts. Call before any project operation.",
-                    Map.of("type", "object", "properties", Map.of())
+                        "project_detect",
+                        "Detect project type, framework, package manager, and available scripts. Call before any project operation.",
+                        Map.of("type", "object", "properties", Map.of())
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String cwd = context.workspacePath();
                 List<String> info = new ArrayList<>();
@@ -496,10 +894,12 @@ public class ProjectTools {
                         if (raw.contains("\"react\"")) info.add("Framework: React");
                         if (raw.contains("\"vue\"")) info.add("Framework: Vue");
                         if (raw.contains("\"vite\"")) info.add("Build: Vite");
-                        if (raw.contains("\"typescript\"") || raw.contains("\"@types/")) info.add("Language: TypeScript");
+                        if (raw.contains("\"typescript\"") || raw.contains("\"@types/"))
+                            info.add("Language: TypeScript");
                         if (raw.contains("\"express\"")) info.add("Framework: Express");
                         if (raw.contains("\"tailwindcss\"")) info.add("CSS: Tailwind");
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) {
+                    }
                 }
                 if (new File(cwd, "pom.xml").exists()) {
                     info.add("Type: Java/Maven");
@@ -507,7 +907,8 @@ public class ProjectTools {
                         String raw = Files.readString(Path.of(cwd, "pom.xml"));
                         if (raw.contains("spring-boot")) info.add("Framework: Spring Boot");
                         if (raw.contains("quarkus")) info.add("Framework: Quarkus");
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) {
+                    }
                 }
                 if (new File(cwd, "build.gradle").exists() || new File(cwd, "build.gradle.kts").exists())
                     info.add("Type: Java/Gradle");
