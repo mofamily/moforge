@@ -1,20 +1,28 @@
 /**
  * 侧边栏面板 - 包含文件树和会话列表
- *
+ * <p>
  * 分为上下两部分：
  * - 上部：项目文件树（占 50%）
  * - 下部：会话列表（占 50%）
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 package com.aitool.desktop.component;
 
 import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
 import javafx.scene.control.*;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 public class SidebarPanel {
 
-    /** 侧边栏根容器（顶部标题 + 中部文件树/会话列表分栏） */
+    /**
+     * 侧边栏根容器（顶部标题 + 中部文件树/会话列表分栏）
+     */
     private final BorderPane root;
 
     /**
@@ -22,7 +30,7 @@ public class SidebarPanel {
      * 文件树与会话列表当前为占位展示，刷新/新建按钮事件尚未接线。
      */
     public SidebarPanel() {
-        root = new BorderPane();
+        this.root = new BorderPane();
         root.getStyleClass().add("sidebar");
 
         // ---- 顶部标题 ----
@@ -47,7 +55,7 @@ public class SidebarPanel {
         VBox sessionSection = buildSessionSection();
 
         SplitPane splitPane = new SplitPane(fileTreeSection, sessionSection);
-        splitPane.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        splitPane.setOrientation(Orientation.VERTICAL);
         splitPane.setDividerPositions(0.5);
 
         contentBox.getChildren().add(splitPane);
@@ -56,7 +64,9 @@ public class SidebarPanel {
         root.setCenter(contentBox);
     }
 
-    /** 构建文件树分区：标题 + 刷新按钮（占位）+ 可展开的 TreeView */
+    /**
+     * 构建文件树分区：标题 + 刷新按钮（占位）+ 可展开的 TreeView
+     */
     private VBox buildFileTreeSection() {
         VBox section = new VBox(4);
         section.getStyleClass().add("sidebar-section");
@@ -81,12 +91,14 @@ public class SidebarPanel {
         fileTree.setShowRoot(false);
 
         section.getChildren().addAll(sectionHeader, fileTree);
-        VBox.setVgrow(fileTree, javafx.scene.layout.Priority.ALWAYS);
+        VBox.setVgrow(fileTree, Priority.ALWAYS);
 
         return section;
     }
 
-    /** 构建会话列表分区：标题 + 新建按钮（占位）+ 会话 ListView */
+    /**
+     * 构建会话列表分区：标题 + 新建按钮（占位）+ 会话 ListView
+     */
     private VBox buildSessionSection() {
         VBox section = new VBox(4);
         section.getStyleClass().add("sidebar-section");
@@ -107,13 +119,15 @@ public class SidebarPanel {
         sessionList.getStyleClass().add("session-list");
 
         section.getChildren().addAll(sectionHeader, sessionList);
-        VBox.setVgrow(sessionList, javafx.scene.layout.Priority.ALWAYS);
+        VBox.setVgrow(sessionList, Priority.ALWAYS);
 
         return section;
     }
 
-    /** @return 侧边栏根容器，供 MainWindow 加入分栏 */
+    /**
+     * @return 侧边栏根容器，供 MainWindow 加入分栏
+     */
     public BorderPane getRoot() {
-        return root;
+        return this.root;
     }
 }

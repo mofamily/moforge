@@ -1,16 +1,20 @@
 /**
  * 主窗口 - 桌面应用的主界面布局
- *
+ * <p>
  * 左侧：文件树 + 会话列表
  * 右侧：聊天面板
  * 底部：状态栏
  * 设置面板作为弹窗覆盖
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 package com.aitool.desktop;
 
 import com.aitool.desktop.component.ChatPanel;
-import com.aitool.desktop.component.SidebarPanel;
 import com.aitool.desktop.component.SettingsPanel;
+import com.aitool.desktop.component.SidebarPanel;
 import com.aitool.desktop.component.StatusBar;
 import com.aitool.desktop.service.AgentService;
 import javafx.scene.Scene;
@@ -21,22 +25,45 @@ import javafx.stage.Stage;
 
 public class MainWindow {
 
-    /** 主舞台（JavaFX 顶层窗口） */
+    /**
+     * 主舞台（JavaFX 顶层窗口）
+     */
     private final Stage stage;
-    /** 桥接 Agent Core 的桌面端服务层，各子面板共享同一实例 */
+    /**
+     * 桥接 Agent Core 的桌面端服务层，各子面板共享同一实例
+     */
     private final AgentService agentService;
-    /** 右侧聊天交互面板 */
+    /**
+     * 右侧聊天交互面板
+     */
     private final ChatPanel chatPanel;
-    /** 左侧文件树 + 会话列表面板 */
+    /**
+     * 左侧文件树 + 会话列表面板
+     */
     private final SidebarPanel sidebarPanel;
-    /** 底部状态栏（含设置入口） */
+    /**
+     * 底部状态栏（含设置入口）
+     */
     private final StatusBar statusBar;
-    /** 设置弹层（叠放在主布局之上） */
+    /**
+     * 设置弹层（叠放在主布局之上）
+     */
     private final SettingsPanel settingsPanel;
-
+    /**
+     * 主窗口默认宽度（像素）
+     */
     private static final int DEFAULT_WIDTH = 1200;
+    /**
+     * 主窗口默认高度（像素）
+     */
     private static final int DEFAULT_HEIGHT = 800;
+    /**
+     * 主窗口最小宽度（像素）
+     */
     private static final int MIN_WIDTH = 800;
+    /**
+     * 主窗口最小高度（像素）
+     */
     private static final int MIN_HEIGHT = 600;
 
     /**
@@ -87,18 +114,24 @@ public class MainWindow {
         stage.show();
     }
 
-    /** 显示设置弹层 */
+    /**
+     * 显示设置弹层
+     */
     private void showSettings() {
         settingsPanel.getRoot().setVisible(true);
     }
 
-    /** 关闭设置弹层（由设置面板的保存/取消回调触发） */
+    /**
+     * 关闭设置弹层（由设置面板的保存/取消回调触发）
+     */
     private void onSettingsClose() {
         settingsPanel.getRoot().setVisible(false);
     }
 
-    /** @return 共享的 {@link AgentService} 实例 */
+    /**
+     * @return 共享的 {@link AgentService} 实例
+     */
     public AgentService getAgentService() {
-        return agentService;
+        return this.agentService;
     }
 }

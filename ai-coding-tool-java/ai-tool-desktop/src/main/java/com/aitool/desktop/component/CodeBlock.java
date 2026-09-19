@@ -1,8 +1,12 @@
 /**
  * 代码块渲染组件
- *
+ * <p>
  * 解析消息中的代码块（```...```），显示为带语言标签和行号的高亮代码。
  * 使用 WebView 渲染以获得更好的语法高亮效果。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 package com.aitool.desktop.component;
 
@@ -18,24 +22,30 @@ import javafx.scene.web.WebView;
 
 public class CodeBlock {
 
-    /** 代码块根容器（头部 + WebView） */
+    /**
+     * 代码块根容器（头部 + WebView）
+     */
     private final VBox root;
-    /** 代码语言标识（为空时回退显示为 "code"） */
+    /**
+     * 代码语言标识（为空时回退显示为 "code"）
+     */
     private final String language;
-    /** 原始代码内容（未转义） */
+    /**
+     * 原始代码内容（未转义）
+     */
     private final String code;
 
     /**
      * 构建代码块：顶部显示语言标签与复制按钮，主体用 WebView 渲染高亮代码。
      *
      * @param language 代码语言（可为空）
-     * @param code 原始代码文本
+     * @param code     原始代码文本
      */
     public CodeBlock(String language, String code) {
         this.language = language;
         this.code = code;
 
-        root = new VBox();
+        this.root = new VBox();
         root.getStyleClass().add("code-block");
 
         HBox header = new HBox(8);
@@ -72,47 +82,51 @@ public class CodeBlock {
     private String buildHtml(String code, String lang) {
         // 先转义特殊字符，防止代码中的 HTML 标签被浏览器误解析
         String escaped = code
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;");
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;");
 
         return """
-            <!DOCTYPE html>
-            <html>
-            <head>
-            <style>
-              body {
-                margin: 0;
-                padding: 12px;
-                background: #181825;
-                color: #cdd6f4;
-                font-family: 'JetBrains Mono', 'Cascadia Code', monospace;
-                font-size: 13px;
-                line-height: 1.5;
-                white-space: pre-wrap;
-                word-break: break-word;
-              }
-              .kw { color: #cba6f7; }
-              .str { color: #a6e3a1; }
-              .cm { color: #6c7086; font-style: italic; }
-              .num { color: #fab387; }
-            </style>
-            </head>
-            <body>%s</body>
-            </html>
-            """.formatted(escaped);
+                <!DOCTYPE html>
+                <html>
+                <head>
+                <style>
+                  body {
+                    margin: 0;
+                    padding: 12px;
+                    background: #181825;
+                    color: #cdd6f4;
+                    font-family: 'JetBrains Mono', 'Cascadia Code', monospace;
+                    font-size: 13px;
+                    line-height: 1.5;
+                    white-space: pre-wrap;
+                    word-break: break-word;
+                  }
+                  .kw { color: #cba6f7; }
+                  .str { color: #a6e3a1; }
+                  .cm { color: #6c7086; font-style: italic; }
+                  .num { color: #fab387; }
+                </style>
+                </head>
+                <body>%s</body>
+                </html>
+                """.formatted(escaped);
     }
 
-    /** 将当前代码复制到系统剪贴板 */
+    /**
+     * 将当前代码复制到系统剪贴板
+     */
     private void copyToClipboard() {
         ClipboardContent content = new ClipboardContent();
-        content.putString(code);
+        content.putString(this.code);
         Clipboard.getSystemClipboard().setContent(content);
     }
 
-    /** @return 代码块根容器，供消息气泡嵌入 */
+    /**
+     * @return 代码块根容器，供消息气泡嵌入
+     */
     public VBox getRoot() {
-        return root;
+        return this.root;
     }
 }

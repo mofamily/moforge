@@ -1,11 +1,16 @@
 /**
  * 聊天面板 - 桌面应用的核心交互区域
- *
+ * <p>
  * 包含消息列表（可滚动）和底部输入框。
  * 通过 AgentService 发送消息并接收流式响应。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 package com.aitool.desktop.component;
 
+import com.aitool.desktop.MainWindow;
 import com.aitool.desktop.service.AgentService;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -13,6 +18,7 @@ import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
+import javafx.scene.input.KeyCode;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -22,20 +28,34 @@ import java.util.List;
 
 public class ChatPanel {
 
-    /** 面板根容器（中心放消息滚动区，底部放输入栏） */
+    /**
+     * 面板根容器（中心放消息滚动区，底部放输入栏）
+     */
     private final BorderPane root;
-    /** 存放所有消息气泡的可滚动纵向容器 */
+    /**
+     * 存放所有消息气泡的可滚动纵向容器
+     */
     private final VBox messagesContainer;
-    /** 多行文本输入框 */
+    /**
+     * 多行文本输入框
+     */
     private final TextArea inputArea;
-    /** 发送 / 停止按钮（运行时切换文案） */
+    /**
+     * 发送 / 停止按钮（运行时切换文案）
+     */
     private final Button sendButton;
-    /** 共享的 Agent 服务，用于发送消息并接收事件回调 */
+    /**
+     * 共享的 Agent 服务，用于发送消息并接收事件回调
+     */
     private final AgentService agentService;
 
-    /** 当前正在流式追加文本的助手气泡；一轮对话结束后置空 */
+    /**
+     * 当前正在流式追加文本的助手气泡；一轮对话结束后置空
+     */
     private MessageBubble currentAssistantBubble;
-    /** 全部消息气泡引用，供清空等操作使用 */
+    /**
+     * 全部消息气泡引用，供清空等操作使用
+     */
     private final List<MessageBubble> allBubbles = new ArrayList<>();
 
     /**
@@ -68,7 +88,7 @@ public class ChatPanel {
         inputArea.setMaxHeight(150);
         inputArea.getStyleClass().add("message-input");
         inputArea.setOnKeyPressed(e -> {
-            if (e.getCode() == javafx.scene.input.KeyCode.ENTER && !e.isShiftDown()) {
+            if (e.getCode() == KeyCode.ENTER && !e.isShiftDown()) {
                 e.consume();
                 handleSend();
             }
@@ -96,25 +116,25 @@ public class ChatPanel {
      */
     private void setupCallbacks() {
         agentService.setCallbacks(
-            text -> {
-                if (currentAssistantBubble != null) {
-                    currentAssistantBubble.appendText(text);
+                text -> {
+                    if (currentAssistantBubble != null) {
+                        currentAssistantBubble.appendText(text);
+                    }
+                },
+                toolName -> {
+                    addSystemBubble("工具调用: " + toolName);
+                },
+                toolName -> {
+                    addSystemBubble("工具完成: " + toolName);
+                },
+                error -> {
+                    addSystemBubble("错误: " + error);
+                },
+                () -> {
+                    sendButton.setDisable(false);
+                    inputArea.setDisable(false);
+                    currentAssistantBubble = null;
                 }
-            },
-            toolName -> {
-                addSystemBubble("工具调用: " + toolName);
-            },
-            toolName -> {
-                addSystemBubble("工具完成: " + toolName);
-            },
-            error -> {
-                addSystemBubble("错误: " + error);
-            },
-            () -> {
-                sendButton.setDisable(false);
-                inputArea.setDisable(false);
-                currentAssistantBubble = null;
-            }
         );
     }
 
@@ -144,7 +164,9 @@ public class ChatPanel {
         agentService.sendMessage(text);
     }
 
-    /** 追加一条用户消息气泡并滚动到底部 */
+    /**
+     * 追加一条用户消息气泡并滚动到底部
+     */
     private MessageBubble addUserBubble(String text) {
         MessageBubble bubble = new MessageBubble("user", text);
         messagesContainer.getChildren().add(bubble.getRoot());
@@ -153,7 +175,9 @@ public class ChatPanel {
         return bubble;
     }
 
-    /** 追加一条空白助手气泡（后续由流式回调逐段填充），返回以便外部引用 */
+    /**
+     * 追加一条空白助手气泡（后续由流式回调逐段填充），返回以便外部引用
+     */
     private MessageBubble addAssistantBubble() {
         MessageBubble bubble = new MessageBubble("assistant", "");
         messagesContainer.getChildren().add(bubble.getRoot());
@@ -162,7 +186,9 @@ public class ChatPanel {
         return bubble;
     }
 
-    /** 追加一条系统提示气泡（工具调用 / 错误等），并滚动到底部 */
+    /**
+     * 追加一条系统提示气泡（工具调用 / 错误等），并滚动到底部
+     */
     private void addSystemBubble(String text) {
         MessageBubble bubble = new MessageBubble("system", text);
         messagesContainer.getChildren().add(bubble.getRoot());
@@ -182,14 +208,18 @@ public class ChatPanel {
         });
     }
 
-    /** 清空消息列表与气泡引用（用于「新会话」等场景） */
+    /**
+     * 清空消息列表与气泡引用（用于「新会话」等场景）
+     */
     public void clearMessages() {
         messagesContainer.getChildren().clear();
         allBubbles.clear();
     }
 
-    /** @return 面板根容器，供 {@link MainWindow} 嵌入布局 */
+    /**
+     * @return 面板根容器，供 {@link MainWindow} 嵌入布局
+     */
     public BorderPane getRoot() {
-        return root;
+        return this.root;
     }
 }

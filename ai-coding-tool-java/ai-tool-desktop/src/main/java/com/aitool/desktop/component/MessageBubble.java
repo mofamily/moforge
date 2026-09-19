@@ -1,26 +1,37 @@
 /**
  * 消息气泡 - 单条聊天消息的渲染组件
- *
+ * <p>
  * 支持 user/assistant/system 三种角色。
  * 代码块检测并渲染为独立 CodeBlock 组件。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 package com.aitool.desktop.component;
 
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.control.Label;
-import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 
 public class MessageBubble {
 
-    /** 气泡根容器 */
+    /**
+     * 气泡根容器
+     */
     private final VBox root;
-    /** 顶部角色标签（你 / AI / 系统） */
+    /**
+     * 顶部角色标签（你 / AI / 系统）
+     */
     private final Label roleLabel;
-    /** 消息正文标签（支持流式追加，不解析 Markdown） */
+    /**
+     * 消息正文标签（支持流式追加，不解析 Markdown）
+     */
     private final Label contentLabel;
-    /** 角色标识：user / assistant / system */
+    /**
+     * 角色标识：user / assistant / system
+     */
     private final String role;
 
     /**
@@ -28,7 +39,7 @@ public class MessageBubble {
      *
      * <p>未对 initialContent 做 Markdown/代码块解析（检索阶段保持简单）。</p>
      *
-     * @param role 角色标识：user / assistant / system
+     * @param role           角色标识：user / assistant / system
      * @param initialContent 初始文本内容（可为空）
      */
     public MessageBubble(String role, String initialContent) {
@@ -60,12 +71,16 @@ public class MessageBubble {
         });
     }
 
-    /** 直接覆盖气泡全文（用于非流式的一次性设置） */
+    /**
+     * 直接覆盖气泡全文（用于非流式的一次性设置）
+     */
     public void setContent(String text) {
         contentLabel.setText(text);
     }
 
-    /** 将角色标识映射为中文展示名（你 / AI / 系统），未知时原样返回 */
+    /**
+     * 将角色标识映射为中文展示名（你 / AI / 系统），未知时原样返回
+     */
     private String getRoleDisplayName(String role) {
         return switch (role) {
             case "user" -> "你";
@@ -75,8 +90,10 @@ public class MessageBubble {
         };
     }
 
-    /** @return 气泡根容器，供面板加入消息列表 */
+    /**
+     * @return 气泡根容器，供面板加入消息列表
+     */
     public VBox getRoot() {
-        return root;
+        return this.root;
     }
 }
