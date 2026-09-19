@@ -1,24 +1,37 @@
 package com.aitool.core.tools;
 
-import com.aitool.core.model.*;
+import com.aitool.core.model.ToolContext;
+import com.aitool.core.model.ToolDefinition;
+import com.aitool.core.model.ToolResult;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 工具注册表 -- 管理所有可被 AI Agent 调用的工具。
- *
+ * <p>
  * 功能：
  * 1. 注册工具（启动时加载所有可用工具）
  * 2. 获取工具定义（发送给 LLM 作为 tools 参数）
  * 3. 执行工具调用（根据 LLM 返回的工具名查找并执行）
- *
+ * <p>
  * 类比：Spring 的 ApplicationContext，按名查找 Bean 并调用。
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class ToolRegistry {
 
-    /** 已注册工具表：键为工具名，值为工具实例；用 LinkedHashMap 保持注册时的插入顺序 */
+    /**
+     * 已注册工具表：键为工具名，值为工具实例；用 LinkedHashMap 保持注册时的插入顺序
+     */
     private final Map<String, Tool> tools = new LinkedHashMap<>();
-    /** 危险操作执行前的用户确认回调；为 null 时跳过确认直接执行 */
+    /**
+     * 危险操作执行前的用户确认回调；为 null 时跳过确认直接执行
+     */
     private ConfirmationCallback confirmationCallback;
 
     /**
@@ -83,7 +96,7 @@ public class ToolRegistry {
         // 需要批准的操作用户确认
         // 注：未注入确认回调时（confirmationCallback 为 null）不做拦截直接执行，
         // 因此上层必须保证危险工具在运行时已配置回调，否则等同于跳过审批。
-        if (tool.requiresApproval() && confirmationCallback != null) {
+        if (tool.requiresApproval() && this.confirmationCallback != null) {
             String msg = "工具 \"" + name + "\" 需要确认执行: "
                     + (params != null ? params.toString() : "无参数");
             if (!confirmationCallback.requestApproval(name, msg)) {
