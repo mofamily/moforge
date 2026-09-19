@@ -2,9 +2,11 @@ package com.aitool.core.tools;
 
 import com.aitool.core.model.*;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -15,6 +17,10 @@ import java.util.concurrent.TimeUnit;
  * - git_push:  推送到远端，可选创建合并请求（DANGEROUS，需批准）
  * 命令通过 {@code sh -c "git ..."} 拼接执行，风险较高，故均需用户批准；
  * 调用方（LLM）传入的 name/branch 等参数直接参与命令构造，使用时应确保来源可信。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class GitExtendedTools {
 
@@ -29,9 +35,9 @@ public class GitExtendedTools {
     static String execGit(String cwd, String args) {
         try {
             Process p = new ProcessBuilder("sh", "-c", "git " + args)
-                .directory(new File(cwd))
-                .redirectErrorStream(true)
-                .start();
+                    .directory(new File(cwd))
+                    .redirectErrorStream(true)
+                    .start();
             StringBuilder sb = new StringBuilder();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line;
@@ -56,35 +62,77 @@ public class GitExtendedTools {
     // ================================================================
     // git_branch
     // ================================================================
+
     /**
      * 创建 git_branch 工具：列出/创建/切换分支。会改变本地分支状态，风险 MODERATE，需批准。
      *
      * @return git_branch 工具实例
      */
     public static Tool gitBranch() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "git_branch",
-                    "Git branch management. Actions:\n" +
-                    "- list: List all branches\n" +
-                    "- create: Create a new branch (requires name)\n" +
-                    "- switch: Switch to existing branch (requires name)\n" +
-                    "- create_and_switch: Create and switch to new branch (requires name)",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "action", Map.of("type", "string", "description", "Action: list, create, switch, create_and_switch"),
-                            "name", Map.of("type", "string", "description", "Branch name (required for create/switch/create_and_switch)")
-                        ),
-                        "required", List.of("action")
-                    )
+                        "git_branch",
+                        "Git branch management. Actions:\n" +
+                                "- list: List all branches\n" +
+                                "- create: Create a new branch (requires name)\n" +
+                                "- switch: Switch to existing branch (requires name)\n" +
+                                "- create_and_switch: Create and switch to new branch (requires name)",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "action", Map.of("type", "string", "description", "Action: list, create, switch, create_and_switch"),
+                                        "name", Map.of("type", "string", "description", "Branch name (required for create/switch/create_and_switch)")
+                                ),
+                                "required", List.of("action")
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.MODERATE; }
-            @Override public boolean requiresApproval() { return true; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.MODERATE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String action = (String) params.get("action");
                 String name = (String) params.get("name");
@@ -112,6 +160,7 @@ public class GitExtendedTools {
     // ================================================================
     // git_push
     // ================================================================
+
     /**
      * 创建 git_push 工具：推送当前分支到远端，可选地设置上游或创建合并请求。
      * 会影响远端仓库，风险 DANGEROUS，需批准。
@@ -119,29 +168,70 @@ public class GitExtendedTools {
      * @return git_push 工具实例
      */
     public static Tool gitPush() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
-            @Override public ToolDefinition definition() {
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "git_push",
-                    "Push current branch to remote. Actions:\n" +
-                    "- push: Git push\n" +
-                    "- push_upstream: First push with upstream set\n" +
-                    "- create_mr: Push and attempt to create merge request",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "action", Map.of("type", "string", "description", "Action: push, push_upstream, create_mr"),
-                            "remote", Map.of("type", "string", "description", "Remote name, default origin"),
-                            "branch", Map.of("type", "string", "description", "Branch name, default current branch")
-                        ),
-                        "required", List.of("action")
-                    )
+                        "git_push",
+                        "Push current branch to remote. Actions:\n" +
+                                "- push: Git push\n" +
+                                "- push_upstream: First push with upstream set\n" +
+                                "- create_mr: Push and attempt to create merge request",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "action", Map.of("type", "string", "description", "Action: push, push_upstream, create_mr"),
+                                        "remote", Map.of("type", "string", "description", "Remote name, default origin"),
+                                        "branch", Map.of("type", "string", "description", "Branch name, default current branch")
+                                ),
+                                "required", List.of("action")
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.DANGEROUS; }
-            @Override public boolean requiresApproval() { return true; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.DANGEROUS;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
 
             @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param context context
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext context) {
                 String action = (String) params.get("action");
                 String remote = params.getOrDefault("remote", "origin").toString();

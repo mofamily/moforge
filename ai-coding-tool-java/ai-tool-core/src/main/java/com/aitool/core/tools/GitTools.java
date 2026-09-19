@@ -2,8 +2,13 @@ package com.aitool.core.tools;
 
 import com.aitool.core.model.*;
 
-import java.io.*;
-import java.util.*;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -15,6 +20,10 @@ import java.util.concurrent.TimeUnit;
  * - git_log:     查看提交历史（只读）
  * - git_commit:  暂存并提交（会改变仓库状态，需批准）
  * 所有命令通过 {@code git} 子进程执行，统一 30 秒超时。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class GitTools {
 
@@ -64,18 +73,59 @@ public class GitTools {
      * @return git_status 工具实例
      */
     public static Tool gitStatus() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "git_status",
-                    "查看 Git 仓库的当前状态（修改、暂存、未跟踪文件等）",
-                    Map.of("type", "object", "properties", Map.of(), "required", List.of())
+                        "git_status",
+                        "查看 Git 仓库的当前状态（修改、暂存、未跟踪文件等）",
+                        Map.of("type", "object", "properties", Map.of(), "required", List.of())
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
             @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
+
+            @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param ctx ctx
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext ctx) {
                 String output = runGit(ctx.workspacePath(), "status", "--short");
                 return new ToolResult(true, output, null);
@@ -89,31 +139,73 @@ public class GitTools {
      * @return git_diff 工具实例
      */
     public static Tool gitDiff() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "git_diff",
-                    "查看 Git 仓库中未暂存的更改（unified diff 格式）",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "staged", Map.of("type", "boolean", "description", "是否只查看已暂存的更改"),
-                            "file", Map.of("type", "string", "description", "只查看指定文件的更改")
-                        ),
-                        "required", List.of()
-                    )
+                        "git_diff",
+                        "查看 Git 仓库中未暂存的更改（unified diff 格式）",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "staged", Map.of("type", "boolean", "description", "是否只查看已暂存的更改"),
+                                        "file", Map.of("type", "string", "description", "只查看指定文件的更改")
+                                ),
+                                "required", List.of()
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
             @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
+
+            @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param ctx ctx
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext ctx) {
                 List<String> args = new ArrayList<>(List.of("diff"));
                 if (Boolean.TRUE.equals(params.get("staged"))) args.add("--staged");
                 Object fileObj = params.get("file");
                 if (fileObj instanceof String file && !file.isEmpty()) {
-                    args.add("--"); args.add(file);
+                    args.add("--");
+                    args.add(file);
                 }
                 String output = runGit(ctx.workspacePath(), args.toArray(new String[0]));
                 // 差异过长时截断到 5000 字符，避免大 diff 挤占 LLM 上下文
@@ -129,34 +221,76 @@ public class GitTools {
      * @return git_log 工具实例
      */
     public static Tool gitLog() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "git_log",
-                    "\u67e5\u770b Git \u63d0\u4ea4\u5386\u53f2\u8bb0\u5f55",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "count", Map.of("type", "number", "description", "\u663e\u793a\u7684\u63d0\u4ea4\u6570\u91cf\uff08\u9ed8\u8ba4 10\uff09"),
-                            "file", Map.of("type", "string", "description", "\u53ea\u67e5\u770b\u6307\u5b9a\u6587\u4ef6\u7684\u63d0\u4ea4\u5386\u53f2")
-                        ),
-                        "required", List.of()
-                    )
+                        "git_log",
+                        "\u67e5\u770b Git \u63d0\u4ea4\u5386\u53f2\u8bb0\u5f55",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "count", Map.of("type", "number", "description", "\u663e\u793a\u7684\u63d0\u4ea4\u6570\u91cf\uff08\u9ed8\u8ba4 10\uff09"),
+                                        "file", Map.of("type", "string", "description", "\u53ea\u67e5\u770b\u6307\u5b9a\u6587\u4ef6\u7684\u63d0\u4ea4\u5386\u53f2")
+                                ),
+                                "required", List.of()
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.SAFE; }
-            @Override public boolean requiresApproval() { return false; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
             @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.SAFE;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return false;
+            }
+
+            @Override
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param ctx ctx
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext ctx) {
                 int count = Math.min(
-                    params.get("count") instanceof Number n ? n.intValue() : 10,
-                    50
+                        params.get("count") instanceof Number n ? n.intValue() : 10,
+                        50
                 );
                 List<String> args = new ArrayList<>(List.of("log", "-" + count, "--oneline", "--decorate"));
                 Object fileObj = params.get("file");
                 if (fileObj instanceof String file && !file.isEmpty()) {
-                    args.add("--"); args.add(file);
+                    args.add("--");
+                    args.add(file);
                 }
                 String output = runGit(ctx.workspacePath(), args.toArray(new String[0]));
                 return new ToolResult(true, output, null);
@@ -171,30 +305,71 @@ public class GitTools {
      * @return git_commit 工具实例
      */
     public static Tool gitCommit() {
+
+        /**
+         * Tool。
+         *
+         * @return 执行结果
+         */
         return new Tool() {
             @Override
+
+            /**
+             * definition。
+             *
+             * @return 执行结果
+             */
             public ToolDefinition definition() {
                 return new ToolDefinition(new ToolFunction(
-                    "git_commit",
-                    "\u521b\u5efa Git \u63d0\u4ea4\u3002\u63d0\u4ea4\u524d\u4f1a\u5148\u6267\u884c git add \u6682\u5b58\u53d8\u66f4\u6587\u4ef6\u3002",
-                    Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "message", Map.of("type", "string", "description", "\u63d0\u4ea4\u4fe1\u606f"),
-                            "files", Map.of(
-                                "type", "array",
-                                "items", Map.of("type", "string"),
-                                "description", "\u8981\u63d0\u4ea4\u7684\u6587\u4ef6\u5217\u8868\uff08\u53ef\u9009\uff09"
-                            )
-                        ),
-                        "required", List.of("message")
-                    )
+                        "git_commit",
+                        "\u521b\u5efa Git \u63d0\u4ea4\u3002\u63d0\u4ea4\u524d\u4f1a\u5148\u6267\u884c git add \u6682\u5b58\u53d8\u66f4\u6587\u4ef6\u3002",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "message", Map.of("type", "string", "description", "\u63d0\u4ea4\u4fe1\u606f"),
+                                        "files", Map.of(
+                                                "type", "array",
+                                                "items", Map.of("type", "string"),
+                                                "description", "\u8981\u63d0\u4ea4\u7684\u6587\u4ef6\u5217\u8868\uff08\u53ef\u9009\uff09"
+                                        )
+                                ),
+                                "required", List.of("message")
+                        )
                 ));
             }
-            @Override public RiskLevel riskLevel() { return RiskLevel.DANGEROUS; }
-            @Override public boolean requiresApproval() { return true; }
+
+            /**
+             * 返回该工具的风险等级，供 HITL 授权门禁判定。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public RiskLevel riskLevel() {
+                return RiskLevel.DANGEROUS;
+            }
+
+            /**
+             * 判断执行前是否需要用户显式授权。
+             *
+             * @return 执行结果
+             */
+            @Override
+            public boolean requiresApproval() {
+                return true;
+            }
+
             @Override
             @SuppressWarnings("unchecked")
+
+            /**
+             * 执行该工具的具体逻辑，返回结构化结果。
+             *
+             * @param String String
+             * @param params params
+             * @param ctx ctx
+             *
+             * @return 执行结果
+             */
             public ToolResult execute(Map<String, Object> params, ToolContext ctx) {
                 Object msgObj = params.get("message");
                 if (!(msgObj instanceof String message) || message.trim().isEmpty()) {
