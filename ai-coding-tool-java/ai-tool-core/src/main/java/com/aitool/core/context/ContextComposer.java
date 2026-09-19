@@ -5,42 +5,78 @@ import java.util.stream.Collectors;
 
 /**
  * Java 上下文编排器 — 最小可行实现
- *
+ * <p>
  * 负责：
  * 1. 项目上下文检测（语言、框架、包管理器）
  * 2. 对话线程摘要（按轮次分组）
  * 3. 关键词主题检测（基于规则，不依赖 LLM）
  * 4. 上下文 token 估算与截断建议
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class ContextComposer {
 
-    /** 检测出的项目上下文信息，作为 Agent 理解当前工程的「静态画像」。 */
+    /**
+     * 检测出的项目上下文信息，作为 Agent 理解当前工程的「静态画像」。
+     */
     public static class ProjectInfo {
-        /** 主语言，来自 LANG_KEYWORDS 命中判断（如 Java / Python） */
+        /**
+         * 主语言，来自 LANG_KEYWORDS 命中判断（如 Java / Python）
+         */
         public String language;
-        /** 命中框架（如 Spring Boot / React），可能为 null 表示未识别 */
+        /**
+         * 命中框架（如 Spring Boot / React），可能为 null 表示未识别
+         */
         public String framework;
-        /** 包管理器（npm / maven / cargo 等） */
+        /**
+         * 包管理器（npm / maven / cargo 等）
+         */
         public String packageManager;
-        /** 构建工具（Vite / Maven / Gradle 等） */
+        /**
+         * 构建工具（Vite / Maven / Gradle 等）
+         */
         public String buildTool;
-        /** 参与检测的全部文件名清单 */
+        /**
+         * 参与检测的全部文件名清单
+         */
         public List<String> detectedFiles;
     }
 
-    /** 一段连续对话线程的摘要：把语义相近的相邻消息归并为「话题块」。 */
+    /**
+     * 一段连续对话线程的摘要：把语义相近的相邻消息归并为「话题块」。
+     */
     public static class ThreadSummary {
-        /** 线程起始轮次（不可变，作为分组边界锚点） */
+        /**
+         * 线程起始轮次（不可变，作为分组边界锚点）
+         */
         public final int turnStart;
-        /** 线程结束轮次，随消息合并向后延伸 */
+        /**
+         * 线程结束轮次，随消息合并向后延伸
+         */
         public int turnEnd;
-        /** 该线程识别出的主题（来自 TOPIC_KEYWORDS） */
+        /**
+         * 该线程识别出的主题（来自 TOPIC_KEYWORDS）
+         */
         public String topic;
-        /** 线程内累计去重的关键词集合 */
+        /**
+         * 线程内累计去重的关键词集合
+         */
         public final List<String> keywords;
-        /** 一句话简要描述，由 setBrief 生成 */
+        /**
+         * 一句话简要描述，由 setBrief 生成
+         */
         public String brief;
 
+        /**
+         * Thread Summary。
+         *
+         * @param turn     turn
+         * @param topic    topic
+         * @param keywords keywords
+         * @return 执行结果
+         */
         ThreadSummary(int turn, String topic, List<String> keywords) {
             this.turnStart = turn;
             this.turnEnd = turn;
@@ -48,24 +84,47 @@ public class ContextComposer {
             this.keywords = keywords;
         }
 
-        void update(int turn) { this.turnEnd = turn; }
-        void setBrief(String b) { this.brief = b; }
+        /**
+         * 更新。
+         *
+         * @param turn turn
+         * @return 无返回值
+         */
+        void update(int turn) {
+            this.turnEnd = turn;
+        }
+
+        /**
+         * set Brief。
+         *
+         * @param b b
+         * @return 无返回值
+         */
+        void setBrief(String b) {
+            this.brief = b;
+        }
     }
 
     // 语言检测关键词
+    /**
+     * 用于语言识别的关键词集合（命中则推断项目主语言）
+     */
     private static final Map<String, List<String>> LANG_KEYWORDS = Map.of(
-        "TypeScript", List.of(".ts", ".tsx", "tsconfig", "angular"),
-        "JavaScript", List.of(".js", ".jsx", "package.json", "node_modules"),
-        "Python", List.of(".py", "requirements.txt", "pyproject.toml", "Pipfile"),
-        "Java", List.of(".java", "pom.xml", "build.gradle", ".classpath"),
-        "Go", List.of(".go", "go.mod", "go.sum"),
-        "Rust", List.of(".rs", "Cargo.toml", "Cargo.lock"),
-        "Ruby", List.of(".rb", "Gemfile", "Rakefile"),
-        "PHP", List.of(".php", "composer.json"),
-        "C/C++", List.of(".c", ".cpp", ".h", ".hpp", "CMakeLists.txt", "Makefile")
+            "TypeScript", List.of(".ts", ".tsx", "tsconfig", "angular"),
+            "JavaScript", List.of(".js", ".jsx", "package.json", "node_modules"),
+            "Python", List.of(".py", "requirements.txt", "pyproject.toml", "Pipfile"),
+            "Java", List.of(".java", "pom.xml", "build.gradle", ".classpath"),
+            "Go", List.of(".go", "go.mod", "go.sum"),
+            "Rust", List.of(".rs", "Cargo.toml", "Cargo.lock"),
+            "Ruby", List.of(".rb", "Gemfile", "Rakefile"),
+            "PHP", List.of(".php", "composer.json"),
+            "C/C++", List.of(".c", ".cpp", ".h", ".hpp", "CMakeLists.txt", "Makefile")
     );
 
     // 框架检测关键词
+    /**
+     * 用于框架识别的关键词集合（命中则推断技术栈）
+     */
     @SuppressWarnings("serial")
     private static final Map<String, List<String>> FW_KEYWORDS = new HashMap<>() {{
         put("React", List.of("react", "jsx", "useState", "useEffect"));
@@ -83,6 +142,9 @@ public class ContextComposer {
     }};
 
     // 线程主题关键词
+    /**
+     * 用于话题/主题识别的关键词集合（辅助会话话题摘要）
+     */
     @SuppressWarnings("serial")
     private static final Map<String, List<String>> TOPIC_KEYWORDS = new HashMap<>() {{
         put("工具扩展", List.of("tool", "工具", "createTool", "ToolRegistry", "register"));
@@ -161,7 +223,7 @@ public class ContextComposer {
      * <p>按「相邻消息主题是否变化」切分线程：主题变化即开启新线程，相同则合并关键词并延伸结束轮次。
      * 最后为每个线程生成一句话 brief（主题 + 前 3 个关键词）。</p>
      *
-     * @param messages     对话消息文本列表（按时间顺序）
+     * @param messages    对话消息文本列表（按时间顺序）
      * @param currentTurn 当前轮次（预留，用于将来按轮次截断，当前未使用）
      * @return 线程摘要列表；空输入返回空列表
      */
@@ -191,11 +253,18 @@ public class ContextComposer {
         // 为每个线程生成简要描述
         for (ThreadSummary ts : summaries) {
             ts.setBrief(ts.topic + ": " + String.join(", ", ts.keywords.subList(
-                0, Math.min(ts.keywords.size(), 3))));
+                    0, Math.min(ts.keywords.size(), 3))));
         }
 
         return summaries;
     }
+
+    /**
+     * 探测 Topic。
+     *
+     * @param text text
+     * @return String 结果
+     */
 
     private String detectTopic(String text) {
         String lower = text.toLowerCase();
@@ -209,14 +278,21 @@ public class ContextComposer {
         return "通用讨论";
     }
 
+    /**
+     * 执行 extractKeywords 操作。
+     *
+     * @param text text
+     * @return List<String> 结果
+     */
+
     private List<String> extractKeywords(String text) {
         String[] words = text.split("[\\s,.!?;:()\\[\\]{}\"']+");
         return Arrays.stream(words)
-            .filter(w -> w.length() >= 3 && w.length() <= 30)
-            .filter(w -> w.matches("[a-zA-Z0-9\\u4e00-\\u9fa5_-]+"))
-            .distinct()
-            .limit(10)
-            .collect(Collectors.toList());
+                .filter(w -> w.length() >= 3 && w.length() <= 30)
+                .filter(w -> w.matches("[a-zA-Z0-9\\u4e00-\\u9fa5_-]+"))
+                .distinct()
+                .limit(10)
+                .collect(Collectors.toList());
     }
 
     /**

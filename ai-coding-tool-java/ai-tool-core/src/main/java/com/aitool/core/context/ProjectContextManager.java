@@ -1,10 +1,13 @@
 package com.aitool.core.context;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -13,11 +16,18 @@ import java.util.stream.Collectors;
  *
  * <p>无 LLM 依赖，纯文件系统扫描。典型用途：将检测到的工程画像与自定义规则
  * 注入 System Prompt，使 Agent 理解「当前在哪个项目里工作」。</p>
+ *
+ * @author jizhen
+ * @CreateDate: 2026/9/17 03:55
+ * @Version: 1.0
  */
 public class ProjectContextManager {
 
-    /** 标志性文件 → 工程类型 的映射；命中其一即可判定主语言栈 */
+    /**
+     * 标志性文件 → 工程类型 的映射；命中其一即可判定主语言栈
+     */
     private static final Map<String, String> PROJECT_MARKERS = new LinkedHashMap<>();
+
     static {
         PROJECT_MARKERS.put("package.json", "node");
         PROJECT_MARKERS.put("pom.xml", "java");
@@ -32,23 +42,43 @@ public class ProjectContextManager {
         PROJECT_MARKERS.put("Gemfile", "ruby");
     }
 
-    /** 规范化后的项目根目录绝对路径 */
+    /**
+     * 规范化后的项目根目录绝对路径
+     */
     private final Path rootPath;
-    /** 已识别的工程类型；"unknown" 表示尚未检测 */
+    /**
+     * 已识别的工程类型；"unknown" 表示尚未检测
+     */
     private String projectType = "unknown";
-    /** 命中的标志性配置文件名列表 */
+    /**
+     * 命中的标志性配置文件名列表
+     */
     private List<String> configFiles = new ArrayList<>();
-    /** 工程结构的一句话摘要（类型 + 目录 + 文件 + 配置） */
+    /**
+     * 工程结构的一句话摘要（类型 + 目录 + 文件 + 配置）
+     */
     private String structSummary = "";
-    /** 相对路径 → 文件内容的全量索引，供 findRelevantFiles 检索 */
+    /**
+     * 相对路径 → 文件内容的全量索引，供 findRelevantFiles 检索
+     */
     private final Map<String, String> fileIndex = new HashMap<>();
-    /** 解析自 .gitignore 的忽略规则，索引时用于跳过无关文件 */
+    /**
+     * 解析自 .gitignore 的忽略规则，索引时用于跳过无关文件
+     */
     private final List<String> gitignorePatterns = new ArrayList<>();
 
+    /**
+     * Project Context Manager。
+     *
+     * @param rootPath root Path
+     */
     public ProjectContextManager(Path rootPath) {
         this.rootPath = rootPath.toAbsolutePath().normalize();
     }
 
+    /**
+     * Project Context Manager。
+     */
     public ProjectContextManager() {
         this(Path.of(".").toAbsolutePath());
     }
@@ -59,7 +89,7 @@ public class ProjectContextManager {
      * @return 工程类型标识（node / java / python / go / rust / php / ruby / dotnet / unknown）
      */
     public String detectProject() {
-        if (!"unknown".equals(projectType)) return projectType;
+        if (!"unknown".equals(this.projectType)) return this.projectType;
 
         File dir = rootPath.toFile();
         String[] files = dir.list();
@@ -68,30 +98,32 @@ public class ProjectContextManager {
         for (String file : files) {
             String type = PROJECT_MARKERS.get(file);
             if (type != null) {
-                projectType = type;
+                this.projectType = type;
                 configFiles.add(file);
             }
         }
         // 检测 csproj/sln（glob 匹配）
         for (String file : files) {
-            if ((file.endsWith(".csproj") || file.endsWith(".sln")) && "unknown".equals(projectType)) {
-                projectType = "dotnet";
+            if ((file.endsWith(".csproj") || file.endsWith(".sln")) && "unknown".equals(this.projectType)) {
+                this.projectType = "dotnet";
                 configFiles.add(file);
             }
         }
 
-        if (!"unknown".equals(projectType)) {
-            structSummary = buildSummary();
+        if (!"unknown".equals(this.projectType)) {
+            this.structSummary = buildSummary();
         }
 
-        return projectType;
+        return this.projectType;
     }
 
-    /** 生成工程结构摘要：列出顶层目录/文件与配置要点，跳过 node_modules 等噪声目录。 */
+    /**
+     * 生成工程结构摘要：列出顶层目录/文件与配置要点，跳过 node_modules 等噪声目录。
+     */
     private String buildSummary() {
         File dir = rootPath.toFile();
         String[] entries = dir.list();
-        if (entries == null) return "Type: " + projectType;
+        if (entries == null) return "Type: " + this.projectType;
 
         List<String> subdirs = new ArrayList<>();
         List<String> topFiles = new ArrayList<>();
@@ -105,10 +137,10 @@ public class ProjectContextManager {
         }
 
         String config = readConfigSummary();
-        return "Type: " + projectType
-            + ", Dirs: " + String.join(", ", subdirs.subList(0, Math.min(8, subdirs.size())))
-            + ", Files: " + String.join(", ", topFiles.subList(0, Math.min(8, topFiles.size())))
-            + (config.isEmpty() ? "" : "\nConfig: " + config);
+        return "Type: " + this.projectType
+                + ", Dirs: " + String.join(", ", subdirs.subList(0, Math.min(8, subdirs.size())))
+                + ", Files: " + String.join(", ", topFiles.subList(0, Math.min(8, topFiles.size())))
+                + (config.isEmpty() ? "" : "\nConfig: " + config);
     }
 
     /**
@@ -116,11 +148,11 @@ public class ProjectContextManager {
      */
     private String readConfigSummary() {
         try {
-            return switch (projectType) {
+            return switch (this.projectType) {
                 case "node" -> {
                     Path pkgPath = rootPath.resolve("package.json");
                     String raw = Files.readString(pkgPath);
-                    var pkg = new com.fasterxml.jackson.databind.ObjectMapper().readValue(raw, Map.class);
+                    var pkg = new ObjectMapper().readValue(raw, Map.class);
                     String name = (String) pkg.getOrDefault("name", "unknown");
                     @SuppressWarnings("unchecked")
                     Map<String, String> deps = (Map<String, String>) pkg.getOrDefault("dependencies", Map.of());
@@ -145,8 +177,8 @@ public class ProjectContextManager {
                     Path reqPath = rootPath.resolve("requirements.txt");
                     if (Files.exists(reqPath)) {
                         List<String> deps = Files.readAllLines(reqPath).stream()
-                            .filter(l -> !l.trim().isEmpty() && !l.trim().startsWith("#"))
-                            .limit(15).toList();
+                                .filter(l -> !l.trim().isEmpty() && !l.trim().startsWith("#"))
+                                .limit(15).toList();
                         yield "Deps: " + String.join(", ", deps);
                     }
                     yield "";
@@ -174,7 +206,7 @@ public class ProjectContextManager {
     public void buildIndex() {
         loadGitignore();
         Set<String> exclude = Set.of("node_modules", ".git", "dist", "target", "build", ".next", "coverage", "__pycache__", ".venv", "vendor");
-        walkDir(rootPath, exclude);
+        walkDir(this.rootPath, exclude);
     }
 
     /**
@@ -185,19 +217,20 @@ public class ProjectContextManager {
             Path gitignore = rootPath.resolve(".gitignore");
             if (Files.exists(gitignore)) {
                 Files.readAllLines(gitignore).stream()
-                    .map(String::trim)
-                    .filter(l -> !l.isEmpty() && !l.startsWith("#"))
-                    .map(l -> l.replaceAll("/+$", ""))
-                    .forEach(gitignorePatterns::add);
+                        .map(String::trim)
+                        .filter(l -> !l.isEmpty() && !l.startsWith("#"))
+                        .map(l -> l.replaceAll("/+$", ""))
+                        .forEach(this.gitignorePatterns::add);
             }
-        } catch (IOException ignored) { }
+        } catch (IOException ignored) {
+        }
     }
 
     /**
      * 检查路径是否匹配 .gitignore 规则
      */
     private boolean matchesGitignore(String relativePath) {
-        for (String pattern : gitignorePatterns) {
+        for (String pattern : this.gitignorePatterns) {
             if (pattern.startsWith("/")) {
                 String sub = pattern.substring(1);
                 if (relativePath.equals(sub) || relativePath.startsWith(sub + "/")) return true;
@@ -207,15 +240,22 @@ public class ProjectContextManager {
             } else if (pattern.contains("*")) {
                 String regex = "^" + pattern.replace(".", "\\.").replace("*", ".*") + "$";
                 String fileName = relativePath.contains("/")
-                    ? relativePath.substring(relativePath.lastIndexOf('/') + 1) : relativePath;
+                        ? relativePath.substring(relativePath.lastIndexOf('/') + 1) : relativePath;
                 if (Pattern.matches(regex, relativePath) || Pattern.matches(regex, fileName)) return true;
             } else {
                 if (relativePath.equals(pattern) || relativePath.startsWith(pattern + "/")
-                    || relativePath.endsWith("/" + pattern)) return true;
+                        || relativePath.endsWith("/" + pattern)) return true;
             }
         }
         return false;
     }
+
+    /**
+     * 执行 walkDir 操作。
+     *
+     * @param dir     目录
+     * @param exclude exclude
+     */
 
     private void walkDir(Path dir, Set<String> exclude) {
         File[] entries = dir.toFile().listFiles();
@@ -234,7 +274,8 @@ public class ProjectContextManager {
                 try {
                     String content = Files.readString(entry.toPath());
                     fileIndex.put(relative, content);
-                } catch (IOException ignored) { }
+                } catch (IOException ignored) {
+                }
             }
         }
     }
@@ -267,9 +308,9 @@ public class ProjectContextManager {
         }
 
         return scores.entrySet().stream()
-            .sorted((a, b) -> b.getValue() - a.getValue())
-            .limit(maxResults)
-            .toList();
+                .sorted((a, b) -> b.getValue() - a.getValue())
+                .limit(maxResults)
+                .toList();
     }
 
     /**
@@ -286,7 +327,8 @@ public class ProjectContextManager {
                     String content = Files.readString(rulePath).trim();
                     if (!content.isEmpty()) return content;
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException ignored) {
+            }
         }
         return null;
     }
@@ -295,13 +337,21 @@ public class ProjectContextManager {
      * .aitoolrc 结构化配置 — 从规则文件解析出的「行为 + 安全 + 设置」三段式配置。
      */
     public static class AitoolrcConfig {
-        /** Behavior 段：对 Agent 的行为偏好说明文本 */
+        /**
+         * Behavior 段：对 Agent 的行为偏好说明文本
+         */
         public String behavior = "";
-        /** Security 段：被允许执行的命令白名单 */
+        /**
+         * Security 段：被允许执行的命令白名单
+         */
         public List<String> allowedCommands;
-        /** Security 段：被允许访问的路径白名单 */
+        /**
+         * Security 段：被允许访问的路径白名单
+         */
         public List<String> allowedPaths;
-        /** Settings 段：覆盖的模型名（如 deepseek-chat） */
+        /**
+         * Settings 段：覆盖的模型名（如 deepseek-chat）
+         */
         public String model;
     }
 
@@ -319,7 +369,8 @@ public class ProjectContextManager {
                     String content = Files.readString(rulePath).trim();
                     if (!content.isEmpty()) return parseAitoolrc(content);
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException ignored) {
+            }
         }
         return null;
     }
@@ -328,16 +379,39 @@ public class ProjectContextManager {
      * 列出规则文件状态 — 便于 CLI 提示用户当前生效的规则来源。
      */
     public static class RuleFileStatus {
-        /** 规则文件名（.cursorrules / .aitoolrc / .aitoolrules） */
+        /**
+         * 规则文件名（.cursorrules / .aitoolrc / .aitoolrules）
+         */
         public String fileName;
-        /** 该文件是否存在于项目根 */
+        /**
+         * 该文件是否存在于项目根
+         */
         public boolean exists;
-        /** 文件字节大小（不存在时为 0） */
+        /**
+         * 文件字节大小（不存在时为 0）
+         */
         public long size;
+
+        /**
+         * Rule File Status。
+         *
+         * @param fn fn
+         * @param ex ex
+         * @param sz sz
+         * @return 执行结果
+         */
         public RuleFileStatus(String fn, boolean ex, long sz) {
-            this.fileName = fn; this.exists = ex; this.size = sz;
+            this.fileName = fn;
+            this.exists = ex;
+            this.size = sz;
         }
     }
+
+    /**
+     * 列出 RuleFiles。
+     *
+     * @return List<RuleFileStatus> 结果
+     */
 
     public List<RuleFileStatus> listRuleFiles() {
         String[] ruleFiles = {".cursorrules", ".aitoolrc", ".aitoolrules"};
@@ -356,6 +430,13 @@ public class ProjectContextManager {
         }
         return results;
     }
+
+    /**
+     * 解析 Aitoolrc。
+     *
+     * @param content content
+     * @return AitoolrcConfig 结果
+     */
 
     private static AitoolrcConfig parseAitoolrc(String content) {
         AitoolrcConfig config = new AitoolrcConfig();
@@ -379,16 +460,16 @@ public class ProjectContextManager {
         config.behavior = String.join("\n", behaviorLines).trim();
 
         String secText = String.join("\n", securityLines);
-        java.util.regex.Matcher cmdMatch = java.util.regex.Pattern
-                .compile("allowed_commands\\s*:\\s*(.+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+        Matcher cmdMatch = Pattern
+                .compile("allowed_commands\\s*:\\s*(.+)", Pattern.CASE_INSENSITIVE)
                 .matcher(secText);
         if (cmdMatch.find()) {
             config.allowedCommands = Arrays.stream(cmdMatch.group(1).split(","))
                     .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
         }
 
-        java.util.regex.Matcher pathMatch = java.util.regex.Pattern
-                .compile("allowed_paths\\s*:\\s*(.+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+        Matcher pathMatch = Pattern
+                .compile("allowed_paths\\s*:\\s*(.+)", Pattern.CASE_INSENSITIVE)
                 .matcher(secText);
         if (pathMatch.find()) {
             config.allowedPaths = Arrays.stream(pathMatch.group(1).split(","))
@@ -396,8 +477,8 @@ public class ProjectContextManager {
         }
 
         String setText = String.join("\n", settingsLines);
-        java.util.regex.Matcher modelMatch = java.util.regex.Pattern
-                .compile("model\\s*:\\s*(.+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+        Matcher modelMatch = Pattern
+                .compile("model\\s*:\\s*(.+)", Pattern.CASE_INSENSITIVE)
                 .matcher(setText);
         if (modelMatch.find()) {
             config.model = modelMatch.group(1).trim();
@@ -406,8 +487,39 @@ public class ProjectContextManager {
         return config;
     }
 
-    public String getProjectType() { return projectType; }
-    public List<String> getConfigFiles() { return configFiles; }
-    public String getStructSummary() { return structSummary; }
-    public String getRootPath() { return rootPath.toString(); }
+    /**
+     * get Project Type。
+     *
+     * @return 执行结果
+     */
+    public String getProjectType() {
+        return this.projectType;
+    }
+
+    /**
+     * get Config Files。
+     *
+     * @return 执行结果
+     */
+    public List<String> getConfigFiles() {
+        return this.configFiles;
+    }
+
+    /**
+     * get Struct Summary。
+     *
+     * @return 执行结果
+     */
+    public String getStructSummary() {
+        return this.structSummary;
+    }
+
+    /**
+     * get Root Path。
+     *
+     * @return 执行结果
+     */
+    public String getRootPath() {
+        return rootPath.toString();
+    }
 }
