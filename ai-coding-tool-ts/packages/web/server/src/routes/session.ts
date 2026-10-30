@@ -1,145 +1,160 @@
-import { Router } from "express";
-import { mkdirSync, existsSync } from "fs";
-import { agentService } from "../services/agent-service.js";
-import { getSessionManager } from "@ai-tool/core";
-import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js";
-
 /**
- * 工作区（会话）相关的 REST 路由处理器集合。
+ * Session。
  *
- * 会话 = 一个独立的 Agent 对话上下文，绑定一个项目目录（projectPath）。
- * 工作空间策略（用户明确「选中的目录即 agent 工作空间」）：不再自动生成任务隔离子目录，
- * 直接使用用户选中的 projectPath 作为 agent cwd 与文件树根；workspaceDir 字段保留为空，
- * 运行时由 guardedRun / project.ts 回退 projectPath。
+ * 导出符号：sessionRouter。
  */
-export const sessionRouter: Router = Router();
-
-const sessionManager = getSessionManager();
-
-/** GET / — 列出所有工作区（会话）元信息。 */
-sessionRouter.get("/", (_req, res) => {
-  res.json(sessionManager.listWorkspaces());
-});
-
-/** POST / — 新建会话：生成 ID、绑定项目路径、生成任务子目录、登记工作区映射并回显元信息。 */
-sessionRouter.post("/", (req, res) => {
-  const { name, projectPath, model, workspaceDir } = req.body;
-  const id = sessionManager.generateId();
-  const effectivePath = projectPath || "/workspace";
-  // 工作空间策略：直接使用用户选中的目录作为工作空间，不再自动生成 task-<时间> 子目录
-  // （与 guardedRun / project.ts 一致：选中目录即 agent cwd）。未显式传入 workspaceDir 时留空，
-  // 运行时由 guardedRun 回退 projectPath。
-  const effectiveWsDir = (workspaceDir && String(workspaceDir).trim())
-    ? String(workspaceDir).trim()
-    : "";
-  sessionManager.saveSession(
-    id,
-    name || `会话 ${sessionManager.listSessions().length + 1}`,
-    [],
-    effectivePath,
-    model || "unknown",
-    effectiveWsDir,
-  );
-  setWorkspaceForSession(id, effectivePath, name || `workspace-${id.substring(0, 8)}`);
-  const meta = sessionManager.getSessionMeta(id);
-  res.json({ ...meta, projectPath: effectivePath, workspaceDir: effectiveWsDir });
-});
-
-/**
- * POST /open — 按目录打开工作区（幂等），落地 "1 目录 : N 任务 / per_workspace" 决策。
- *
- * 与 project 的 POST /init 关键区别：**绝不改写既有会话的 project_path**，
- * 从根源上避免"选 A 工作区却显示 B 数据"的 bug。
- * - 该目录已有会话（按规范化路径匹配）→ 复用最近更新的会话（reused=true）；
- * - 否则新建一个绑定该目录的会话（reused=false）。
- * 前端拿到会话后走 switchSession，即可正确切换消息/任务/文件树。
- */
-sessionRouter.post("/open", (req, res) => {
-  const { path: projectPath, name, model } = req.body || {};
-  if (!projectPath) return res.status(400).json({ error: "path is required" });
-  try {
-    if (!existsSync(projectPath)) {
-      mkdirSync(projectPath, { recursive: true });
-    }
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-
-  const existing = sessionManager.findLatestSessionByPath(projectPath);
-  if (existing) {
-    setWorkspaceForSession(existing.id, existing.projectPath, existing.name);
-    return res.json({ ...existing, reused: true });
-  }
-
-  const id = sessionManager.generateId();
-  const parts = projectPath.replace(/\\/g, "/").split("/").filter(Boolean);
-  const wsName = name || parts[parts.length - 1] || `会话 ${sessionManager.listSessions().length + 1}`;
-  // 工作空间策略：选中目录即工作空间，不再生成/创建 task-<时间> 子目录。
-  // projectPath 已在上方 ensure 存在（line 84-86）；workspaceDir 留空，运行时回退 projectPath。
-  sessionManager.saveSession(id, wsName, [], projectPath, model || "unknown", "");
-  setWorkspaceForSession(id, projectPath, wsName);
-  const meta = sessionManager.getSessionMeta(id);
-  res.json({ ...meta, reused: false });
-});
-
-/** GET /:id — 获取会话元信息；若存在 projectPath 则同步刷新工作区映射。 */
-sessionRouter.get("/:id", (req, res) => {
-  const meta = sessionManager.getSessionMeta(req.params.id);
-  if (!meta) return res.status(404).json({ error: "Session not found" });
-  if (meta.projectPath) {
-    const parts = meta.projectPath.split("/");
-    setWorkspaceForSession(req.params.id, meta.projectPath, parts[parts.length - 1] || meta.name);
-  }
-  res.json(meta);
-});
-
-/** PUT /:id — 更新会话名称/项目路径/模型等元信息。 */
-sessionRouter.put("/:id", (req, res) => {
-  const meta = sessionManager.getSessionMeta(req.params.id);
-  if (!meta) return res.status(404).json({ error: "Session not found" });
-  const messages = sessionManager.loadSession(req.params.id);
-  // F5: projectPath 变更时,层2 workspaceDir 失效(指向旧目录),重置为空让 guardedRun 回退新 projectPath 并懒重建子目录;
-  // 若请求体显式携带 workspaceDir 则尊重前端意图。
-  const projectChanged = !!req.body.projectPath && req.body.projectPath !== meta.projectPath;
-  const explicitWs = req.body.workspaceDir !== undefined ? req.body.workspaceDir : undefined;
-  const newWorkspaceDir = projectChanged && explicitWs === undefined ? '' : explicitWs;
-  sessionManager.saveSession(
-    req.params.id,
-    req.body.name ?? meta.name,
-    messages,
-    req.body.projectPath ?? meta.projectPath,
-    req.body.model ?? meta.model,
-    newWorkspaceDir,
-  );
-  res.json(sessionManager.getSessionMeta(req.params.id));
-});
-
-/**
- * DELETE /:id — 删除会话。
- *
- * 同时清理 Agent 运行时状态与工作区映射；若有其他会话共享同一 projectPath，
- * 视为重复会话一并删除，避免遗留孤立的工作区/缓存。
- */
-sessionRouter.delete("/:id", (req, res) => {
-  const targetId = req.params.id;
-  const targetMeta = sessionManager.getSessionMeta(targetId);
-  if (!targetMeta) {
-    return res.status(404).json({ error: "会话不存在" });
-  }
-  sessionManager.deleteSession(targetId);
-  agentService.clearSession(targetId);
-  deleteWorkspaceForSession(targetId);
-
-  const allSessions = sessionManager.listSessions();
-  // 同一 projectPath 可能对应多个会话（如临时工作区），需级联清理避免孤儿数据
-  const duplicates = allSessions.filter(
-    (s) => s.id !== targetId && s.projectPath === targetMeta.projectPath
-  );
-  for (const dup of duplicates) {
-    sessionManager.deleteSession(dup.id);
-    agentService.clearSession(dup.id);
-    deleteWorkspaceForSession(dup.id);
-  }
-
-  res.json({ status: "deleted", count: 1 + duplicates.length });
-});
+import { Router } from "express";
+import { mkdirSync, existsSync } from "fs";
+import { agentService } from "../services/agent-service.js";
+import { getSessionManager } from "@ai-tool/core";
+import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js";
+import { logger } from "../logger.js";
+
+/**
+ * 工作区（会话）相关的 REST 路由处理器集合。
+ *
+ * 会话 = 一个独立的 Agent 对话上下文，绑定一个项目目录（projectPath）。
+ * 工作空间策略（用户明确「选中的目录即 agent 工作空间」）：不再自动生成任务隔离子目录，
+ * 直接使用用户选中的 projectPath 作为 agent cwd 与文件树根；workspaceDir 字段保留为空，
+ * 运行时由 guardedRun / project.ts 回退 projectPath。
+ */
+export const sessionRouter: Router = Router();
+
+const sessionManager = getSessionManager();
+
+/** GET / — 列出所有工作区（会话）元信息。 */
+sessionRouter.get("/", (_req, res) => {
+  res.json(sessionManager.listWorkspaces());
+});
+
+/** POST / — 新建会话：生成 ID、绑定项目路径、生成任务子目录、登记工作区映射并回显元信息。 */
+sessionRouter.post("/", (req, res) => {
+  const { name, projectPath, model, workspaceDir } = req.body;
+  const id = sessionManager.generateId();
+  // 允许空 projectPath：未选择目录的会话（首页直接发问时由前端 auto-workspace 自动建 dated 工作空间）。
+  // 不再回退 /workspace 伪路径，避免把不存在的容器目录绑定到会话导致文件读取全空。
+  const effectivePath = projectPath && String(projectPath).trim() ? String(projectPath).trim() : "";
+  // 工作空间策略：直接使用用户选中的目录作为工作空间，不再自动生成 task-<时间> 子目录
+  // （与 guardedRun / project.ts 一致：选中目录即 agent cwd）。未显式传入 workspaceDir 时留空，
+  // 运行时由 guardedRun 回退 projectPath。
+  const effectiveWsDir = (workspaceDir && String(workspaceDir).trim())
+    ? String(workspaceDir).trim()
+    : "";
+  sessionManager.saveSession(
+    id,
+    name || `会话 ${sessionManager.listSessions().length + 1}`,
+    [],
+    effectivePath,
+    model || "unknown",
+    effectiveWsDir,
+  );
+  setWorkspaceForSession(id, effectivePath, name || `workspace-${id.substring(0, 8)}`);
+  const meta = sessionManager.getSessionMeta(id);
+  // #60:关键操作日志——新建会话
+  logger.info("session", `创建会话 ${id}（${name || "未命名"}，目录=${effectivePath || "未绑定"}）`);
+  res.json({ ...meta, projectPath: effectivePath, workspaceDir: effectiveWsDir });
+});
+
+/**
+ * POST /open — 按目录打开工作区（幂等），落地 "1 目录 : N 任务 / per_workspace" 决策。
+ *
+ * 与 project 的 POST /init 关键区别：**绝不改写既有会话的 project_path**，
+ * 从根源上避免"选 A 工作区却显示 B 数据"的 bug。
+ * - 该目录已有会话（按规范化路径匹配）→ 复用最近更新的会话（reused=true）；
+ * - 否则新建一个绑定该目录的会话（reused=false）。
+ * 前端拿到会话后走 switchSession，即可正确切换消息/任务/文件树。
+ */
+sessionRouter.post("/open", (req, res) => {
+  const { path: projectPath, name, model } = req.body || {};
+  if (!projectPath) return res.status(400).json({ error: "path is required" });
+  try {
+    if (!existsSync(projectPath)) {
+      mkdirSync(projectPath, { recursive: true });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+
+  const existing = sessionManager.findLatestSessionByPath(projectPath);
+  if (existing) {
+    setWorkspaceForSession(existing.id, existing.projectPath, existing.name);
+    logger.info("session", `按目录打开：复用已有会话 ${existing.id}（${projectPath}）`);
+    return res.json({ ...existing, reused: true });
+  }
+
+  const id = sessionManager.generateId();
+  const parts = projectPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  const wsName = name || parts[parts.length - 1] || `会话 ${sessionManager.listSessions().length + 1}`;
+  // 工作空间策略：选中目录即工作空间，不再生成/创建 task-<时间> 子目录。
+  // projectPath 已在上方 ensure 存在（line 84-86）；workspaceDir 留空，运行时回退 projectPath。
+  sessionManager.saveSession(id, wsName, [], projectPath, model || "unknown", "");
+  setWorkspaceForSession(id, projectPath, wsName);
+  logger.info("session", `按目录打开：新建会话 ${id}（${projectPath}）`);
+  const meta = sessionManager.getSessionMeta(id);
+  res.json({ ...meta, reused: false });
+});
+
+/** GET /:id — 获取会话元信息；若存在 projectPath 则同步刷新工作区映射。 */
+sessionRouter.get("/:id", (req, res) => {
+  const meta = sessionManager.getSessionMeta(req.params.id);
+  if (!meta) return res.status(404).json({ error: "Session not found" });
+  if (meta.projectPath) {
+    const parts = meta.projectPath.split("/");
+    setWorkspaceForSession(req.params.id, meta.projectPath, parts[parts.length - 1] || meta.name);
+  }
+  res.json(meta);
+});
+
+/** PUT /:id — 更新会话名称/项目路径/模型等元信息。 */
+sessionRouter.put("/:id", (req, res) => {
+  const meta = sessionManager.getSessionMeta(req.params.id);
+  if (!meta) return res.status(404).json({ error: "Session not found" });
+  const messages = sessionManager.loadSession(req.params.id);
+  // F5: projectPath 变更时,层2 workspaceDir 失效(指向旧目录),重置为空让 guardedRun 回退新 projectPath 并懒重建子目录;
+  // 若请求体显式携带 workspaceDir 则尊重前端意图。
+  const projectChanged = !!req.body.projectPath && req.body.projectPath !== meta.projectPath;
+  const explicitWs = req.body.workspaceDir !== undefined ? req.body.workspaceDir : undefined;
+  const newWorkspaceDir = projectChanged && explicitWs === undefined ? '' : explicitWs;
+  sessionManager.saveSession(
+    req.params.id,
+    req.body.name ?? meta.name,
+    messages,
+    req.body.projectPath ?? meta.projectPath,
+    req.body.model ?? meta.model,
+    newWorkspaceDir,
+  );
+  logger.info("session", `更新会话 ${req.params.id} 元信息（name=${req.body.name ?? meta.name}）`);
+  res.json(sessionManager.getSessionMeta(req.params.id));
+});
+
+/**
+ * DELETE /:id — 删除会话。
+ *
+ * 同时清理 Agent 运行时状态与工作区映射；若有其他会话共享同一 projectPath，
+ * 视为重复会话一并删除，避免遗留孤立的工作区/缓存。
+ */
+sessionRouter.delete("/:id", (req, res) => {
+  const targetId = req.params.id;
+  const targetMeta = sessionManager.getSessionMeta(targetId);
+  if (!targetMeta) {
+    return res.status(404).json({ error: "会话不存在" });
+  }
+  sessionManager.deleteSession(targetId);
+  agentService.clearSession(targetId);
+  deleteWorkspaceForSession(targetId);
+
+  const allSessions = sessionManager.listSessions();
+  // 同一 projectPath 可能对应多个会话（如临时工作区），需级联清理避免孤儿数据
+  const duplicates = allSessions.filter(
+    (s) => s.id !== targetId && s.projectPath === targetMeta.projectPath
+  );
+  for (const dup of duplicates) {
+    sessionManager.deleteSession(dup.id);
+    agentService.clearSession(dup.id);
+    deleteWorkspaceForSession(dup.id);
+  }
+
+  // #60:关键操作日志——删除会话（含级联数）
+  logger.info("session", `删除会话 ${targetId}（${targetMeta.name}，级联 ${duplicates.length} 个同目录会话）`);
+  res.json({ status: "deleted", count: 1 + duplicates.length });
+});

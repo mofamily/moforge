@@ -1,3 +1,8 @@
+/**
+ * Stats。
+ *
+ * 导出符号：statsRouter。
+ */
 import { Router } from "express";
 import { getSessionManager } from "@ai-tool/core";
 import { logger } from "../logger.js";
@@ -16,8 +21,10 @@ import { agentService } from "../services/agent-service.js";
  * GET /api/stats/token/session?sessionId= — 单会话 Token 统计（token/成本取自 usage_stats，轮次/调用次数取自 agent_trace）
  * GET /api/stats/token/total              — 跨所有会话 Token 统计
  *
- * — 能力 B：Agent 循环轨迹 —
- * GET /api/stats/trace?sessionId=&kind=&limit=&offset= — 分页查询某会话的轨迹（kind: context/llm_request/llm_response/tool）
+ * — 能力 B：Agent 循环轨迹（#162 两层加载：组头聚合 + 展开懒取明细） —
+ * GET /api/stats/trace/rounds?sessionId=&limit=  — 各轮组头聚合（不含 entry_json，一次返回全部轮）
+ * GET /api/stats/trace/detail?sessionId=&roundId= | &day=&turn=  — 单轮轨迹明细
+ * GET /api/stats/trace?sessionId=&kind=&limit=&offset= — 最近一页轨迹（#162 修正为「最新优先」，旧实现取的是最旧一页）
  *
  * — 能力 B-2：Agent 执行流（对话区「Agent 执行过程」可读时间线，落库 agent_activity 表） —
  * GET  /api/stats/activity?sessionId=        — 回放某会话全部执行流（{ streams: { [messageId]: segments[] } }）
@@ -75,6 +82,46 @@ statsRouter.get("/token/total", (_req, res) => {
 });
 
 // 能力 B：Agent 循环轨迹分页查询
+// #162 两层加载 · 第一层：各轮组头聚合（只回统计，不含 entry_json，体积 KB 级）
+statsRouter.get("/trace/rounds", (req, res) => {
+  const sessionId = req.query.sessionId as string | undefined;
+  if (!sessionId) {
+    res.status(400).json({ error: "sessionId 必填" });
+    return;
+  }
+  const limit = Math.min(Number(req.query.limit) || 500, 2000);
+  try {
+    const rounds = sessionManager.getTraceRounds(sessionId, limit);
+    res.json({ sessionId, count: rounds.length, rounds });
+  } catch (err) {
+    logger.error("stats", "查询轨迹组头失败", err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// #162 两层加载 · 第二层：展开某轮时才拉该轮明细（有 roundId 精确取，老数据回退 day+turn）
+statsRouter.get("/trace/detail", (req, res) => {
+  const sessionId = req.query.sessionId as string | undefined;
+  const roundId = req.query.roundId as string | undefined;
+  const day = req.query.day as string | undefined;
+  const turn = req.query.turn !== undefined ? Number(req.query.turn) : undefined;
+  if (!sessionId) {
+    res.status(400).json({ error: "sessionId 必填" });
+    return;
+  }
+  if (!roundId && !(day && Number.isFinite(turn))) {
+    res.status(400).json({ error: "roundId 必填（老数据可改用 day + turn）" });
+    return;
+  }
+  try {
+    const entries = sessionManager.getTraceDetail(sessionId, { roundId, day, turn });
+    res.json({ sessionId, roundId: roundId ?? null, count: entries.length, entries });
+  } catch (err) {
+    logger.error("stats", "查询轮次轨迹明细失败", err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 statsRouter.get("/trace", (req, res) => {
   const sessionId = req.query.sessionId as string | undefined;
   if (!sessionId) {

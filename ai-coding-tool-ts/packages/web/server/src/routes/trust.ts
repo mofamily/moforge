@@ -1,3 +1,8 @@
+/**
+ * Trust。
+ *
+ * 导出符号：trustRouter。
+ */
 import { Router } from "express";
 import { agentService } from "../services/agent-service.js";
 

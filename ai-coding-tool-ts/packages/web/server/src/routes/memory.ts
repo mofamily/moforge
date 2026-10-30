@@ -1,3 +1,8 @@
+/**
+ * Memory。
+ *
+ * 导出符号：memoryRouter。
+ */
 import { Router } from "express";
 import { agentService } from "../services/agent-service.js";
 
