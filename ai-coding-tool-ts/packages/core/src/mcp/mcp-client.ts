@@ -15,6 +15,7 @@
  */
 
 import { McpStdioTransport } from "./mcp-transport";
+import type { McpSpawnOptions } from "./mcp-types";
 import type {
   InitializeParams,
   InitializeResult,
@@ -55,8 +56,9 @@ export class McpClient {
   }
 
   /** 连接到 MCP 服务器并完成握手 */
-  async connect(): Promise<void> {
-    await this.transport.start(this.command);
+  async connect(spawnOpts: McpSpawnOptions = {}): Promise<void> {
+    // #176：把 cwd / env 白名单交给 transport，不再让 MCP 子进程裸继承宿主环境
+    await this.transport.start(this.command, spawnOpts);
 
     const initParams: InitializeParams = {
       protocolVersion: PROTOCOL_VERSION,

@@ -9,6 +9,7 @@
  */
 
 import { spawn, ChildProcess } from "child_process";
+import type { McpSpawnOptions } from "./mcp-types";
 import type {
   JsonRpcRequest,
   JsonRpcResponse,
@@ -40,15 +41,21 @@ export class McpStdioTransport {
   /** 服务端主动推送的通知处理器（可选） */
   private notificationHandler?: (msg: JsonRpcNotification) => void;
 
-  /** 启动子进程并建立 stdio 通信 */
-  async start(command: string): Promise<void> {
+  /**
+   * 启动子进程并建立 stdio 通信。
+   *
+   * #176：不再全量继承 process.env、也不再沿用 server 进程 cwd ——
+   * MCP server 常由项目内配置文件声明，全量继承等于把宿主环境变量交给第三方进程。
+   */
+  async start(command: string, opts: McpSpawnOptions = {}): Promise<void> {
     const parts = parseCommand(command);
     const cmd = parts[0];
     const args = parts.slice(1);
 
     this.proc = spawn(cmd, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env },
+      cwd: opts.cwd,
+      env: buildMcpEnv(opts.env),
     });
 
     this.proc.stdout?.on("data", (chunk: Buffer) => this.handleData(chunk.toString()));
@@ -175,6 +182,34 @@ export class McpStdioTransport {
   private log(tag: string, message: string): void {
     // 静默日志，避免污染 stdout
   }
+}
+
+/**
+ * #176：MCP 子进程环境变量白名单——只给跑起来必需的，其余（含可能的凭据类）不外传。
+ * 需要额外变量请在配置里写 `env`。
+ */
+const MCP_ENV_ALLOWLIST = [
+  // 定位可执行文件与用户目录：缺 PATHEXT 时 Windows 解析不到 npx.cmd / npm.cmd，
+  // 缺 APPDATA / LOCALAPPDATA 时 npx 找不到缓存与全局前缀 —— 都会让 server 直接起不来。
+  "PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+  "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "USERDOMAIN", "USERNAME",
+  // 终端与本地化
+  "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TERM", "NODE_PATH",
+  // 代理与镜像源（企业网络/国内镜像下没有它 server 拉不起来）
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "npm_config_registry", "npm_config_proxy",
+  "npm_config_https_proxy", "ELECTRON_MIRROR",
+];
+
+/** 按白名单从宿主环境挑变量，再叠加配置显式声明的 env（后者优先）。 */
+function buildMcpEnv(extra?: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of MCP_ENV_ALLOWLIST) {
+    const v = process.env[key];
+    if (v !== undefined) env[key] = v;
+  }
+  if (extra) Object.assign(env, extra);
+  return env;
 }
 
 /** 解析 shell 命令字符串为 [cmd, ...args]，支持单/双引号包裹的参数 */
