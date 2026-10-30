@@ -72,7 +72,7 @@ async function handleConfirm() {
     const result = await createTaskWithSession({
       name: n,
       description: description.value.trim(),
-      projectPath: path.value.trim() || projectStore.rootPath || "/workspace",
+      projectPath: path.value.trim() || projectStore.rootPath,
     });
     emit("created", result);
     ElMessage.success("任务已创建");
@@ -97,14 +97,17 @@ function closeAndReset() {
   emit("close");
 }
 
-// 弹窗每次可见时预填当前工作目录并聚焦任务名称输入框
+// 弹窗每次可见时预填当前已选工作目录（若存在）并聚焦任务名称输入框。
+// 注意：只预填真实目录（rootPath）；若无任何已选目录则留空，
+// 由「创建」按钮的 path 非空校验强制用户通过目录浏览器显式选择（不再兜底 /workspace 伪路径）。
 watch(
   () => props.visible,
   async (v) => {
     if (v) {
-      // 预填为当前已选工作目录，避免留空导致后端生成 /tmp 临时工作区
       if (!path.value.trim()) {
-        path.value = projectStore.rootPath || "/workspace";
+        // 只预填真实目录；旧的 /workspace 占位（迁移会话）视为未选择，留空强制用户显式选目录
+        const rp = projectStore.rootPath;
+        path.value = rp && rp !== "/workspace" ? rp : "";
       }
       await nextTick();
       nameInput.value?.focus();

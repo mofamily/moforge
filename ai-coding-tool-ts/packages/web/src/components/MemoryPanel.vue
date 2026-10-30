@@ -12,7 +12,7 @@
     </div>
     <div class="mp-body">
       <div v-if="loading" class="mp-hint">加载中…</div>
-      <div v-else-if="entries.length === 0" class="mp-hint">暂无记忆。Agent 在规划推理/中断反馈时会自动沉淀用户习惯。</div>
+      <div v-else-if="entries.length === 0" class="mp-hint">暂无记忆。Agent 会在每轮对话后自动沉淀你的提问、反馈与偏好。</div>
       <div v-else class="mp-list">
         <div v-for="(e, i) in entries" :key="i" class="mp-entry">
           <div class="mp-entry-head">
@@ -28,7 +28,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 
 /**
  * MemoryPanel —— 用户记忆面板（问题6/§4.6 持久记忆）。
@@ -107,7 +107,15 @@ async function onImportFile(e: Event) {
 }
 
 async function clearProfile() {
-  if (!confirm("确定清空全部用户记忆？此操作不可撤销。")) return;
+  try {
+    await ElMessageBox.confirm("确定清空全部用户记忆？此操作不可撤销。", "清空记忆", {
+      confirmButtonText: "清空",
+      cancelButtonText: "取消",
+      type: "warning",
+    });
+  } catch {
+    return; // 用户取消
+  }
   try {
     const res = await fetch("/api/memory/profile", { method: "DELETE" });
     if (res.ok) {
@@ -124,6 +132,7 @@ function kindLabel(kind: string): string {
     case 'planner_thinking': return '规划推理';
     case 'interrupt_feedback': return '中断反馈';
     case 'preference': return '偏好';
+    case 'user_question': return '用户提问';
     default: return kind;
   }
 }
@@ -218,6 +227,7 @@ onMounted(loadProfile);
 .mp-kind.k-planner_thinking { background: rgba(137, 180, 250, 0.15); color: var(--accent); }
 .mp-kind.k-interrupt_feedback { background: rgba(249, 226, 175, 0.15); color: #f9e2af; }
 .mp-kind.k-preference { background: rgba(166, 227, 161, 0.15); color: var(--success, #a6e3a1); }
+.mp-kind.k-user_question { background: rgba(137, 180, 250, 0.12); color: #89b4fa; }
 .mp-time {
   font-size: 10px;
   color: var(--text-muted);

@@ -5,6 +5,7 @@
  * 「应用到文件」时把接受状态回传后端重建新内容写盘（applyAcceptedLines）。
  */
 import { ref, computed, watch } from "vue";
+import { ElMessage } from "element-plus";
 
 const props = defineProps<{
   path: string;
@@ -73,10 +74,10 @@ async function apply() {
       emit("applied");
     } else {
       const e = await res.json().catch(() => ({}));
-      alert("应用失败：" + (e.error || res.status));
+      ElMessage.error("应用失败：" + (e.error || res.status));
     }
   } catch (e: any) {
-    alert("应用失败：" + (e?.message || e));
+    ElMessage.error("应用失败：" + (e?.message || e));
   } finally {
     applying.value = false;
   }

@@ -91,6 +91,10 @@ function open(x: number, y: number) {
 function close() {
   visible.value = false;
   subVisible.value = false;
+  // #48 防御性加固：Teleport 卸载期间若仍持有 subItems 引用，
+  // 与 v-if 的 DOM 拆装存在竞态（表现为 Vue 更新期 `null.subTree` 报错）。
+  // 关闭时一并清空二级菜单数据，避免残留引用被后续 patch 读到。
+  subItems.value = [];
   emit("close");
 }
 

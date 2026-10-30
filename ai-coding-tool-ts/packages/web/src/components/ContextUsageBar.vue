@@ -24,7 +24,10 @@
           <span>系统 / 固定</span><b>{{ formatTokens(context) }}</b>
         </div>
         <div class="ctx-row ctx-total">
-          <span>单轮合计</span><b>{{ formatTokens(total) }}（{{ pct }}%）</b>
+          <span>单轮合计</span><b>{{ formatTokens(total) }}（{{ pct }}%）· {{ usageSourceLabel }}</b>
+        </div>
+        <div v-if="calibration && calibration.samples > 0" class="ctx-topics">
+          校准系数 ×{{ calibration.factor.toFixed(2) }}（{{ calibration.samples }} 轮样本，用于自动压缩阈值）
         </div>
         <div v-if="topics.length" class="ctx-topics">话题：{{ topics.join("、") }}</div>
 
@@ -32,6 +35,9 @@
           <el-button size="small" type="primary" plain :loading="compacting" @click="onCompact">
             压缩上下文
           </el-button>
+        </div>
+        <div v-if="isOllamaEstimated" class="ctx-hint ctx-hint-warn">
+          当前使用本地 Ollama 模型：该服务未回传真实 token 用量，以上数值为字符估算，仅供参考。
         </div>
         <div class="ctx-hint">
           占用接近上限时 Agent 会自动压缩历史；也可手动触发，把较早的对话摘要为一条、释放上下文空间。
@@ -47,13 +53,14 @@ import { ElMessage } from "element-plus";
 import { useAgent } from "../composables/useAgent";
 import { useSessionStore } from "../stores/session";
 import { useSettingsStore } from "../stores/settings";
-import { getContextWindow, formatTokens } from "../config/modelCatalog";
+import { formatTokens, DEFAULT_CONTEXT_WINDOW } from "../config/modelCatalog";
 import { getAuthHeaders } from "../api/auth";
 
 /**
  * 上下文窗口占用指示器（对标第三方 Agent 顶部的上下文条）。
  *
- * 数据来自 WS 下发的 context_usage 事件（agent.contextUsage）：单轮请求的 token 分布估计。
+ * 数据来自 WS 下发的 context_usage 事件（agent.contextUsage）：分段为字符估算口径，
+ * #58 起合计优先采用上一轮接口实测值（measured），Ollama 等未回传实测时退回估算并展示说明。
  * 用「当前模型上下文窗口」（本地目录 getContextWindow）作分母算占比，进度条按阈值变色。
  * 内置「压缩上下文」按钮，调用 POST /api/chat/compact 把较早的对话摘要落库，释放上下文空间。
  */
@@ -61,20 +68,39 @@ const agent = useAgent();
 const sessionStore = useSessionStore();
 const settingsStore = useSettingsStore();
 
-/** 当前选中模型的上下文窗口上限（token） */
-const ctxWin = computed(() => getContextWindow(settingsStore.activeProvider?.model || ""));
+/** 当前模型的有效上下文窗口上限（token）：覆盖 > 档位 > 运行期真实值 > 静态目录（Q2/Q3 修复） */
+const ctxWin = computed(() => settingsStore.effectiveContextWindow || DEFAULT_CONTEXT_WINDOW);
 
 /** 取 context_usage 事件累积的用量（字段缺省为 0） */
-const usage = computed(() => agent.contextUsage.value || ({} as Record<string, number | string[]>));
+const usage = computed(() => agent.contextUsage.value);
 const history = computed(() => Number(usage.value.historyTokens) || 0);
 const retrieved = computed(() => Number(usage.value.retrievedTokens) || 0);
 const context = computed(() => Number(usage.value.contextTokens) || 0);
-const total = computed(() => Number(usage.value.totalTokens) || 0);
 const topics = computed<string[]>(() => (usage.value.topics as string[]) || []);
+/** #58:上一轮真实用量（Provider 回传 usage 时才有；Ollama 旧版等无 usage → undefined → 退回估算） */
+const measured = computed(() => usage.value.measured);
+/** #58:校准因子 EMA（估算/实测比），供明细展示决策口径 */
+const calibration = computed(() => usage.value.calibration);
+/** #58:进度条分子实测优先——有上一轮真实 prompt 用量用之，否则退回估算合计 */
+const total = computed(() => {
+  const m = measured.value;
+  if (m && m.promptTokens > 0) return m.promptTokens;
+  return Number(usage.value.totalTokens) || 0;
+});
+/** #58:合计口径标注 */
+const usageSourceLabel = computed(() =>
+  measured.value && measured.value.promptTokens > 0 ? "实测（上一轮调用）" : "估算",
+);
+/** #58:本地 Ollama 且未回传实测 → 展示估算兜底场景说明 */
+const isOllamaEstimated = computed(
+  () =>
+    settingsStore.activeProvider?.id === "ollama" &&
+    !(measured.value && measured.value.promptTokens > 0),
+);
 
 /** 占用百分比（封顶 100，分母兜底避免 NaN） */
 const pct = computed(() => {
-  const win = ctxWin.value || 32000;
+  const win = ctxWin.value || DEFAULT_CONTEXT_WINDOW;
   return Math.max(0, Math.min(100, Math.round((total.value / win) * 100)));
 });
 
@@ -192,5 +218,8 @@ async function onCompact() {
   font-size: 11px;
   color: var(--text-muted);
   line-height: 1.5;
+}
+.ctx-hint-warn {
+  color: var(--el-color-warning, #e6a23c);
 }
 </style>

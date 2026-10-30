@@ -16,16 +16,14 @@
       :label="m.name"
       :value="m.id"
     >
-      <div class="model-opt" :title="m.description">
+      <div class="model-opt" :title="m.blurb || m.description">
         <div class="model-opt-head">
+          <span v-if="m.vendor && m.vendor !== '未知'" class="model-opt-vendor">{{ m.vendor }}</span>
           <span class="model-opt-name">{{ m.name }}</span>
-          <span v-if="m.vision" class="model-opt-vision" title="支持图像输入">视觉</span>
-        </div>
-        <div class="model-opt-desc">{{ m.description }}</div>
-        <div class="model-opt-meta">
-          <span class="model-opt-vendor">{{ m.vendor }}</span>
+          <span class="model-opt-modality" :class="m.vision ? 'is-multi' : 'is-text'" :title="m.vision ? '支持文本 + 图像输入（多模态）' : '仅支持文本输入'">{{ m.vision ? '多模态' : '文本' }}</span>
           <span class="model-opt-ctx">上下文 {{ formatTokens(m.contextWindow) }}</span>
         </div>
+        <div v-if="m.blurb" class="model-opt-desc">{{ m.blurb }}</div>
       </div>
     </el-option>
   </el-select>
@@ -79,21 +77,37 @@ function onChange(v: unknown) {
 .model-opt {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   padding: 2px 0;
-  max-width: 320px;
+  max-width: 380px;
 }
 .model-opt-head {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+/* #52：厂商标签移到模型名左侧（徽章形态），上下文贴最右，一行放完 */
+.model-opt-vendor {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(var(--accent-rgb), 0.1);
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 .model-opt-name {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .model-opt-vision {
+  flex-shrink: 0;
   font-size: 10px;
   line-height: 1;
   padding: 1px 5px;
@@ -102,28 +116,38 @@ function onChange(v: unknown) {
   color: var(--accent);
   font-weight: 600;
 }
+/* 模态描述徽章：文本（仅文本）/ 多模态（文本+图像） */
+.model-opt-modality {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.model-opt-modality.is-text {
+  background: rgba(205, 214, 244, 0.1);
+  color: var(--text-secondary);
+}
+.model-opt-modality.is-multi {
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+.model-opt-ctx {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+/* #52：简介仅在模型有真实介绍（blurb）时渲染，单行省略避免选项过高 */
 .model-opt-desc {
   font-size: 11px;
   color: var(--text-secondary);
   line-height: 1.4;
-  /* 简介最多两行，超出省略，避免下拉过长 */
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
-}
-.model-opt-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 10px;
-  color: var(--text-muted);
-}
-.model-opt-vendor {
-  font-weight: 600;
-}
-.model-opt-ctx {
-  margin-left: auto;
+  text-overflow: ellipsis;
 }
 </style>
 
@@ -132,6 +156,6 @@ function onChange(v: unknown) {
 .model-select-popper .el-select-dropdown__item {
   height: auto;
   white-space: normal;
-  padding: 8px 12px;
+  padding: 6px 12px;
 }
 </style>

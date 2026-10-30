@@ -24,8 +24,8 @@
             <div class="cwm-path-row">
               <input
                 v-model="path"
-                class="cwm-input"
-                placeholder="/workspace（默认为 /workspace）"
+              class="cwm-input"
+              placeholder="选择或输入工作目录（留空则使用默认目录）"
                 @keyup.enter="handleConfirm"
               />
               <button class="cwm-browse-btn" @click="toggleBrowser">
@@ -78,6 +78,8 @@
 
 <script setup lang="ts">
 import { ref, nextTick } from "vue";
+import { useProjectStore } from "../stores/project";
+import { getAuthHeaders } from "../api/auth";
 
 /**
  * 新建工作空间弹窗 — 输入名称与项目路径，并内置目录浏览器选择路径。
@@ -98,7 +100,7 @@ const nameInput = ref<HTMLInputElement>();
 
 const showBrowser = ref(false);
 const browserLoading = ref(false);
-const browserCurrent = ref("/workspace");
+const browserCurrent = ref("");
 const browserParent = ref<string | null>(null);
 const browserDirs = ref<{ name: string; path: string }[]>([]);
 const browserError = ref("");
@@ -110,12 +112,15 @@ async function loadDirs(dirPath: string) {
   browserLoading.value = true;
   browserError.value = "";
   try {
-    const res = await fetch(`/api/project/dirs?path=${encodeURIComponent(dirPath)}`);
+    const res = await fetch(`/api/project/dirs?path=${encodeURIComponent(dirPath)}`, {
+      headers: { ...getAuthHeaders() },
+    });
     if (res.ok) {
       const data = await res.json();
-      browserDirs.value = data.dirs;
-      browserParent.value = data.parent;
-      browserCurrent.value = data.current;
+      browserDirs.value = data.dirs || [];
+      browserParent.value = data.parent ?? null;
+      browserCurrent.value = data.current ?? dirPath;
+      browserError.value = data.exists === false ? "无法访问该目录" : "";
     } else {
       browserError.value = "无法访问该目录";
       browserDirs.value = [];
@@ -128,12 +133,19 @@ async function loadDirs(dirPath: string) {
   }
 }
 
+/** 解析目录浏览初始起点：已填路径优先；否则回落本机真实默认目录（resolveWorkspaceRoot 结果），不再用 /workspace。 */
+async function resolveStartPath(): Promise<string> {
+  const p = path.value?.trim();
+  if (p) return p;
+  const store = useProjectStore();
+  const def = store.rootPath || store.defaultWorkspace || (await store.fetchDefaultWorkspace());
+  return def || "/";
+}
+
 function toggleBrowser() {
   showBrowser.value = !showBrowser.value;
   if (showBrowser.value) {
-    const initialPath = path.value || "/workspace";
-    browserCurrent.value = initialPath;
-    loadDirs(initialPath);
+    resolveStartPath().then((start) => loadDirs(start));
   }
 }
 
@@ -147,10 +159,16 @@ function selectDir(dirPath: string) {
   loadDirs(dirPath);
 }
 
-function handleConfirm() {
+async function handleConfirm() {
   const n = name.value.trim();
   if (!n) return;
-  emit("confirm", n, path.value.trim());
+  // 路径留空：回落到本机真实默认目录（resolveWorkspaceRoot），不再写入不存在的 /workspace
+  let finalPath = path.value.trim();
+  if (!finalPath) {
+    const store = useProjectStore();
+    finalPath = store.rootPath || store.defaultWorkspace || (await store.fetchDefaultWorkspace());
+  }
+  emit("confirm", n, finalPath);
 }
 </script>
 

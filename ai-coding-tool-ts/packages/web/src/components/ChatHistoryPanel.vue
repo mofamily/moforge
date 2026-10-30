@@ -29,8 +29,8 @@
       </div>
     </div>
 
-    <div v-if="mode === 'semantic' && semanticDegraded" class="chp-hint">
-      语义检索未启用（缺少 Embedding 配置），已自动切换为关键词匹配。
+    <div v-if="mode === 'semantic' && semanticDegraded" class="chp-hint chp-hint-action" @click="openSemanticSettings">
+      语义检索未启用（设置 → 语义检索 未配置 Embedding），已自动切换为关键词匹配。前往开启 →
     </div>
     <div v-else-if="mode === 'semantic' && semanticLoading" class="chp-hint">
       正在语义检索…
@@ -77,6 +77,7 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
 import type { ChatMessage } from "../types/chat";
 import { useSessionStore } from "../stores/session";
+import { useSettingsStore } from "../stores/settings";
 
 const props = defineProps<{
   messages: ChatMessage[];
@@ -95,6 +96,11 @@ const mode = ref<"keyword" | "semantic">("keyword");
 
 /** P1-5 语义搜索：结果、降级标记、加载态 */
 const sessionStore = useSessionStore();
+const settingsStore = useSettingsStore();
+/** #74：语义检索未启用提示点击 → 打开设置并直接跳到「语义检索」tab */
+function openSemanticSettings() {
+  settingsStore.openSettings("semantic");
+}
 const semanticResults = ref<Array<{ id: string; role: ChatMessage["role"]; content: string; score: number; preview: string }>>([]);
 const semanticDegraded = ref(false);
 const semanticLoading = ref(false);
@@ -164,7 +170,8 @@ const rawItems = computed(() => {
     : new Set(props.roleFilter);
   return props.messages.slice().reverse()
     .map((m) => {
-      const clean = cleanContent(m.content);
+      // #50 防御：DB 旧消息 content 理论上非空，但历史数据/异常消息可能为 null/undefined
+      const clean = cleanContent(m.content || "");
       if (!clean) return null;
       if (allowed && !allowed.has(m.role)) return null;
       const limit = m.role === "user" ? 10 : 20;
@@ -442,4 +449,5 @@ function listJumpBottom() {
   font-size: 12px;
   color: var(--text-muted);
 }
+.chp-hint-action { cursor: pointer; color: var(--accent); text-decoration: underline; }
 </style>

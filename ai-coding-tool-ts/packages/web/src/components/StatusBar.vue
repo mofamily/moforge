@@ -13,15 +13,22 @@
         <span class="sb-dot">
           <el-icon v-if="status === 'running'" class="sb-spin"><Loading /></el-icon>
         </span>
-        {{ statusLabel }}
+        <span class="sb-status-label">{{ statusLabel }}</span>
       </span>
-      <span class="sb-item">
+      <span v-if="!narrowUi" class="sb-item">
         UI:
-        <select v-model="currentUiVersion" class="model-select" @change="handleUiVersionChange">
-          <option value="v1">V1 经典</option>
-          <option value="v2">V2 新版</option>
-          <option value="v3">V3 终态</option>
-        </select>
+        <!-- #54：原生 select 弹层是浏览器默认样式，与 element-plus 主题割裂 → el-select -->
+        <el-select
+          class="model-select"
+          :model-value="currentUiVersion"
+          size="small"
+          placement="bottom"
+          @update:model-value="handleUiVersionChange"
+        >
+          <el-option label="V1 经典" value="v1" />
+          <el-option label="V2 新版" value="v2" />
+          <el-option label="V3 终态" value="v3" />
+        </el-select>
       </span>
       <!-- 模型状态：只读展示「厂商 · 模型」。模型切换统一在底部输入卡完成（唯一可操作入口），
            此处不再放下拉，避免两处可改同一个值造成重复/困惑。 -->
@@ -33,13 +40,69 @@
       </span>
     </div>
     <div class="sb-right">
+      <!-- #通知迁移：通知中心从右侧面板迁入状态栏（主题按钮左侧），铃铛+角标，点击弹出列表 -->
+      <el-popover placement="bottom-end" :width="320" trigger="click">
+        <template #reference>
+          <button class="sb-btn sb-notify-btn" title="通知">
+            <el-icon><Bell /></el-icon>
+            <span
+              v-if="notifications.length"
+              class="sb-notify-badge"
+              :class="{ 'has-error': errorCount > 0 }"
+            >{{ notifications.length > 99 ? "99+" : notifications.length }}</span>
+          </button>
+        </template>
+        <div class="sb-notify-panel">
+          <div class="sb-notify-head">通知</div>
+          <div v-if="!notifications.length" class="sb-notify-empty">暂无通知</div>
+          <div v-for="n in notifications" :key="n.id" class="sb-notify-item" :class="`lvl-${n.level}`">
+            <span class="sb-notify-dot" />
+            <div class="sb-notify-body">
+              <div class="sb-notify-title">{{ n.title }}</div>
+              <div class="sb-notify-desc">{{ n.desc }}</div>
+            </div>
+          </div>
+        </div>
+      </el-popover>
       <button class="sb-btn" @click="settingsStore.toggleTheme()" :title="themeBtnTitle">
         {{ themeBtnIcon }}
       </button>
       <button class="sb-btn" @click="settingsStore.toggleSettings" title="设置">
         #
       </button>
-      <span class="sb-item">v0.1.0</span>
+      <!-- 文档站点入口：随 dev:web 一并启动的 VitePress（http://localhost:5173），新标签页打开 -->
+      <a v-if="!narrowUi" class="sb-btn" :href="DOCS_URL" target="_blank" rel="noopener" title="打开文档站点（VitePress）">📚</a>
+      <span v-if="!narrowUi" class="sb-item">v0.1.0</span>
+      <!-- #124：窄屏收纳——低频项（文档/版本/UI 版本切换）移入「更多」弹出 -->
+      <el-popover v-if="narrowUi" placement="bottom-end" :width="230" trigger="click">
+        <template #reference>
+          <button class="sb-btn" title="更多">⋯</button>
+        </template>
+        <div class="sb-more-panel">
+          <div class="sb-more-row" title="UI 版本切换">
+            <span class="sb-more-label">UI 版本</span>
+            <el-select
+              class="sb-more-select"
+              :model-value="currentUiVersion"
+              size="small"
+              placement="bottom"
+              @update:model-value="handleUiVersionChange"
+            >
+              <el-option label="V1 经典" value="v1" />
+              <el-option label="V2 新版" value="v2" />
+              <el-option label="V3 终态" value="v3" />
+            </el-select>
+          </div>
+          <a class="sb-more-row sb-more-link" :href="DOCS_URL" target="_blank" rel="noopener">
+            <span>📚 文档站点</span>
+            <span class="sb-more-sub">VitePress</span>
+          </a>
+          <div class="sb-more-row">
+            <span class="sb-more-label">版本</span>
+            <span class="sb-more-sub">v0.1.0</span>
+          </div>
+        </div>
+      </el-popover>
       <!-- 面板收起/展开：置于状态栏最右端，控制右侧栏（仅 V3 传入 showPanelToggles 时渲染） -->
       <button
         v-if="showPanelToggles"
@@ -52,10 +115,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, onScopeDispose } from "vue";
 import { useSettingsStore } from "../stores/settings";
 import { useAgent } from "../composables/useAgent";
-import { Loading } from "@element-plus/icons-vue";
+import { Loading, Bell } from "@element-plus/icons-vue";
+import { DOCS_URL } from "../config/brand";
+import { useNotifications } from "../composables/useNotifications";
 
 /**
  * 顶部状态栏 — 展示 Agent 状态、UI 版本切换、当前厂商·模型（只读状态），
@@ -82,6 +147,26 @@ defineEmits<{ "toggle-sidebar": []; "toggle-right": [] }>();
 
 const settingsStore = useSettingsStore();
 const agent = useAgent();
+// #通知迁移：通知数据源（工具调用动态 + Agent 执行错误），原右侧面板通知条已移除
+const { notifications, errorCount } = useNotifications();
+
+// #124：窄屏收纳——视口 ≤1280px 时，右簇低频项（文档/版本号）与左簇 UI 版本切换
+// 收进「更多」弹出菜单；高频操作（铃铛/主题/设置/面板开关）始终保留。
+const narrowUi = ref(false);
+{
+  const mql = window.matchMedia?.("(max-width: 1280px)");
+  if (mql) {
+    const syncNarrow = () => { narrowUi.value = mql.matches; };
+    syncNarrow();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", syncNarrow);
+      onScopeDispose(() => mql.removeEventListener("change", syncNarrow));
+    } else if (typeof (mql as any).addListener === "function") {
+      (mql as any).addListener(syncNarrow);
+      onScopeDispose(() => (mql as any).removeListener(syncNarrow));
+    }
+  }
+}
 
 // 问题3：Agent 状态机 — error > running > ready（互斥，error 优先）
 const status = computed<"ready" | "running" | "error">(() => {
@@ -134,14 +219,16 @@ watch(() => settingsStore.uiVersion, (v) => {
   currentUiVersion.value = v;
 });
 
-function handleUiVersionChange() {
-  const v = currentUiVersion.value;
-  settingsStore.setUiVersion(v);
+function handleUiVersionChange(v: unknown) {
+  if (v == null) return;
+  const ver = String(v);
+  currentUiVersion.value = ver;
+  settingsStore.setUiVersion(ver);
   // V3 为独立入口（index-v3.html），V1/V2 共用 index.html 入口。
   // 跨入口切换时整页跳转，保证 Monaco / Element Plus 正确加载与组件树重建；
   // 同入口内切换（v1↔v2）不跳转，由 App.vue 的 v-if 响应式处理。
   const onV3 = window.location.pathname.endsWith("index-v3.html");
-  const targetV3 = v === "v3";
+  const targetV3 = ver === "v3";
   if (targetV3 !== onV3) {
     window.location.href = targetV3 ? "index-v3.html" : "index.html";
   }
@@ -165,12 +252,22 @@ function handleUiVersionChange() {
   display: flex;
   align-items: center;
   gap: 16px;
+  flex-shrink: 0;
+}
+
+/* #124：左簇允许收缩（模型名/厂商名省略），为右簇按钮让位 */
+.sb-left {
+  min-width: 0;
+}
+.sb-model-group {
+  min-width: 0;
 }
 
 .sb-item {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .sb-dot {
@@ -207,6 +304,8 @@ function handleUiVersionChange() {
   color: var(--text-muted);
   width: 24px;
   height: 24px;
+  flex-shrink: 0;
+  min-width: 24px;
   border-radius: 4px;
   cursor: pointer;
   display: flex;
@@ -233,30 +332,15 @@ function handleUiVersionChange() {
   color: #16161e;
 }
 
+/* #54：原生 select → el-select，仅保留尺寸/字号微调，外观交给 element-plus 主题 */
 .model-select {
-  background: var(--bg-input);
-  color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 6px;
+  width: 110px;
   font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-  outline: none;
-  max-width: 200px;
 }
-
-.model-select:hover {
-  border-color: var(--accent);
-}
-
-.model-select:focus {
-  border-color: var(--accent);
-}
-
-.model-select option {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
+.model-select :deep(.el-select__wrapper) {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
 }
 
 /* P2：模型二级分隔 */
@@ -291,5 +375,143 @@ function handleUiVersionChange() {
   font-size: 12px;
   color: var(--accent);
   animation: sb-rotate 1s linear infinite;
+}
+
+/* #通知迁移：铃铛按钮 + 角标（有错误级通知时红色高亮） */
+.sb-notify-btn {
+  position: relative;
+}
+.sb-notify-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #16161e;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.sb-notify-badge.has-error {
+  background: var(--danger);
+  color: #fff;
+}
+/* 弹出列表（el-popover 内容带本组件 scoped data 属性，scoped 样式可命中） */
+.sb-notify-panel {
+  max-height: 320px;
+  overflow-y: auto;
+}
+.sb-notify-head {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+.sb-notify-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 8px 0;
+  text-align: center;
+}
+.sb-notify-item {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  margin-bottom: 8px;
+}
+.sb-notify-item:last-child {
+  margin-bottom: 0;
+}
+.sb-notify-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 4px;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+.sb-notify-item.lvl-warn .sb-notify-dot { background: var(--warning); }
+.sb-notify-item.lvl-error .sb-notify-dot { background: var(--danger); }
+.sb-notify-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.sb-notify-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* #124：「更多」弹出面板（窄屏收纳低频项） */
+.sb-more-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sb-more-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 4px 2px;
+}
+.sb-more-label {
+  color: var(--text-muted);
+}
+.sb-more-link {
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.sb-more-link:hover {
+  color: var(--accent);
+}
+.sb-more-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.sb-more-select {
+  width: 130px;
+}
+
+/* #124：窄屏压缩——间距收窄、模型名/厂商名省略、状态只留圆点（title 仍在） */
+@media (max-width: 1280px) {
+  .status-bar {
+    padding: 6px 10px;
+  }
+  .sb-left,
+  .sb-right {
+    gap: 10px;
+  }
+  .sb-status-label {
+    display: none;
+  }
+  .sb-model-name {
+    max-width: 140px;
+  }
+  .sb-provider-name {
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 1000px) {
+  .sb-provider-name {
+    display: none;
+  }
+  .sb-sep {
+    display: none;
+  }
 }
 </style>

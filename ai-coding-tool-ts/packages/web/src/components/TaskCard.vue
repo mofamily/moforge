@@ -91,6 +91,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { ElMessage } from "element-plus";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 import { useSessionStore } from "../stores/session";
@@ -134,13 +135,18 @@ const taskDir = computed(() => {
 const taskDirName = computed(
   () => taskDir.value.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "",
 );
-/** 在系统文件管理器中打开任务目录（优先层2，回退层1） */
+/** 在系统文件管理器中打开任务目录。与 agent cwd 对齐：优先层1 projectPath，workspaceDir（层2）仅作回退。 */
 async function openDir() {
-  const target = taskDir.value || projectPath.value;
+  const target = projectPath.value || taskDir.value;
   if (!target) return;
   try {
-    await sessionApi.openInExplorer(target);
+    const res = await sessionApi.openInExplorer(target);
+    if (res.isEmpty) {
+      ElMessage.info("目录已打开，但当前为空（该会话可能尚未在此目录产生文件）");
+    }
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    ElMessage.error(`打开目录失败：${msg}`);
     console.error("[TaskCard] 打开目录失败:", err);
   }
 }
@@ -179,7 +185,15 @@ const costClass = computed(() => {
   return "cost-ok";
 });
 const costTitle = computed(() =>
-  cost.value ? `输入 ${cost.value.inputTokens} / 输出 ${cost.value.outputTokens} token，估算 $${cost.value.estimatedCostUsd.toFixed(4)}` : "",
+  cost.value
+    ? `输入 ${cost.value.inputTokens} / 输出 ${cost.value.outputTokens} token（${
+        cost.value.tokensSource === "measured"
+          ? "接口实测"
+          : cost.value.tokensSource === "mixed"
+            ? "实测+估算混合"
+            : "字符估算"
+      }），估算 $${cost.value.estimatedCostUsd.toFixed(4)}`
+    : "",
 );
 
 const stuckWarning = computed(() => taskStore.stuckWarning);
@@ -194,9 +208,9 @@ async function pinThinking() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId: sessionId.value, content: planThinking.value, category: "plan" }),
     });
-    alert("已标注并沉淀到长期记忆 📌");
+    ElMessage.success("已标注并沉淀到长期记忆 📌");
   } catch (e: any) {
-    alert("标注失败：" + (e?.message || e));
+    ElMessage.error("标注失败：" + (e?.message || e));
   }
 }
 

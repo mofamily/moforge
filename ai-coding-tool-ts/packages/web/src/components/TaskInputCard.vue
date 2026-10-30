@@ -18,6 +18,7 @@
         @blur="isFocused = false"
         @keydown="handleKeydown"
         @input="onInput"
+        @paste="onPaste"
       />
       <!-- P2 @文件提及下拉：输入 @ 唤起，选中后把相对路径插入消息，发送时由 useAgent 解析为文件内容 -->
       <div v-if="mentionOpen" class="mention-pop">
@@ -58,14 +59,16 @@
           >
             {{ modeLabel }}
           </button>
-          <!-- 问题10/§4.10：图片上传按钮 -->
-          <button class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
+          <!-- 问题10/§4.10：图片上传按钮（仅当前模型支持图像输入时展示） -->
+          <button v-if="supportsVision" class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
           </button>
           <input ref="fileInputRef" type="file" accept="image/*" multiple style="display:none" @change="onImageSelect" />
         </div>
         <div class="toolbar-right">
           <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
+          <!-- #52：上下文占用从顶栏移到模型选择器右侧——上下文跟随当前会话/模型，放输入区更贴切 -->
+          <ContextUsageBar class="tic-ctxbar" />
           <!-- #24 运行中：指定发送（插队队首/必要时打断当前轮）。空闲时不显示（直接发即可）。 -->
           <button
             v-if="running"
@@ -78,8 +81,8 @@
           <!-- 发送键：始终可用（有内容时）。运行中点击 = 加入队列，当前任务完成后自动发送。 -->
           <button
             class="send-btn"
-            :class="{ ready: content.trim() || running, queued: running }"
-            :disabled="!content.trim()"
+            :class="{ ready: canSend || running, queued: running }"
+            :disabled="!canSend"
             :title="running ? '加入队列（当前任务完成后自动发送）' : '发送'"
             @click="send()"
           >
@@ -108,9 +111,11 @@
 <script setup lang="ts">
 import { ref, computed, nextTick } from "vue";
 import ModelSelector from "./ModelSelector.vue";
+import ContextUsageBar from "./ContextUsageBar.vue";
 import WorkspaceIndicator from "./WorkspaceIndicator.vue";
 import { useProjectStore } from "../stores/project";
 import { useSettingsStore } from "../stores/settings";
+import { describeModel } from "../config/modelCatalog";
 import type { ProjectFile } from "../types/project";
 
 /** 模型选项 */
@@ -124,7 +129,7 @@ interface ModelOption { id: string; name: string; }
  * emits：send（内容）、stop、attach、reference、skill、pickWorkspace、update:modelId。
  * 通过 defineExpose 暴露 content 与 focus 供父组件访问。
  */
-defineProps<{
+const props = defineProps<{
   modelId?: string;
   models?: ModelOption[];
   workspacePath?: string;
@@ -149,6 +154,12 @@ const content = ref("");
 const isFocused = ref(false);
 const editorRef = ref<HTMLTextAreaElement>();
 const fileInputRef = ref<HTMLInputElement>();
+
+// 当前选中模型是否支持图像输入（多模态）：仅当支持时才展示上传按钮/允许粘贴图片
+const supportsVision = computed(() => {
+  const id = props.modelId;
+  return id ? describeModel(id).vision : false;
+});
 
 // 执行模式（auto/direct/plan）：从设置 store 读取并切换时持久化（§设置有效性）
 const settingsStore = useSettingsStore();
@@ -205,29 +216,52 @@ function flattenFiles(items: ProjectFile[], prefix = ""): { path: string; name: 
 // 问题10/§4.10：待上传图片列表
 const pendingImages = ref<{ dataUrl: string }[]>([]);
 
+// 可发送：有文本 或 有待上传图片（即使无文本，纯图片消息也允许发送）
+const canSend = computed(() => !!content.value.trim() || pendingImages.value.length > 0);
+
 /** 触发文件选择对话框 */
 function triggerImageUpload() {
   fileInputRef.value?.click();
+}
+
+/** 把一张图片文件读为 dataUrl 并加入待上传列表（约束：图片类型 + ≤10MB） */
+function addImageFile(file: File) {
+  if (!file.type.startsWith("image/")) return;
+  if (file.size > 10 * 1024 * 1024) return; // 跳过超过 10MB 的图片
+  const reader = new FileReader();
+  reader.onload = () => {
+    pendingImages.value.push({ dataUrl: reader.result as string });
+  };
+  reader.readAsDataURL(file);
 }
 
 /** 选择图片后读取为 dataUrl */
 function onImageSelect(e: Event) {
   const input = e.target as HTMLInputElement;
   if (!input.files) return;
-  const files = Array.from(input.files).filter(f => f.type.startsWith("image/"));
-  for (const file of files) {
-    if (file.size > 10 * 1024 * 1024) {
-      // 跳过超过 10MB 的图片
-      continue;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      pendingImages.value.push({ dataUrl: reader.result as string });
-    };
-    reader.readAsDataURL(file);
+  for (const file of Array.from(input.files)) {
+    addImageFile(file);
   }
   // 重置 input 以便重复选择同一文件
   input.value = "";
+}
+
+/** 粘贴识别图片：剪贴板含图片时（如截图）自动加入待上传列表 */
+function onPaste(e: ClipboardEvent) {
+  if (!supportsVision.value) return; // 非视觉模型不接收图片
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  let added = false;
+  for (const item of items) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) {
+        addImageFile(file);
+        added = true;
+      }
+    }
+  }
+  if (added) e.preventDefault();
 }
 
 /** 移除待上传图片 */
@@ -342,7 +376,7 @@ function handleKeydown(e: KeyboardEvent) {
 
 // 发送并清空输入框（Enter 与发送按钮共用，确保无论哪种方式发送后输入框都被清空）
 function send() {
-  if (!content.value.trim()) return;
+  if (!content.value.trim() && pendingImages.value.length === 0) return;
   const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
   emit("send", content.value, imgs);
   content.value = "";
@@ -352,7 +386,7 @@ function send() {
 
 // #24 指定发送：与 send() 类似但 emit "sendNow"（空闲直接发 / 运行中插队队首）
 function sendNow() {
-  if (!content.value.trim()) return;
+  if (!content.value.trim() && pendingImages.value.length === 0) return;
   const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
   emit("sendNow", content.value, imgs);
   content.value = "";
@@ -554,6 +588,9 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
   align-items: center;
   gap: 2px;
   min-width: 0;
+}
+.tic-ctxbar {
+  margin: 0 4px;
 }
 
 .toolbar-btn {

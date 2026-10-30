@@ -7,6 +7,10 @@
         @update:model-value="(v: string) => emit('update:modelValue', v)"
         @keyup.enter="emit('confirm')"
       />
+      <!-- #125：原生系统目录选择弹窗（server 调 FolderBrowserDialog，回填真实绝对路径） -->
+      <el-button type="primary" plain :loading="sysPicking" @click="pickSystemDir" title="打开 Windows 系统目录选择窗口">
+        {{ sysPicking ? "等待选择…" : "📂 系统选择" }}
+      </el-button>
       <el-button @click="toggleBrowser">{{ showBrowser ? "收起" : "浏览" }}</el-button>
       <el-button @click="toggleNewDir" title="在当前目录下新建子目录">+ 新建</el-button>
     </div>
@@ -57,6 +61,8 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { ElMessage } from "element-plus";
+import { useProjectStore } from "../stores/project";
+import { getAuthHeaders } from "../api/auth";
 
 /**
  * DirectoryBrowser —— 可复用的本地目录选择器。
@@ -81,16 +87,61 @@ const path = computed({
   set: (v) => emit("update:modelValue", v),
 });
 
+/**
+ * #125：打开 Windows 原生目录选择弹窗（server 代为弹出 FolderBrowserDialog）。
+ * 选中 → 真实绝对路径回填 v-model；取消/超时 → 保持原值；server 未重启（404/HTML fallback）
+ * 或占用中（409）→ ElMessage 提示。请求期按钮转 loading，防重复弹窗。
+ */
+const sysPicking = ref(false);
+async function pickSystemDir() {
+  if (sysPicking.value) return;
+  sysPicking.value = true;
+  try {
+    const res = await fetch("/api/system/pick-directory", {
+      method: "POST",
+      headers: { ...getAuthHeaders() },
+    });
+    if (!res.ok) {
+      const msg = await res.json().catch(() => null);
+      ElMessage.warning(msg?.error || "无法打开系统目录选择窗口");
+      return;
+    }
+    const ct = String(res.headers.get("content-type") || "");
+    if (!ct.includes("application/json")) {
+      ElMessage.warning("server 未重启（旧进程无此接口），请完全重启 dev:web 后再试");
+      return;
+    }
+    const d = (await res.json()) as { path?: string | null };
+    if (d?.path) {
+      emit("update:modelValue", d.path);
+      ElMessage.success("已选择工作目录");
+    }
+    // path 为 null = 用户在系统窗口点了取消，保持原值即可
+  } catch {
+    ElMessage.warning("目录选择请求失败，请检查 dev:web 是否在运行");
+  } finally {
+    sysPicking.value = false;
+  }
+}
+
 const showBrowser = ref(false);
 const browserLoading = ref(false);
-const browserCurrent = ref("/workspace");
+const browserCurrent = ref("");
 const browserParent = ref<string | null>(null);
 const browserDirs = ref<{ name: string; path: string }[]>([]);
 const browserError = ref("");
 
 const showNewDir = ref(false);
 const newDirName = ref("");
-const favorites = ref<string[]>(JSON.parse(localStorage.getItem("ctm-favorites") || "[]"));
+// #50 防御：localStorage 可能被手动改坏（非法 JSON），JSON.parse 抛错会阻塞整个组件挂载
+const favorites = ref<string[]>((() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("ctm-favorites") || "[]");
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+})());
 
 const isFavorite = computed(() => favorites.value.includes(browserCurrent.value));
 
@@ -156,12 +207,16 @@ async function loadDirs(dirPath: string) {
   browserLoading.value = true;
   browserError.value = "";
   try {
-    const res = await fetch(`/api/project/dirs?path=${encodeURIComponent(dirPath)}`);
+    const res = await fetch(`/api/project/dirs?path=${encodeURIComponent(dirPath)}`, {
+      headers: { ...getAuthHeaders() },
+    });
     if (res.ok) {
       const data = await res.json();
-      browserDirs.value = data.dirs;
-      browserParent.value = data.parent;
-      browserCurrent.value = data.current;
+      browserDirs.value = data.dirs || [];
+      browserParent.value = data.parent ?? null;
+      browserCurrent.value = data.current ?? dirPath;
+      // 后端 readdirSync 失败时 exists=false（如目录不存在/无权限），前端据此提示「无法访问该目录」
+      browserError.value = data.exists === false ? "无法访问该目录" : "";
     } else {
       browserError.value = "无法访问该目录";
       browserDirs.value = [];
@@ -174,9 +229,23 @@ async function loadDirs(dirPath: string) {
   }
 }
 
+/**
+ * 解析目录浏览器的初始起点：优先用当前已填路径；否则回落到本机真实默认目录
+ *（resolveWorkspaceRoot 的结果，经 store.defaultWorkspace），不再以不存在的 /workspace 起步。
+ */
+async function resolveStartPath(): Promise<string> {
+  const p = path.value?.trim();
+  if (p) return p;
+  const store = useProjectStore();
+  const def = store.rootPath || store.defaultWorkspace || (await store.fetchDefaultWorkspace());
+  return def || "/";
+}
+
 function toggleBrowser() {
   showBrowser.value = !showBrowser.value;
-  if (showBrowser.value) loadDirs(path.value || "/workspace");
+  if (showBrowser.value) {
+    resolveStartPath().then((start) => loadDirs(start));
+  }
 }
 
 function navigateTo(dirPath: string) {

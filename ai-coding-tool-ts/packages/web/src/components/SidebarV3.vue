@@ -43,6 +43,19 @@
         <div class="sb-section-header" @click="toggleFiles">
           <el-icon><Folder /></el-icon>
           <span class="sb-section-title">项目文件</span>
+          <span class="sb-section-actions">
+            <button class="sb-header-btn" title="刷新文件列表" @click.stop="refreshFiles">
+              <el-icon><Refresh /></el-icon>
+            </button>
+            <button
+              v-if="projectStore.rootPath"
+              class="sb-header-btn"
+              title="在资源管理器中打开"
+              @click.stop="openFilesDir"
+            >
+              <el-icon><FolderOpened /></el-icon>
+            </button>
+          </span>
           <el-icon class="sb-section-arrow" :class="{ collapsed: filesCollapsed }">
             <ArrowDown />
           </el-icon>
@@ -57,10 +70,13 @@
 
 <script setup lang="ts">
 import { ref, computed } from "vue";
-import { Plus, ChatDotRound, Folder, ArrowDown } from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
+import { Plus, ChatDotRound, Folder, ArrowDown, Refresh, FolderOpened } from "@element-plus/icons-vue";
 import SessionList from "./SessionList.vue";
 import FileTree from "./FileTree.vue";
 import { useSessionStore } from "../stores/session";
+import { useProjectStore } from "../stores/project";
+import { sessionApi } from "../api/session";
 import { BRAND } from "../config/brand";
 
 /**
@@ -78,6 +94,24 @@ const emit = defineEmits<{
 }>();
 
 const sessionStore = useSessionStore();
+const projectStore = useProjectStore();
+
+/** 刷新「项目文件」区的文件树（纯前端，调用已有 store 方法）。 */
+function refreshFiles() {
+  projectStore.loadFileTree();
+}
+
+/** 在资源管理器中打开当前项目根目录。 */
+async function openFilesDir() {
+  if (!projectStore.rootPath) return;
+  try {
+    await sessionApi.openInExplorer(projectStore.rootPath);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    ElMessage.error(`打开目录失败：${msg}`);
+    console.error("打开目录失败", e);
+  }
+}
 
 const MIN_FILE_HEIGHT = 140;
 const MAX_FILE_RATIO = 0.7;
@@ -254,6 +288,30 @@ function startHResize(e: MouseEvent) {
   font-size: 10px;
   font-weight: 700;
 }
+.sb-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.sb-header-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.sb-header-btn:hover {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
 .sb-section-arrow {
   transition: transform 0.2s;
 }

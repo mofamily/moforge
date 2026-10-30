@@ -1,28 +1,33 @@
 <template>
-  <Teleport to="body">
-    <div v-if="visible" class="confirm-overlay" @click.self="$emit('cancel')">
-      <div class="confirm-dialog">
-        <div class="confirm-header">
-          <span class="confirm-icon" :class="`risk-${riskLevel}`">{{ riskIcon }}</span>
-          <span class="confirm-title">操作确认</span>
-        </div>
-        <div class="confirm-body">
-          <div v-if="toolName" class="confirm-tool">
-            <span class="confirm-label">工具:</span>
-            <code class="confirm-code">{{ toolName }}</code>
-          </div>
-          <div class="confirm-message">{{ message }}</div>
-          <div class="confirm-risk" :class="`risk-${riskLevel}`">
-            风险等级: {{ riskLabel }}
-          </div>
-        </div>
-        <div class="confirm-actions">
-          <button class="btn-cancel" @click="$emit('cancel')">取消</button>
-          <button class="btn-approve" @click="$emit('approve')">确认执行</button>
-        </div>
+  <el-dialog
+    :model-value="visible"
+    :before-close="onRequestClose"
+    :show-close="false"
+    width="420px"
+    append-to-body
+    class="confirm-dialog-el"
+  >
+    <template #header>
+      <div class="confirm-header">
+        <span class="confirm-icon" :class="`risk-${riskLevel}`">{{ riskIcon }}</span>
+        <span class="confirm-title">操作确认</span>
+      </div>
+    </template>
+    <div class="confirm-body">
+      <div v-if="toolName" class="confirm-tool">
+        <span class="confirm-label">工具:</span>
+        <code class="confirm-code">{{ toolName }}</code>
+      </div>
+      <div class="confirm-message">{{ message }}</div>
+      <div class="confirm-risk" :class="`risk-${riskLevel}`">
+        风险等级: {{ riskLabel }}
       </div>
     </div>
-  </Teleport>
+    <template #footer>
+      <el-button @click="onCancel">取消</el-button>
+      <el-button type="primary" @click="emit('approve')">确认执行</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
@@ -33,12 +38,17 @@
  * 本组件无 props（数据直接读取 chatStore.pendingConfirmation）。
  * emits：
  * - approve 用户确认执行。
- * - cancel 用户取消（点击遮罩或取消按钮）。
+ * - cancel 用户取消（点击遮罩、ESC 或取消按钮）。
+ *
+ * #54：外观从自绘 overlay/dialog 换成 element-plus el-dialog；
+ * emits 契约不变，调用方（ChatPanelV3）零改动。approve 由父组件关闭
+ * （pendingConfirmation 置空 → visible 变 false），before-close 仅在
+ * 遮罩点击 / ESC 时触发，避免 approve 关闭流程误发 cancel。
  */
 import { computed } from "vue";
 import { useChatStore } from "../stores/chat";
 
-defineEmits<{
+const emit = defineEmits<{
   approve: [];
   cancel: [];
 }>();
@@ -69,37 +79,24 @@ const riskLabel = computed(() => {
   };
   return labels[riskLevel.value] || riskLevel.value;
 });
+
+/** 遮罩点击 / ESC：通知父组件取消并关闭 */
+function onRequestClose(done: () => void) {
+  emit("cancel");
+  done();
+}
+
+/** 取消按钮 */
+function onCancel() {
+  emit("cancel");
+}
 </script>
 
 <style scoped>
-.confirm-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
-}
-
-.confirm-dialog {
-  background: var(--bg-primary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  width: 420px;
-  max-width: 90vw;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-  overflow: hidden;
-}
-
 .confirm-header {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-secondary);
 }
 
 .confirm-icon {
@@ -125,7 +122,6 @@ const riskLabel = computed(() => {
 }
 
 .confirm-body {
-  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -171,43 +167,4 @@ const riskLabel = computed(() => {
 .confirm-risk.risk-safe { color: var(--success); background: rgba(74, 222, 128, 0.08); }
 .confirm-risk.risk-moderate { color: #f59e0b; background: rgba(245, 158, 11, 0.08); }
 .confirm-risk.risk-dangerous { color: var(--danger); background: rgba(239, 68, 68, 0.08); }
-
-.confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-secondary);
-}
-
-.btn-cancel,
-.btn-approve {
-  padding: 8px 16px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: background var(--transition), border-color var(--transition);
-}
-
-.btn-cancel {
-  background: var(--bg-input);
-  color: var(--text-secondary);
-  border-color: var(--border);
-}
-
-.btn-cancel:hover {
-  background: var(--border);
-}
-
-.btn-approve {
-  background: var(--accent);
-  color: var(--bg-tertiary);
-}
-
-.btn-approve:hover {
-  background: var(--accent-hover);
-}
 </style>

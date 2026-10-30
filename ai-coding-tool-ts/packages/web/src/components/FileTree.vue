@@ -6,11 +6,7 @@
     <div v-if="sessionStore.switchError" class="ft-error">
       {{ sessionStore.switchError }}
     </div>
-    <!-- 路径只读展示：目录由任务创建时选定，不在此编辑；右侧保留刷新按钮 -->
-    <div class="ft-workspace" v-if="projectStore.rootPath">
-      <span class="ft-ws-path" :title="projectStore.rootPath">{{ projectStore.rootPath }}</span>
-      <button class="ft-ws-refresh" @click="refreshFiles" title="刷新文件列表">↻</button>
-    </div>
+    <!-- 路径行已移除：完整路径由输入框 workspace-path 展示；刷新入口移至侧栏「项目文件」标题栏 -->
     <div class="ft-list">
       <!-- 空态：初始化阶段不要求选目录 —— 项目目录由「会话」绑定（选中会话即直接展示对应目录与文件），
            或在「新任务」时选定；此处只做引导提示，不放"选择目录"入口。 -->
@@ -58,10 +54,7 @@ defineEmits<{ 'request-picker': [] }>();
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 
-/** 重新拉取文件树（不改工作目录）。 */
-function refreshFiles() {
-  projectStore.loadFileTree();
-}
+// 刷新入口已移至侧栏 SidebarV3（直接调用 projectStore.loadFileTree）；本组件只负责展示。
 
 onMounted(async () => {
   const sid = sessionStore.activeSessionId;
@@ -97,67 +90,7 @@ onMounted(async () => {
   letter-spacing: 0.5px;
 }
 
-.ft-refresh {
-  background: none;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  font-size: 11px;
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ft-refresh:hover {
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.ft-workspace {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px 8px;
-}
-
-/* 只读路径展示：单行省略，鼠标悬停由 title 显示完整路径 */
-.ft-ws-path {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 6px 10px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-family: var(--font-sans);
-}
-
-.ft-ws-refresh {
-  background: none;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  font-size: 14px;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.ft-ws-refresh:hover {
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
+/* 路径行与刷新按钮已移除：刷新入口移至侧栏「项目文件」标题栏 */
 
 .ft-list {
   flex: 1;
