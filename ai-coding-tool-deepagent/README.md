@@ -120,21 +120,37 @@ python -m app.main
   传给 `create_deep_agent(middleware=[TodoListMiddleware()])` 即获得原生 `write_todos` 工具，
   可把 v1「用工具调用合成步骤」升级为 deepagents 内部真实 `task_plan` / `task_step`（见 §8 ❌ 项）。
   注意：自 v0.7 起 task planning 为 opt-in，必须显式传 `TodoListMiddleware`。
+  ✅ **已实装（opt-in）**：`config.json` 的 `nativeTaskPlanning`（默认 `false`）；置 true 后
+  `engine.py` 会传入 `TodoListMiddleware()`。已实测：中间件位于 `langchain.agents.middleware`，
+  挂载后 graph 中确实出现 `write_todos` 相关节点。UI 的 `task_plan`/`task_step` 仍由
+  `planning.py` 统一产出，避免与原生 todos 重复下发或解析流式半截 JSON。
 - **文件系统用 `FilesystemMiddleware`**：`from deepagents.middleware import FilesystemMiddleware`，
   自带后端 + 路径 allowlist（`tools=["read_file","ls","glob","grep"]`，`read_file` 必含，否则建 agent 抛 `ValueError`）。
   当前 v1 自研路径防护工具与之等价且保证前端工具名一致，故保留自定义；如需削减代码量可后续替换。
 
 ---
 
-## 8. 当前范围与限制（v1）
+## 8. 当前范围与限制
 
 - ✅ 完整：健康检查、聊天 send/cancel、WS 流式事件、config、workspaces CRUD、
   project 文件树/读写/目录/默认工作区/初始化、轻量 git 接口、路径穿越防护。
-- 🟡 stub（保持前端不报错，未实现真实逻辑）：`/api/chat/apply-diff`、
-  `thoughts`、`replay-events`、`tool-rerun`、`semantic-search`、`/api/stats`（空行）。
-- 🟡 记忆以 `AGENTS.md` 文件为持久层；`/api/memory/profile` 条目接口暂返回空。
-- ❌ 未做：跨会话长期记忆自动回写、token 成本精确统计、计划（task_plan）来自 deepagents 内部
-  （v1 用工具调用合成步骤，足够前端展示）。
+- ✅ v2 已实装（原 v1 stub，不再是空返回）：
+  - `/api/chat/apply-diff`：真实写入文件（强制限定工作目录内，越界 403；写后广播 `file_changed`）。
+  - `thoughts`：会话内思考记录持久化（GET / POST / hide）。
+  - `replay-events`：回放本会话近期 WS 事件（自动过滤高频心跳）。
+  - `tool-rerun`：按 `toolCallId` 或 `toolName + params` 重跑工具，复用会话权限预设与超时。
+  - `semantic-search`：接入 RAG（zvec）语义检索；无索引 / 无 embedding 时带原因优雅降级。
+  - `/api/stats`：**真实**用量统计 —— 优先取模型回传 `usage_metadata`（estimated=false），
+    否则用估算兜底（estimated=true）；返回 `rows` + `totals`，并真正下发 `cost_update` 事件。
+  - `/api/memory/profile`：解析 `AGENTS.md` 返回真实条目；新增 `POST /entry` 追加、
+    `DELETE` 清空（先写 `AGENTS.md.bak` 备份）。
+- ✅ 跨会话长期记忆自动回写：配置项 `memoryAutoWriteback` 开启后，仅当用户**显式**说
+  「记住…」时才写入 `AGENTS.md`（默认关闭，避免对话噪声污染长期记忆）。
+- 🟡 仍未做 / 受限：
+  - deepagents **原生** `task_plan`（v1 由 `planning.py` 合成步骤，已足够前端展示；
+    可开启 `nativeTaskPlanning` 让模型获得原生 `write_todos` 工具）。
+  - token 成本的**精确**计费：`app/usage.py` 仅对已收录模型计价，未收录 / 本地 Ollama 记 0，
+    宁可低估也不杜撰金额。
 
 ---
 
@@ -305,3 +321,34 @@ license: MIT
 - 前端协议对齐 `packages/web/src/types/ws.ts`：`task_plan` / `task_plan_confirm` /
   `task_step`（`stepId,stepIndex,status,detail,result,retryCount`）/ `task_pause` / `task_done`。
 
+
+
+## 14. v2 新增：配置项与离线验证
+
+### 14.1 新增配置项（`~/.ai-coding-tool/config.json`，`PUT /api/config` 可写）
+
+| 配置项 | 默认 | 说明 |
+|--------|------|------|
+| `memoryAutoWriteback` | `false` | 跨会话长期记忆自动回写。开启后仅当用户在对话中显式说「记住…」才写入 `AGENTS.md`。 |
+| `nativeTaskPlanning` | `false` | 启用 deepagents 原生任务规划（`TodoListMiddleware` / `write_todos`）。 |
+| `ragEnabled` | `true` | RAG 自动检索注入（既有）。 |
+| `taskPlanningEnabled` | `true` | 任务规划总开关（既有）。 |
+| `contextWindowTurns` | `50` | 上下文窗口（既有）。 |
+
+> 两个新开关默认关闭，保持既有行为不变；确认无误后再开启。
+
+### 14.2 离线验证（无需网络 / 无需 LLM）
+
+```bash
+# 统计 / 端点 / 路径防护 / 降级（29 项）
+python tests/test_endpoints.py
+# 长期记忆解析 / 追加 / 清空备份 / 显式记住回写（21 项）
+python tests/test_memory.py
+# deepagents 原生规划中间件可挂载（7 项）
+python tests/test_engine_middleware.py
+# 既有：任务规划状态机、技能集成
+python tests/test_planning.py
+python tests/test_skills_integration.py
+```
+
+全部用例不发起网络请求（`ChatOpenAI` 构造期不校验 key），可放心在本地反复跑。

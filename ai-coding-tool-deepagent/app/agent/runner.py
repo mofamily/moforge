@@ -33,6 +33,7 @@ from app.agent.planning import (
     build_step_prompt,
 )
 from app.agent.tools import TOOL_RISK
+from app import memory_store
 from app.agent import rag as rag_mod
 from app.config import ProviderConfig, get_provider, load_config, model_supports_vision, resolve_embedding_model
 from app.models import (
@@ -108,6 +109,7 @@ def _run_agent(session: Session, user_message: str, chat_config: dict, image_url
     session.model = provider.model
     session.base_url = provider.baseURL
     session.api_key = provider.apiKey
+    session.set_model(provider.model)  # 成本统计需要知道本轮模型
 
     # 多模态能力校验：带图但模型不支持 -> 立即终止，明确告知用户（不发起任何模型调用）
     if image_urls and not model_supports_vision(provider.id, provider.model, provider.supportsVision):
@@ -120,9 +122,12 @@ def _run_agent(session: Session, user_message: str, chat_config: dict, image_url
         return
 
     max_turns = int(chat_config.get("maxTurns", 30) or 30)
+    usage = None  # ContextUsage，供 finally 里做用量兜底统计
+    memory_auto_writeback = False  # 是否开启跨会话长期记忆自动回写
 
     # 单次读取配置缓存（避免热点路径反复读盘；后续 window/rag/规划开关统一用 cfg）
     cfg = load_config()
+    memory_auto_writeback = bool(getattr(cfg, "memoryAutoWriteback", False))
 
     # 上下文窗口：最近 N 轮原样，更早的压缩（阈值可配，默认 50）
     window = int(chat_config.get("contextWindowTurns") or cfg.contextWindowTurns or 50)
@@ -241,8 +246,24 @@ def _run_agent(session: Session, user_message: str, chat_config: dict, image_url
     finally:
         # 回写本轮助手文本到历史（取消/异常也保留已产出的部分），供后续轮次上下文复用
         if session.assistant_buffer:
-            session.add_message(ChatMessage(role="assistant", content="".join(session.assistant_buffer)))
+            _final_text = "".join(session.assistant_buffer)
+            session.add_message(ChatMessage(role="assistant", content=_final_text))
+            # 全程未拿到模型真实 usage → 用估算补齐，避免统计恒为 0
+            if session.usage.call_count == 0 and usage is not None:
+                session.record_usage(
+                    input_tokens=int(getattr(usage, "total_tokens", 0) or 0),
+                    output_tokens=int(estimate_tokens(_final_text)),
+                    real=False,
+                )
             session.assistant_buffer = []
+        # 跨会话长期记忆自动回写（默认关闭；仅当用户显式说「记住…」时才写 AGENTS.md）
+        if memory_auto_writeback:
+            try:
+                written = memory_store.maybe_writeback(user_message)
+                if written:
+                    session.publish(ev_thinking("memory", f"已记住 {len(written)} 条长期记忆"))
+            except Exception:
+                pass
         session.running = False
 
 
@@ -311,6 +332,17 @@ def _map_chunk(session: Session, chunk: Any, make_steps: bool = True, text_sink:
     if token is None:
         return
 
+    # 真实用量（模型回传）：只在消息结束块记账，避免同一条消息的中间 chunk 重复累加
+    _um = getattr(token, "usage_metadata", None)
+    if isinstance(_um, dict) and _um:
+        _rm = getattr(token, "response_metadata", None) or {}
+        _finish = _rm.get("finish_reason") if isinstance(_rm, dict) else None
+        if _finish:
+            _inp = int(_um.get("input_tokens") or 0)
+            _out = int(_um.get("output_tokens") or 0)
+            if _inp or _out:
+                session.record_usage(input_tokens=_inp, output_tokens=_out, real=True)
+
     # 文本增量
     content = getattr(token, "content", None)
     if content and not getattr(token, "tool_call_chunks", None):
@@ -347,6 +379,7 @@ def _map_chunk(session: Session, chunk: Any, make_steps: bool = True, text_sink:
                 session._tool_step[tid] = step
                 session.publish(ev_task_step(session.plan_id, step))
             session.publish(ev_tool_start(name, tid, tc.get("args"), risk_level=risk))
+            session.add_tool_history({"toolCallId": tid, "toolName": name, "params": tc.get("args")})
         return
 
     # 工具结果结束
@@ -356,6 +389,11 @@ def _map_chunk(session: Session, chunk: Any, make_steps: bool = True, text_sink:
         output = str(getattr(token, "content", ""))[:4000]
         session.publish(ev_tool_end(name, tcid or new_tool_call_id(),
                                     {"success": True, "output": output}))
+        if tcid:
+            for _h in session.tool_history:  # 回填结果，便于 tool-rerun 展示历史
+                if _h.get("toolCallId") == tcid:
+                    _h["result"] = {"success": True, "output": output}
+                    break
         step = session._tool_step.get(tcid) if (make_steps and tcid) else None
         if step is not None:
             step.status = "completed"

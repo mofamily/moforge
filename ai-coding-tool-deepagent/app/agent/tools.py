@@ -41,6 +41,7 @@ TOOL_RISK: dict[str, str] = {
     "run_command": "dangerous",
     "index_workspace": "safe",
     "retrieve_context": "safe",
+    "write_todos": "safe",  # deepagents 原生规划工具（nativeTaskPlanning 开启后才出现）
 }
 
 

@@ -72,7 +72,8 @@ def build_agent(ctx: RunContext, provider, max_turns: int = 30):
     from deepagents import create_deep_agent
 
     # 解析技能源目录，并下放到工具层（read_file 需能读取技能目录外的 SKILL.md）
-    skills_dirs = resolve_skills_sources(load_config())
+    cfg = load_config()
+    skills_dirs = resolve_skills_sources(cfg)
     ctx.skills_dirs = skills_dirs
 
     tools = make_tools(ctx)
@@ -91,6 +92,17 @@ def build_agent(ctx: RunContext, provider, max_turns: int = 30):
     skills_mw = _build_skills_middleware(skills_dirs, ctx.workspace_root)
     if skills_mw is not None:
         kwargs["middleware"].append(skills_mw)
+
+    # deepagents 原生任务规划（自 v0.7 起为 opt-in）：启用后模型获得 write_todos 工具，
+    # 可自行拆解/跟踪待办。UI 的 task_plan/task_step 事件仍由 planning.py 统一产出，
+    # 避免与原生 todos 重复下发或解析流式半截 JSON。
+    if getattr(cfg, "nativeTaskPlanning", False):
+        try:
+            from langchain.agents.middleware import TodoListMiddleware
+
+            kwargs["middleware"].append(TodoListMiddleware())
+        except Exception:  # noqa: BLE001
+            pass  # 版本不兼容时静默降级，不影响主流程
 
     try:
         return create_deep_agent(**kwargs)

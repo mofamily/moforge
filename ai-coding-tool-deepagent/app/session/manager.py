@@ -16,12 +16,14 @@ import os
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.models import ChatMessage, TaskPlanStep, TaskStateSnapshot, TaskSummary
+from app.models import ChatMessage, TaskPlanStep, TaskStateSnapshot, TaskSummary, ev_cost_update
+from app.usage import UsageAccumulator
 
 CONFIG_DIR = Path(os.path.expanduser("~/.ai-coding-tool"))
 WORKSPACES_PATH = CONFIG_DIR / "workspaces.json"
@@ -57,6 +59,12 @@ class Session:
         self._tool_step: dict[str, Any] = {}  # tool_call_id -> TaskPlanStep
         self.assistant_buffer: list[str] = []  # 本轮助手文本增量累积（用于回写历史）
 
+        # ---- 用量统计 / 事件回放 / 思考记录 / 工具历史 ----
+        self.usage = UsageAccumulator()
+        self.event_log: deque = deque(maxlen=1000)  # 近期 WS 事件（replay-events 回放）
+        self.thoughts: list[dict] = []              # 思考记录（/api/chat/thoughts）
+        self.tool_history: list[dict] = []          # 工具调用历史（/api/chat/tool-rerun）
+
         # 运行上下文（由 /api/chat/send 设置）
         self.workspace_root: str = ""
         self.project_path: str = ""
@@ -79,7 +87,10 @@ class Session:
         self.subscribers.discard(q)
 
     def publish(self, event: dict) -> None:
-        """线程安全：把事件推给所有订阅的 WS 连接。"""
+        """线程安全：把事件推给所有订阅的 WS 连接，并记入回放日志。"""
+        # 心跳高频且无信息量，不记入回放，避免挤掉有效事件
+        if isinstance(event, dict) and event.get("type") != "heartbeat":
+            self.event_log.append(event)
         for q in list(self.subscribers):
             try:
                 asyncio.run_coroutine_threadsafe(q.put(event), self.loop)
@@ -125,6 +136,67 @@ class Session:
         self.plan_confirm_future = None
         return False
 
+    # ---- 用量统计 ----
+    def set_model(self, model: str) -> None:
+        self.usage.set_model(model)
+
+    def record_usage(self, input_tokens: int = 0, output_tokens: int = 0, real: bool = False) -> None:
+        """累计一次调用的用量，并向前端下发 cost_update。"""
+        self.usage.add(input_tokens=input_tokens, output_tokens=output_tokens, real=real)
+        snap = self.usage.snapshot()
+        self.publish(ev_cost_update(snap.input_tokens, snap.output_tokens, snap.estimated_cost_usd))
+
+    def get_usage(self) -> dict:
+        return self.usage.snapshot().to_dict()
+
+    # ---- 思考记录 ----
+    def add_thought(self, thought: dict) -> dict:
+        entry = {
+            "id": thought.get("id") or uuid.uuid4().hex,
+            "content": thought.get("content", "") or "",
+            "phase": thought.get("phase", "") or "",
+            "timestamp": int(thought.get("timestamp") or time.time() * 1000),
+            "hidden": bool(thought.get("hidden", False)),
+        }
+        self.thoughts.append(entry)
+        return entry
+
+    def get_thoughts(self, include_hidden: bool = False) -> list[dict]:
+        return [t for t in self.thoughts if include_hidden or not t.get("hidden")]
+
+    def hide_thoughts(self) -> int:
+        n = 0
+        for t in self.thoughts:
+            if not t.get("hidden"):
+                t["hidden"] = True
+                n += 1
+        return n
+
+    # ---- 工具历史（tool-rerun）----
+    def add_tool_history(self, entry: dict) -> None:
+        """记录一次工具调用，供 /api/chat/tool-rerun 重跑。"""
+        self.tool_history.append({
+            "toolCallId": entry.get("toolCallId") or uuid.uuid4().hex,
+            "toolName": entry.get("toolName", "") or "",
+            "params": entry.get("params"),
+            "result": entry.get("result"),
+            "timestamp": int(entry.get("timestamp") or time.time() * 1000),
+        })
+
+    def get_tool_history(self) -> list[dict]:
+        return list(self.tool_history)
+
+    def find_tool_call(self, tool_call_id: str) -> dict | None:
+        for e in self.tool_history:
+            if e.get("toolCallId") == tool_call_id:
+                return e
+        return None
+
+    # ---- 事件回放 ----
+    def get_replay_events(self, limit: int = 1000) -> list[dict]:
+        evs = list(self.event_log)
+        return evs[-limit:] if limit and limit > 0 else evs
+
     # ---- 任务状态 ----
     def get_task_state(self) -> TaskStateSnapshot:
         return TaskStateSnapshot(
@@ -159,6 +231,10 @@ class SessionManager:
 
     def get(self, session_id: str) -> Session | None:
         return self._sessions.get(session_id)
+
+    def all_sessions(self) -> list[Session]:
+        """返回全部会话（供 /api/stats 汇总）。"""
+        return list(self._sessions.values())
 
     def delete(self, session_id: str) -> int:
         with self._lock:

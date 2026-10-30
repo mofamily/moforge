@@ -38,6 +38,8 @@ class AppConfig(BaseModel):
     ragEnabled: bool = True  # 是否启用 zvec RAG 自动检索注入
     taskPlanningEnabled: bool = True  # 是否启用任务规划（意图分析→计划→确认门→逐步执行）
     skillsDirs: list[str] = Field(default_factory=list)  # 额外技能源目录（Agent Skills / SKILL.md 父目录）
+    memoryAutoWriteback: bool = False  # 跨会话长期记忆自动回写（默认关闭；仅识别显式的「记住…」）
+    nativeTaskPlanning: bool = False  # 启用 deepagents 原生任务规划（TodoListMiddleware/write_todos）
 
 
 DEFAULT_PROVIDERS = [
