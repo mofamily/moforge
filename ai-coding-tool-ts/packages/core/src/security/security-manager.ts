@@ -1,3 +1,8 @@
+/**
+ * Security manager。
+ *
+ * 导出符号：encryptApiKey, decryptApiKey, logOperation, readOperationLog, setSecurityMode, getSecurityMode, addAllowedCommand, addAllowedPath, validateCommand, validatePath。
+ */
 import { createCipheriv, createDecipheriv, randomBytes, pbkdf2Sync } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
@@ -5,6 +10,8 @@ import os from "os";
 import { dataPath } from "../config/data-dir";
 
 /** 对称加密算法：AES-256-GCM（带认证标签，防篡改） */
+import type { OperationLogEntry, SecurityMode } from "./security-manager-types";
+export type { OperationLogEntry, SecurityMode } from "./security-manager-types";
 const ALGORITHM = "aes-256-gcm";
 const KEY_LENGTH = 32;
 const IV_LENGTH = 16;
@@ -75,13 +82,6 @@ export function decryptApiKey(encoded: string): string {
 // ============================================================
 
 /** 单次工具调用的操作日志条目 */
-export interface OperationLogEntry {
-  timestamp: string;
-  tool: string;
-  params: string;
-  success: boolean;
-  outputPreview: string;
-}
 
 /**
  * 将一次工具调用写入操作日志（追加到日志文件末尾）。
@@ -126,7 +126,6 @@ export async function readOperationLog(lines: number = 50): Promise<string> {
  * - 'blacklist': 默认模式，禁止列表中的危险操作，其余允许
  * - 'whitelist': 严格模式，仅允许列表中的操作，其余禁止
  */
-export type SecurityMode = "blacklist" | "whitelist";
 
 /**
  * 默认危险命令黑名单
@@ -430,7 +429,7 @@ export function validatePath(
     process.platform === "win32"
       ? ["C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData"]
       : ["/etc", "/boot", "/sys", "/proc", "/dev", "/root/.ssh"];
-  if (forbiddenPaths.some((fp) => resolved.startsWith(fp))) {
+  if (forbiddenPaths.some((fp) => resolved === fp || resolved.startsWith(fp + path.sep))) {
     return {
       allowed: false,
       reason: `路径 "${resolved}" 为系统关键目录，禁止访问`,
@@ -439,15 +438,20 @@ export function validatePath(
 
   // 白名单模式：仅允许工作空间内 + 额外允许的路径
   if (currentMode === "whitelist") {
-    const inWorkspace = resolved.startsWith(workspace);
-    const inExtra = extraAllowedPaths.some((ap) => resolved.startsWith(ap));
+    // 必须附加 path.sep 或使用严格相等，否则 "/home/user/proj-evil" 会被 "/home/user/proj" 的 startsWith 误判为子路径（越权越界）
+    const wsWithSep = workspace + path.sep;
+    const inWorkspace = resolved === workspace || resolved.startsWith(wsWithSep);
+    const inExtra = extraAllowedPaths.some((ap) => {
+      const apResolved = path.resolve(ap);
+      return resolved === apResolved || resolved.startsWith(apResolved + path.sep);
+    });
     if (!inWorkspace && !inExtra) {
       return { allowed: false, reason: `路径 "${resolved}" 不在白名单中` };
     }
   }
 
   // 敏感目录读写保护
-  if (resolved.startsWith(os.homedir())) {
+  if (resolved === os.homedir() || resolved.startsWith(os.homedir() + path.sep)) {
     const protectedDirs = [".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"];
     const segments = resolved.split(path.sep);
     const matched = protectedDirs.find((pd) => {
@@ -504,3 +508,4 @@ export function validatePath(
 
   return { allowed: true };
 }
+
