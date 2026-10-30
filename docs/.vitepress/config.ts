@@ -19,6 +19,7 @@ export default defineConfig({
       { text: 'Python 后端', link: '/python/' },
       { text: 'Spring AI 调研', link: '/spring-ai/' },
       { text: '开发汇总', link: '/dev/' },
+      { text: '历史归档', link: '/历史归档/' },
     ],
     sidebar: {
       '/项目总览': [{ text: '项目总览', items: [{ text: '项目总览', link: '/项目总览' }] }],
@@ -43,6 +44,16 @@ export default defineConfig({
           ],
         },
         {
+          text: 'V3 / 功能设计开发（2026-09）',
+          collapsed: false,
+          items: [
+            { text: '多题问卷 / ask_user 批量设计（#47）', link: '/design/ask-user-batch-design' },
+            { text: 'Agent 执行过程可见性与结果汇总', link: '/design/Agent执行过程可见性与结果汇总 设计开发文档 2026-09-15 09-59-55' },
+            { text: 'Java 运行日志与 Web 运行日志面板打通', link: '/design/Java运行日志与Web运行日志面板打通 2026-09-17 03-51-39' },
+            { text: '运行日志与 Agent 循环轨迹', link: '/design/运行日志与Agent循环轨迹设计开发文档 2026-09-12 22-05-00' },
+          ],
+        },
+        {
           text: '数据存储与 RAG',
           collapsed: true,
           items: [
@@ -50,6 +61,16 @@ export default defineConfig({
             { text: '向量记忆设计', link: '/design/data-storage/vector-memory-design' },
             { text: 'zvec RAG 集成设计', link: '/design/zvec-rag-integration/design' },
             { text: 'zvec RAG 集成需求', link: '/design/zvec-rag-integration/requirements' },
+          ],
+        },
+        {
+          text: '功能差距与路线图（待实现）',
+          collapsed: false,
+          items: [
+            { text: '功能差距与路线图', link: '/design/功能差距与路线图 2026-09-28' },
+            { text: '沙盒执行隔离详细设计（功能 C）', link: '/design/沙盒执行隔离详细设计 2026-09-28' },
+            { text: '子代理架构详细设计（功能 D）', link: '/design/子代理架构详细设计 2026-09-28' },
+            { text: '多模态图片上传详细设计（功能 E）', link: '/design/多模态图片上传详细设计 2026-09-28' },
           ],
         },
         {
@@ -138,7 +159,42 @@ export default defineConfig({
           ],
         },
       ],
-      '/dev/': [{ text: '开发汇总', items: [{ text: '概览', link: '/dev/' }] }],
+      '/dev/': [
+        {
+          text: '开发汇总',
+          collapsed: false,
+          items: [{ text: '概览', link: '/dev/' }],
+        },
+        {
+          text: 'V3 对话区问题排查登记',
+          collapsed: false,
+          items: [
+            { text: 'V3 问题排查与修复登记（主文档 #1–#53）', link: '/dev/V3问题排查与修复登记' },
+          ],
+        },
+        {
+          text: '开发日志（记忆整合）',
+          collapsed: false,
+          items: [
+            { text: '总览（蒸馏）', link: '/dev/开发日志/总览' },
+            { text: '2026-07 奠基与 V3 打磨', link: '/dev/开发日志/2026-07-奠基与V3打磨' },
+            { text: '2026-08 权限架构与类型治理', link: '/dev/开发日志/2026-08-权限架构与类型治理' },
+            { text: '2026-09 可视化与 SpringAI 与总结机制', link: '/dev/开发日志/2026-09-可视化与SpringAI与总结机制' },
+            { text: '原始日志（40 份按日期）', link: '/dev/开发日志/原始日志/' },
+          ],
+        },
+      ],
+      '/历史归档/': [
+        {
+          text: '历史归档',
+          collapsed: false,
+          items: [
+            { text: '归档说明', link: '/历史归档/' },
+            { text: '企业级设计评审与修复留档（2026-08-19）', link: '/历史归档/企业级设计评审与修复留档 2026-08-19' },
+            { text: '产品命名方案（2026-09-17，定名墨坊/MoForge）', link: '/历史归档/产品命名方案 2026-09-17 03-03-14' },
+          ],
+        },
+      ],
       '/spring-ai/': [
         {
           text: 'Spring AI 技术栈调研',

@@ -185,6 +185,38 @@ if (operation === "read") {
 
 ---
 
+### 4.5 Bash 执行沙箱 sandbox.ts（cwd 收监 + 网络出口白名单）
+
+> 这一节补上第二层里「被文档漏掉的」一个真实模块：它不是 `security-manager.ts` 的黑名单/白名单，而是 **Bash 命令执行前的沙箱裁决**，定义在 `packages/core/src/tools/sandbox.ts`，且**已接入** `bash-tool.ts:238-239`（`loadSandboxConfig()` → `evaluateBashSandbox(command, workspacePath, cfg)`）。
+
+`DEFAULT_SANDBOX_CONFIG`（`sandbox.ts:32-57`）集中了四类约束：
+
+| 配置项 | 默认值 | 作用 |
+|--------|--------|------|
+| `networkEgressAllowlist` | 16 个主机（localhost / npmjs / github / gitlab / gitee / deepseek / dashscope / bigmodel / pypi / golang / googleapis / githubusercontent / vscode 等） | 所有对外网络目标必须命中，否则拒绝执行 |
+| `enforceCwdJail` | `true` | 拦截 `cd` 到工作目录之外的绝对路径 |
+| `maxOutputBytes` | `50000` | 单条命令输出超 50KB 即截断并 kill |
+| `timeoutSecDefault` | `120` | 默认 120s 超时 |
+
+`evaluateBashSandbox()`（`sandbox.ts:114-158`）做两项裁决：
+
+1. **cwd 收监**：正则匹配 `(^|[\s;|&])cd\s+(\S+)`，若目标是绝对路径且解析后不在 `workspacePath` 内 → `blocked: true`（sandbox.ts:123-139）。
+2. **网络出口白名单**：`extractHosts(command)` 从 `http(s)://host`、`git@host`、`scp/rsync host`、管道 `| sh` 的 URL 里提取主机，任一不在 `networkEgressAllowlist` → `blocked: true`（sandbox.ts:141-155）。匹配规则为相等 / 后缀 `.host` / 包含 host。
+
+允许通过环境变量 `AI_TOOL_NETWORK_ALLOWLIST`（逗号分隔）覆盖出口白名单（`loadSandboxConfig()`，sandbox.ts:62-74）。
+
+> ⚠️ **重要澄清：这不是「虚机 / 容器」隔离。** `sandbox.ts` 文件头注释明确写道——「真正的 CPU/内存 cgroup / job object 在 Windows 上不可移植，故以『超时 + 输出上限 + 出口白名单 + cwd 收监』作为务实沙箱，静态规则保留作兜底」（sandbox.ts:10-13）。它**不创建任何虚拟机或容器**，Agent 仍在宿主进程内运行，只是在执行 Bash 前多了一道「出口 + 目录」策略门。
+
+#### 4.5.1 关于「每次运行创建虚机、失败即删除重建」的现状
+
+你记忆中的「每次创建一个虚拟的东西，让 Agent 在其中运行，有问题直接删除虚机、重新创建」这一能力，**当前代码中不存在**：
+
+- 全仓库 grep `虚机 / 虚拟机 / firecracker / gvisor / container(docker 隔离语义) / per-run / destroy-recreate` **均无对应实现**（命中的 `container` 全是 CSS 类名 `.app-container`、`.messages-container` 与「容器探活」这类无关词）。
+- 现有最接近的机制是上面这套 `sandbox.ts` 的 **Bash 执行策略** + 三层防护（凭据过滤 / 命令路径防护 / HITL 门）。它们能限制「Agent 做什么、去哪、出不出网」，但**不能**把 Agent 关进一个可随时销毁重建的独立运行环境。
+- 该能力属于**设计设想 / 未来路线图**，详见 [`功能差距与路线图`](/design/功能差距与路线图 2026-09-28) 的「功能 C：运行时隔离」。
+
+---
+
 ## 5. 第三层：HITL 工具门 gateToolExecution()
 
 这是 Agent 安全的核心执行闸门，定义在 `agent-loop.ts:1177-1254`。**`run()` 与 `executePlan()` 共用同一个门**（抽成 `async *gateToolExecution`），确保两条路径的审批逻辑完全一致——早期踩过的坑就是「run 确认了、plan 没确认」。
@@ -427,6 +459,7 @@ LLM 决定执行: bash({ command: "rm -rf /" })
 
 **核心安全实现（TypeScript，本项目参考实现）**：
 - `packages/core/src/security/security-manager.ts` —— 命令黑名单（`DANGEROUS_COMMANDS` / `BLOCKED_PATTERNS` 在 bash-tool）、路径白名单（`validatePath`）、允许列表（`ALLOWED_COMMAND_PATTERNS`）、SSH 隧道拦截（`DANGEROUS_ARG_PATTERNS`）、操作日志（`logOperation` / `readOperationLog`）、API Key 加密（AES-256-GCM）。
+- `packages/core/src/tools/sandbox.ts` —— Bash 执行沙箱策略（`DEFAULT_SANDBOX_CONFIG`：16 主机网络出口白名单 / `enforceCwdJail` / `maxOutputBytes:50000` / `timeoutSecDefault:120`；`evaluateBashSandbox` cwd 收监 + 网络出口裁决；`extractHosts`；`loadSandboxConfig` 读 `AI_TOOL_NETWORK_ALLOWLIST`）。**注意：这是策略约束，不是 VM/容器隔离（见 §4.5.1）。**
 - `packages/core/src/agent/agent-loop.ts` —— `filterCredentials()`（①脱敏，行 196-207）、`normalizedLevel` 归一化（行 708-709 / 860-861 / 1931-1932）、`gateToolExecution()`（③ HITL 门，行 1177-1254）、`describeImpact()`（标红，行 1122-1156）、`awaitInterrupt()` / `resolveInterrupt()` / `renderResponse()`（中断四件套，行 1024-1115）。
 - `packages/core/src/tools/bash-tool.ts` —— `BLOCKED_PATTERNS`（行 27-49，直接拒绝）、`DANGEROUS_COMMAND_PATTERNS`（行 137-172，交 HITL 门确认）、`SAFE_COMMAND_PATTERNS`（行 52-134）、`riskLevel: "moderate"`（行 217）。
 - `packages/core/src/session/session-manager.ts` —— `saveTrustGrant()`（行 1103-1124）、`getTrustGrant()`（行 1131-1161）、`deleteTrustGrant()`（行 1166-1174）、`listTrustGrants()`（行 1179-，信任渐进 + 跨会话隔离）。

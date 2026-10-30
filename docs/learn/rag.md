@@ -307,7 +307,62 @@ this.cm = new CollectionManager(dbPath);
 
 ---
 
-## 10. 关键源码地图
+## 10. 范围边界：RAG 目前「做了什么 / 没做什么」（含知识库与向量库澄清）
+
+> 本节直接回答两个常见误解，并给出后续路线图。所有结论均来自 `packages/core/src/rag/*` 的实测代码，非推测。
+
+### 10.1 误解一：「RAG 现在只有对话记录」—— 不对
+
+RAG 一共管 **4 类向量集合**，对话记录只是其中之一：
+
+| 集合 | 写入方法 | 检索方法 | 作用 |
+|------|----------|----------|------|
+| `code` | `indexDirectory` | `search` | 项目代码语义检索（带文件路径/行号） |
+| `sessions_<sessionId>` | `indexConversation` | `searchConversation` | 本会话聊天历史（按会话隔离） |
+| `user_profile` | `indexUserProfile` | `searchUserProfile` | 跨会话用户画像（偏好/习惯/中断反馈） |
+| `task_steps` | `indexTaskStep` | `searchTaskSteps` | 跨会话任务步骤记忆 |
+
+所以「RAG 已接入」是真的，但它是**代码记忆 + 长期记忆（对话/画像/任务）**，不是「通用知识库」。
+
+### 10.2 误解二：「向量库用的是 Milvus」—— 不对
+
+全仓库 grep `milvus` / `Milvus` 结果为 **0 处**。本项目唯一向量后端是 **`@zvec/zvec`**（本地嵌入式向量库，HNSW 索引 + 余弦距离），数据落盘在：
+
+```text
+<workspacePath>/.aitool/rag/
+├── code/
+├── sessions_<id>/
+├── user_profile/
+└── task_steps/
+```
+
+`CollectionManager`（`collection-manager.ts`）封装了 `@zvec/zvec` 的 `ZVecCreateAndOpen` / `ZVecOpen` / `ZVecCollectionSchema`（`ZVecMetricType.COSINE` + `ZVecIndexType.HNSW`）。没有部署任何外部向量服务（无 server、无 docker）。
+
+### 10.3 zvec 能支持做「本地知识库」吗？—— 能
+
+`@zvec/zvec` 是一个**通用**嵌入式向量库，并不只认「代码/对话」。要把一份需求文档 / 产品手册 / PDF 喂进去随时问答，技术上只需：
+
+1. 在 `RagService.initialize()` 的 4 个集合之外，**新增一个 `knowledge` 集合**（沿用现有 `getOrCreate` schema 机制，标量字段带 `source` / `docId` / `chunkIndex`）；
+2. 新增 `indexKnowledge(docs)` / `searchKnowledge(query)` 两个方法（复用 `chunker.ts` 切块 + `OpenAIEmbeddingProvider.embed`）；
+3. 在 `agent-loop.ts` 的 `injectRetrievalContext()` 里加一类召回拼进合成消息。
+
+即：**现有 RAG 架构已为「通用知识库」铺好路，差的只是「增加一个集合 + 一对方法 + 一处注入」**。这就是下面路线图里的「功能 A」。
+
+### 10.4 当前未实现清单（路线图）
+
+| 编号 | 功能 | 现状 | 难度 |
+|------|------|------|------|
+| A | **本地知识库接入**（任意外部文档检索） | 无专用 `knowledge` 集合；仅有 code/会话/画像/任务四类 | 中（架构已就绪，缺集合+方法+注入） |
+| B | **本地 embedding 回退** | `OpenAIEmbeddingProvider` 是唯一实现；源码注释明确「当前实现无本地模型回退」，离线即失败 | 中（需接 Ollama / transformers.js 实现新 `EmbeddingProvider`） |
+| C | **运行时隔离 / 每次运行创建虚机、失败即销毁重建** | **未实现**。详见安全专题 §4.5——现有 `sandbox.ts` 只是 Bash 执行策略（cwd 收监 + 网络出口白名单 + 超时/输出上限），**不是** VM/容器 | 高（见 `功能差距与路线图` 设计文档） |
+
+> 关键常量速查（直接来自源码，无需再翻代码）：`MIN_SCORE=0.3`、`BATCH_SIZE=20`、`DEFAULT_MAX_FILE_SIZE=200KB`（rag-service.ts:35-39）；embedding 维度 1536（OpenAI 默认）/ 2048（智谱 embedding-3）。
+>
+> 详细设计与实现步骤见 [`功能差距与路线图`](/design/功能差距与路线图 2026-09-28)。
+
+---
+
+## 11. 关键源码地图
 
 - `packages/core/src/rag/rag-service.ts` —— RAG 总服务：`indexDirectory` / `search` / `indexConversation`+`searchConversation` / `indexUserProfile`+`searchUserProfile` / `indexTaskStep`+`searchTaskSteps` / `clearIndex` / `getStats`
 - `packages/core/src/rag/chunker.ts` —— `chunkFile` / `isIndexableFile` / `estimateTokens` / `CODE_EXTENSIONS` / `DEFAULT_CHUNK_SIZE` / `DEFAULT_CHUNK_OVERLAP`

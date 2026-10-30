@@ -1,50 +1,50 @@
 > [历史归档 2026-07-15 归入 docs/design/历史方案] 本文件由另一 agent（monkeycode）编写，主题已被现役文档取代 —— 持久化与计划确认部分见 docs/design/task-step-execution/；UX 部分见 docs/design/agent-ux-enhancements/（已归档）。仅作设计演进留档，请勿作为最新实现依据。
 
-# Technical Design — V1 Agent UX & Persistence
+# V1 Agent UX 与持久化 — 技术设计文档
 
 Feature Name: v1-agent-ux-persistence
 Updated: 2026-07-06
 
-## Description
+## 描述
 
 修复 V1 Web UI 的五个关键缺陷，覆盖对话区步骤分组、文件树实时刷新、左侧任务列表、数据持久化和计划确认阻塞。
 
-## Architecture
+## 架构
 
 ```mermaid
 graph TD
     A["User Input"] --> B["AgentService.runAgent()"]
     B --> C["IntentAnalyzer"]
     C --> D["TaskPlanner"]
-    D --> E["AutoConfirmGate.checkAll(rawPlan.steps) — FIX: check raw TaskStep, not mapped PlanStep"]
+    D --> E["AutoConfirmGate.checkAll(rawPlan.steps) — 修复点：传入原始 TaskStep，而非映射后的 PlanStep"]
     E -->|"pending > 0"| F["emit task_plan_confirm + await Promise"]
     F -->|"approved"| G["agent.executePlan()"]
     F -->|"rejected"| H["emit task_done(cancelled)"]
     E -->|"all auto"| G
     G --> I["runStepReAct per step"]
-    I --> J["tool_start/tool_end — NOW WITH stepId"]
+    I --> J["tool_start/tool_end — 现已携带 stepId"]
     J --> K["processAgentEvent"]
     K --> L["WS → useAgent.ts"]
     L --> M["ChatMessage.toolResults with stepId"]
-    M --> N["MessageBubble: step-grouped tool-results"]
+    M --> N["MessageBubble：按步骤分组的工具结果"]
     L --> O["taskStore.updateStep + planStore.saveStep(DB)"]
     G --> P["task_done → planStore.savePlan(DB)"]
 ```
 
-## Components and Interfaces
+## 组件与接口
 
-### 1. Fix AutoConfirmGate Type Mismatch (R5 — P0)
+### 1. 修复 AutoConfirmGate 类型不匹配（R5 — P0）
 
-**File**: `packages/web/server/src/services/agent-service.ts`
+**文件**：`packages/web/server/src/services/agent-service.ts`
 
-**Current code** (L366-401):
+**当前代码**（L366-401）：
 ```typescript
 plan = { steps: rawPlan.steps.map(...) };  // 先映射
 const gate = new AutoConfirmGate(execConfig);
 const { pending } = gate.checkAll(plan.steps);  // 传入 PlanStep
 ```
 
-**Fix**: 将 `gate.checkAll()` 移到映射之前：
+**修复**：将 `gate.checkAll()` 移到映射之前：
 ```typescript
 const gate = new AutoConfirmGate(execConfig);
 const { confirmed, pending } = gate.checkAll(rawPlan.steps);  // 传入原始 TaskStep
@@ -63,30 +63,30 @@ plan = {
 };
 ```
 
-**文件**: `packages/core/src/planning/auto-confirm-gate.ts`
+**文件**：`packages/core/src/planning/auto-confirm-gate.ts`
 
-**修复 check() 方法**: 确保接收 PlanStep 格式也能正确工作（双格式兼容）:
+**修复 check() 方法**：确保接收 PlanStep 格式也能正确工作（双格式兼容）：
 ```typescript
 check(step: any): { auto: boolean; reason?: string } {
   const safety = step.safety?.level || step.safety;
   const complexity = typeof step.complexity === 'number' ? step.complexity : 0;
-  // ... rest of logic
+  // ... 其余逻辑
 }
 ```
 
-### 2. Step-Differentiated Tool Results (R1 — P0)
+### 2. 按步骤区分的工具结果（R1 — P0）
 
-**File**: `packages/web/src/stores/chat.ts`
+**文件**：`packages/web/src/stores/chat.ts`
 
 修改 `ChatMessage` 接口和 `addToolResult` 方法：
 ```typescript
 interface ChatMessage {
-  // ... existing fields
+  // ... 现有字段
   toolResults?: {
     name: string;
-    stepId?: string;       // ADD
-    stepTitle?: string;    // ADD
-    stepIndex?: number;    // ADD
+    stepId?: string;       // 新增
+    stepTitle?: string;    // 新增
+    stepIndex?: number;    // 新增
     result: { success: boolean; output?: string; error?: string };
   }[];
 }
@@ -100,9 +100,9 @@ function addToolResult(msgId: string, name: string, result: any, stepInfo?: { st
 }
 ```
 
-**File**: `packages/web/src/composables/useAgent.ts`
+**文件**：`packages/web/src/composables/useAgent.ts`
 
-修改 `tool_end` 处理器，传入 stepId:
+修改 `tool_end` 处理器，传入 stepId：
 ```typescript
 case "tool_end":
   chatStore.addToolResult(assistantId, msg.toolName || "", msg.result, {
@@ -112,9 +112,9 @@ case "tool_end":
   });
 ```
 
-**File**: `packages/web/server/src/services/agent-service.ts`
+**文件**：`packages/web/server/src/services/agent-service.ts`
 
-processAgentEvent 中 tool_end 携带 step 上下文:
+processAgentEvent 中 tool_end 携带 step 上下文：
 ```typescript
 if (event.type === "tool_end") {
   wsMsg.stepId = event.stepId;
@@ -123,7 +123,7 @@ if (event.type === "tool_end") {
 }
 ```
 
-**File**: `packages/web/src/components/MessageBubble.vue`
+**文件**：`packages/web/src/components/MessageBubble.vue`
 
 重构 tool-results 渲染，增加步骤分组：
 ```html
@@ -148,7 +148,7 @@ if (event.type === "tool_end") {
 </div>
 ```
 
-分组逻辑 (computed):
+分组逻辑（computed）：
 ```typescript
 const groupedResults = computed(() => {
   const groups: { stepId: string; stepIndex: number; stepTitle: string; results: typeof msg.toolResults }[] = [];
@@ -169,9 +169,9 @@ const groupedResults = computed(() => {
 });
 ```
 
-### 3. Tool Result Expand/Collapse (R2 — P1)
+### 3. 工具结果展开/收起（R2 — P1）
 
-**File**: `packages/web/src/components/MessageBubble.vue`
+**文件**：`packages/web/src/components/MessageBubble.vue`
 
 每个 tool-result-item 支持展开/收起：
 ```typescript
@@ -183,17 +183,17 @@ function toggleTool(groupIdx: number, toolIdx: number) {
 }
 ```
 
-### 4. FileTree Refresh Verification (R2 — P1)
+### 4. FileTree 刷新验证（R2 — P1）
 
 **验证** `useAgent.ts` 的 `file_changed` 和 `task_done` 处理已添加 `loadFileTree()`。确保：
 - `tool_end` 时 file_changed 事件正常发送 (agent-service.ts:626-635)
 - `MessageBubble` 中不显示 file_changed 事件内容
 
-### 5. Left Sidebar: Task List + Session List (R3 — P1)
+### 5. 左侧边栏：任务列表 + 会话列表（R3 — P1）
 
-**方案**: V1 的 `App.vue` 参照 V2 `AppV2.vue`，在左侧侧边栏增加 TaskList 组件。
+**方案**：V1 的 `App.vue` 参照 V2 `AppV2.vue`，在左侧侧边栏增加 TaskList 组件。
 
-**File**: `packages/web/src/App.vue`
+**文件**：`packages/web/src/App.vue`
 
 在侧边栏 `<FileTree />` 后添加：
 ```html
@@ -207,13 +207,13 @@ function toggleTool(groupIdx: number, toolIdx: number) {
 </div>
 ```
 
-**依赖**: `TaskList.vue` 和 `SessionList.vue` 已存在，直接引用即可。
+**依赖**：`TaskList.vue` 和 `SessionList.vue` 已存在，直接引用即可。
 
-### 6. 持久化层 Wiring（R4 — P1）
+### 6. 持久化层连线（R4 — P1）
 
-**背景**: `SessionManager` (session-manager.ts:1-526) 已完整实现全部持久化方法，但 `agent-service.ts` 中**一行都没调用**。需要做的不是新增方法，而是**连线**。
+**背景**：`SessionManager` (session-manager.ts:1-526) 已完整实现全部持久化方法，但 `agent-service.ts` 中**一行都没调用**。需要做的不是新增方法，而是**连线**。
 
-**现状矩阵**:
+**现状矩阵**：
 
 | 表 | SessionManager 方法 | agent-service 调用次数 |
 |---|---|---|
@@ -223,7 +223,7 @@ function toggleTool(groupIdx: number, toolIdx: number) {
 | task_steps | saveTaskSteps (L380-399) / updateTaskStep (L415-430) | 1 (agent-service.ts:591-608) |
 | task_tool_calls | batchInsertToolCalls (L432-448) | 0 |
 
-**修改文件**: `packages/web/server/src/services/agent-service.ts`
+**修改文件**：`packages/web/server/src/services/agent-service.ts`
 
 #### 6.1 SessionManager 访问方式
 
@@ -293,6 +293,7 @@ if (event.type === "task_plan") {
   mgr.saveTaskPlan({ id: event.planId, sessionId, ... });
   mgr.saveTaskSteps(event.planId, event.steps.map(...));
 }
+```
 
 #### 6.4 task_step 事件写入（已实现）
 
@@ -332,7 +333,7 @@ async getMessages(sessionId: string): Promise<StoredMessage[]> {
 
 通过 `sessionRouter.post("/")` 创建时传入 `projectPath`，写入 `conversations.project_path` 字段。
 
-### 7. RAG 会话记忆索引 (R4 — P2)（已实现）
+### 7. RAG 会话记忆索引（R4 — P2）（已实现）
 
 通过两条路径实现：
 
@@ -362,9 +363,9 @@ this.ragService.indexConversation(sessionId, turns);
 
 **zvec 存储内容**：向量嵌入 + 字段 `{ sessionId, turnId, role, timestamp, content }`。content 字段保存原文内容（前 2000 字符），供 `searchConversation` 检索后注入 LLM 上下文。
 
-## Data Models
+## 数据模型
 
-### ChatMessage (Updated)
+### ChatMessage（更新后）
 
 ```typescript
 interface ChatMessage {
@@ -373,9 +374,9 @@ interface ChatMessage {
   content: string;
   toolResults?: {
     name: string;
-    stepId?: string;       // NEW
-    stepTitle?: string;    // NEW
-    stepIndex?: number;    // NEW
+    stepId?: string;       // 新增
+    stepTitle?: string;    // 新增
+    stepIndex?: number;    // 新增
     result: {
       success: boolean;
       output?: string;
@@ -387,7 +388,7 @@ interface ChatMessage {
 }
 ```
 
-### SessionManager DB Operations (Verified)
+### SessionManager 数据库操作（已验证）
 
 所有方法已存在并通过参数验证，仅需连线调用。
 
@@ -402,26 +403,26 @@ interface ChatMessage {
 | `updateTaskStep(id, updates)` | task_steps | UPDATE by fields | Done |
 | `batchInsertToolCalls(calls)` | task_tool_calls | Transactional INSERT | Done (可选，非阻塞) |
 
-## Correctness Properties
+## 正确性属性
 
-1. **AutoConfirmGate 类型安全**: 无论传入 TaskStep 还是 PlanStep 格式，check() 方法都能正确判定
-2. **toolResults 步骤关联**: 所有通过 `addToolResult` 添加的记录均携带 stepId（plan 模式下）
-3. **DB 写入幂等**: task_plans/task_steps 的 REPLACE 操作支持重复写入
-4. **FileTree 刷新**: file_changed 事件后 forceLoadFileTree 确保 DOM 更新
-5. **Confirmation 阻塞**: pendingPlanConfirmations 的 Promise.resolve 在 finally + cancelAgent 中双保险清理
+1. **AutoConfirmGate 类型安全**：无论传入 TaskStep 还是 PlanStep 格式，check() 方法都能正确判定
+2. **toolResults 步骤关联**：所有通过 `addToolResult` 添加的记录均携带 stepId（plan 模式下）
+3. **DB 写入幂等**：task_plans/task_steps 的 REPLACE 操作支持重复写入
+4. **FileTree 刷新**：file_changed 事件后 forceLoadFileTree 确保 DOM 更新
+5. **确认阻塞**：pendingPlanConfirmations 的 Promise.resolve 在 finally + cancelAgent 中双保险清理
 
-## Error Handling
+## 错误处理
 
 | Scenario | Handling |
 |----------|----------|
-| SessionManager saveTaskPlan 失败 | catch + console.warn, 不影响 Agent 执行 |
-| RAG 索引失败 | catch + console.warn, 非阻塞 |
-| file_changed 发送失败 | catch in agent-service emit, non-fatal |
-| DB 连接失败 | graceful degradation, 数据仅存内存 |
+| SessionManager saveTaskPlan 失败 | catch + console.warn，不影响 Agent 执行 |
+| RAG 索引失败 | catch + console.warn，非阻塞 |
+| file_changed 发送失败 | catch in agent-service emit，non-fatal |
+| DB 连接失败 | graceful degradation，数据仅存内存 |
 
-## Test Strategy
+## 测试策略
 
-1. **AutoConfirmGate 单元测试**: 分别测试 TaskStep 和 PlanStep 格式输入
-2. **agent-service 集成测试**: 验证 plan 模式下 plan 确认阻塞
-3. **useAgent 单元测试**: 验证 tool_end 携带 stepId
-4. **SessionManager 集成测试**: 验证 task_plans/steps 写入和读取
+1. **AutoConfirmGate 单元测试**：分别测试 TaskStep 和 PlanStep 格式输入
+2. **agent-service 集成测试**：验证 plan 模式下 plan 确认阻塞
+3. **useAgent 单元测试**：验证 tool_end 携带 stepId
+4. **SessionManager 集成测试**：验证 task_plans/steps 写入和读取
