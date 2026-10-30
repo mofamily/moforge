@@ -46,8 +46,9 @@ describe("E2E: Tool Registry — 工具注册链路", () => {
     registry.register(previewTool);
 
     const defs = registry.getDefinitions();
-    // bash:1 + file:5 + git:4 + search:2 + web:2 + project:6 + gitExt:2 + task:2 + env:1 + preview:1 = 26
-    expect(defs).toHaveLength(26);
+    // 分组实测分解（改工具时同步更新此数，故意写死以便「意外少注册/多注册」能被发现）：
+    // bash:1 + file:5 + git:4 + search:2 + web:3 + project:6 + gitExt:2 + task:2 + envCheck:1 + preview:1 = 27
+    expect(defs).toHaveLength(27);
   });
 
   it("工具 ID 无重复", () => {
