@@ -17,20 +17,17 @@
       </div>
     </aside>
 
+    <div class="perm-main">
     <SettingCard title="权限预设" desc="选一个档位，决定 Agent 自动执行多少、需要你确认多少">
-      <div class="preset-list">
-        <label
+      <!-- #54：原生 radio → element-plus el-radio-group（卡片样式保留在 el-radio 上） -->
+      <el-radio-group v-model="permissionPreset" class="preset-list" @change="handlePresetChange">
+        <el-radio
           v-for="opt in presetOptions"
           :key="opt.value"
+          :value="opt.value"
           class="preset-option"
           :class="{ active: permissionPreset === opt.value }"
         >
-          <input
-            type="radio"
-            :value="opt.value"
-            v-model="permissionPreset"
-            @change="handlePresetChange"
-          />
           <div class="preset-text">
             <div class="preset-name">{{ opt.name }}</div>
             <div class="preset-desc">{{ opt.desc }}</div>
@@ -38,8 +35,8 @@
           <span class="preset-check" v-if="permissionPreset === opt.value">
             <el-icon><Check /></el-icon>
           </span>
-        </label>
-      </div>
+        </el-radio>
+      </el-radio-group>
 
       <div class="current-hint">
         当前档位：<strong>{{ currentPresetName }}</strong>
@@ -60,19 +57,14 @@
     </SettingCard>
 
     <SettingCard title="监督粒度" desc="在档位之上额外加强监督，只会更严、不会更松；不确定就保持默认">
-      <div class="preset-list">
-        <label
+      <el-radio-group v-model="supervision" class="preset-list" @change="handleSupervisionChange">
+        <el-radio
           v-for="opt in supervisionOptions"
           :key="opt.value"
+          :value="opt.value"
           class="preset-option"
           :class="{ active: supervision === opt.value }"
         >
-          <input
-            type="radio"
-            :value="opt.value"
-            v-model="supervision"
-            @change="handleSupervisionChange"
-          />
           <div class="preset-text">
             <div class="preset-name">{{ opt.name }}</div>
             <div class="preset-desc">{{ opt.desc }}</div>
@@ -80,7 +72,40 @@
           <span class="preset-check" v-if="supervision === opt.value">
             <el-icon><Check /></el-icon>
           </span>
-        </label>
+        </el-radio>
+      </el-radio-group>
+    </SettingCard>
+
+    <SettingCard
+      title="授权等待与超时"
+      desc="Agent 请求授权时最多等多久、超时后怎么处理。此前固定 10 分钟且一律按「用户拒绝」处理，不可配置"
+    >
+      <div class="interrupt-cfg">
+        <div class="ic-row">
+          <span class="ic-label">等待时长（分钟）</span>
+          <el-input-number
+            v-model="interruptTimeoutMinutes"
+            :min="0"
+            :max="1440"
+            :step="5"
+            size="small"
+            @change="handleInterruptCfgChange"
+          />
+          <span class="ic-hint">0 = 永不超时，一直等你决定</span>
+        </div>
+        <div class="ic-row">
+          <span class="ic-label">超时处理方式</span>
+          <el-select
+            v-model="interruptTimeoutAction"
+            size="small"
+            class="ic-select"
+            @change="handleInterruptCfgChange"
+          >
+            <el-option label="按拒绝处理（默认，与旧行为一致）" value="decline" />
+            <el-option label="仅暂停计划（该步不算被拒，可继续）" value="pause_only" />
+            <el-option label="一直等待（等同永不超时）" value="wait" />
+          </el-select>
+        </div>
       </div>
     </SettingCard>
 
@@ -144,6 +169,7 @@
         </div>
       </div>
     </SettingCard>
+    </div>
   </div>
 </template>
 
@@ -168,16 +194,16 @@ const sections = [
 const activeSec = ref(0);
 const tabRef = ref<HTMLElement | null>(null);
 
-/** 本 Tab 的直接子卡片（SettingCard 根节点即 .setting-card） */
+/** 右栏 .perm-main 内的分组卡片（SettingCard 根节点即 .setting-card） */
 function sectionCards(): HTMLElement[] {
   const root = tabRef.value;
   if (!root) return [];
-  return Array.from(root.querySelectorAll(':scope > .setting-card')) as HTMLElement[];
+  return Array.from(root.querySelectorAll('.perm-main > .setting-card')) as HTMLElement[];
 }
 
-/** 设置弹窗右侧的内容滚动容器（.sp-content 在父组件 SettingsPanel 内） */
+/** 本 Tab 右栏内部滚动容器（.perm-main 自带 overflow-y:auto，独立于设置弹窗的 .sp-content） */
 function scrollContainer(): HTMLElement | null {
-  return (tabRef.value?.closest('.sp-content') as HTMLElement) || null;
+  return (tabRef.value?.querySelector('.perm-main') as HTMLElement) || null;
 }
 
 /** 点击目录项：在滚动容器内平滑滚到对应卡片（留 12px 顶部余量） */
@@ -215,6 +241,24 @@ type OverrideValue = 'auto' | 'allow' | 'deny' | 'ask';
 
 const permissionPreset = ref<Preset>(settingsStore.settings.permissionPreset || 'balanced');
 const supervision = ref<Supervision>(settingsStore.settings.supervision || 'step');
+
+// #163：授权等待时长（分钟，UI 口径）与超时处理方式；落盘统一换算成毫秒
+type InterruptAction = 'decline' | 'pause_only' | 'wait';
+const interruptTimeoutMinutes = ref<number>(
+  Math.round((settingsStore.settings.interruptTimeoutMs ?? 600000) / 60000)
+);
+const interruptTimeoutAction = ref<InterruptAction>(
+  (settingsStore.settings.interruptTimeoutAction as InterruptAction) || 'decline'
+);
+
+function handleInterruptCfgChange() {
+  const m = Number(interruptTimeoutMinutes.value);
+  const minutes = Number.isFinite(m) && m >= 0 ? m : 10;
+  settingsStore.updateSettings({
+    interruptTimeoutMs: minutes * 60000,
+    interruptTimeoutAction: interruptTimeoutAction.value,
+  });
+}
 
 // 文案与 core/agent/permission-policy.ts 的 resolveToolGate 严格对应，避免"UI 说一套、执行另一套"
 const presetOptions = [
@@ -410,39 +454,46 @@ onMounted(loadTrust);
 </script>
 
 <style scoped>
-/* 本页：左「目录」+ 右「卡片」两列网格；卡片为直接子级（SettingCard 根节点），
-   无需额外包裹层即可分列。 */
+/* 左「目录面板」+ 右「卡片区」双栏：
+   左栏 .perm-side 固定为可见区全高面板（flex 拉伸 + 不随内容滚动），始终可见并撑满整个左侧区域；
+   右栏 .perm-main 自身 overflow-y:auto 独立滚动。
+   替代原 grid + 负 margin 拉伸 + 内部 sticky 方案——原方案在 .sp-content 滚动时 sticky 失效，
+   导致左栏被整块滚走（#52）。 */
 .perm-tab {
-  display: grid;
-  grid-template-columns: 148px minmax(0, 1fr);
-  gap: 20px 24px;
-  /* #41：目录列撑满整列高度（原 align-items:start 使侧栏只占内容高、下半段空着） */
+  display: flex;
   align-items: stretch;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
 }
-
-/* #41：侧边目录 = 撑满侧边区域的全高侧栏（底色 + 右边框），不再只占内容高度。
-   导航项放在内部 .perm-side-nav 里吸顶，侧栏全高时导航仍随滚动可见。 */
 .perm-side {
-  grid-column: 1;
-  grid-row: 1 / -1;
+  flex: 0 0 168px;
   align-self: stretch;
-  min-height: 100%;
   display: flex;
   flex-direction: column;
-  /* #41：左侧/上/下用负边距抵消父级 .sp-content 的 24px padding，
-     使侧栏贴边撑满「整个侧边区域」（否则只是内容区里一块浮动的窄条）。
-     注：-24px 与 SettingsPanel 的 .sp-content padding 保持一致。 */
-  margin: -24px 0 -24px -24px;
-  padding: 24px 12px 24px 24px;
+  padding: 24px 16px;
   border-right: 1px solid var(--border);
   background: var(--bg-secondary);
+  overflow-y: auto;
 }
 .perm-side-nav {
-  position: sticky;
-  top: 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* #127：导航项在侧栏全高内均匀分布，视觉占满左侧面板 */
+  flex: 1;
+  justify-content: space-evenly;
+}
+.perm-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 24px 24px;
+}
+/* #127：右侧卡片之间的间距加大（相邻子元素统一垂直间距） */
+.perm-main > * + * {
+  margin-top: 24px;
 }
 .perm-side-item {
   display: flex;
@@ -483,18 +534,16 @@ onMounted(loadTrust);
   line-height: 1.3;
 }
 
-/* 5 张卡片全部落在右列 */
-.perm-tab > .setting-card {
-  grid-column: 2;
-}
-
-/* 窄屏隐藏侧边目录，卡片占满整行 */
+/* 窄屏：取消双栏，目录面板隐藏，卡片区占满整行并继续内部滚动 */
 @media (max-width: 760px) {
   .perm-tab {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
   }
   .perm-side {
     display: none;
+  }
+  .perm-main {
+    padding: 24px;
   }
 }
 
@@ -514,6 +563,10 @@ onMounted(loadTrust);
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
   position: relative;
+  /* #54：el-radio 默认 inline/32px 高/右距，恢复为块级卡片 */
+  height: auto;
+  width: 100%;
+  margin-right: 0;
 }
 .preset-option:hover {
   border-color: var(--accent);
@@ -522,9 +575,17 @@ onMounted(loadTrust);
   border-color: var(--accent);
   background: rgba(var(--accent-rgb), 0.06);
 }
-.preset-option input {
-  margin-top: 4px;
-  accent-color: var(--accent);
+/* #54：原生 radio 已由 el-radio 接管，适配其内部圆点与标签布局 */
+.preset-option :deep(.el-radio__input) {
+  margin-top: 3px;
+}
+.preset-option :deep(.el-radio__label) {
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  align-items: flex-start;
+  width: 100%;
+  padding-left: 0;
 }
 .preset-text { flex: 1; }
 .preset-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }
@@ -708,4 +769,27 @@ onMounted(loadTrust);
   cursor: pointer;
 }
 .trust-revoke:hover { background: rgba(207, 34, 46, 0.1); }
+.interrupt-cfg {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ic-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ic-label {
+  min-width: 104px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.ic-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.ic-select {
+  width: 260px;
+}
 </style>

@@ -1,14 +1,8 @@
 <template>
   <div class="data-tab">
-    <SettingCard title="存储位置" desc="工作目录与本地缓存位置">
-      <SettingRow title="当前工作目录" desc="在左侧「项目文件」区可随时切换">
-        <input
-          class="path-input"
-          :value="projectStore.rootPath"
-          readonly
-          placeholder="未选择工作目录"
-        />
-      </SettingRow>
+    <SettingCard title="存储位置" desc="本地数据存储位置">
+      <!-- #151：「当前工作目录」已移除——工作目录是会话级绑定信息（左栏「项目文件」区可随时切换），
+           不属于全局设置；此前在此展示造成「设置里能改工作目录」的误解。 -->
 
       <SettingRow title="本地存储路径" desc="包含配置、消息历史、Agent 任务快照与变更日志，不上云">
         <input class="path-input" value="~/.mofang" readonly />
@@ -24,18 +18,27 @@
 </template>
 
 <script setup lang="ts">
+import { ElMessage, ElMessageBox } from "element-plus";
 import { useProjectStore } from "../stores/project";
 import SettingCard from "./SettingCard.vue";
 import SettingRow from "./SettingRow.vue";
 
 const projectStore = useProjectStore();
 
-function handleClearLocalStorage() {
-  if (!confirm("确认清空所有 localStorage 缓存？\n（后端 ~/.mofang/config.json 不受影响）")) return;
+async function handleClearLocalStorage() {
+  try {
+    await ElMessageBox.confirm("确认清空所有 localStorage 缓存？（后端 ~/.mofang/config.json 不受影响）", "清空缓存", {
+      confirmButtonText: "清空",
+      cancelButtonText: "取消",
+      type: "warning",
+    });
+  } catch {
+    return; // 用户取消
+  }
   for (const k of ["mofang-config", "aitool-config", "ai-tool-theme", "ai-tool-ui-version", "v3-file-ratio"]) {
     localStorage.removeItem(k);
   }
-  alert("已清空。页面将刷新。");
+  ElMessage.success("已清空，页面即将刷新");
   location.reload();
 }
 </script>

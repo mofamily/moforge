@@ -5,12 +5,16 @@
         <MemoryPanel />
       </div>
     </SettingCard>
+    <SettingCard title="向量库（zvec RAG）" desc="查看语义检索后建立的向量集合与文档，可手动触发代码库索引">
+      <RagViewer />
+    </SettingCard>
   </div>
 </template>
 
 <script setup lang="ts">
 import MemoryPanel from "./MemoryPanel.vue";
 import SettingCard from "./SettingCard.vue";
+import RagViewer from "./RagViewer.vue";
 </script>
 
 <style scoped>

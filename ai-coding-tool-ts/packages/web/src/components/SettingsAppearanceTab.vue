@@ -17,6 +17,12 @@
           </button>
         </div>
       </SettingRow>
+        <!-- #122：判定源澄清——「跟随系统」读的是浏览器深浅色偏好，而非 Windows 设置本身 -->
+        <p class="theme-hint">
+          「跟随系统」依据的是<b>浏览器</b>的深浅色偏好。若 Windows 已是夜间模式但页面仍为浅色，
+          通常是浏览器外观未跟随设备：Chrome/Edge 请在 设置 → 外观 → 模式 选「设备」，
+          360 系浏览器部分版本不跟随系统（可直接选「深色」）。选好后的运行中切换会自动跟随。
+        </p>
 
       <SettingRow title="字号大小" desc="仅影响会话内容的字号">
         <div class="font-size-control">
@@ -145,6 +151,17 @@ function adjustFontSize(delta: number) {
 .theme-label {
   font-size: 13px;
   font-weight: 500;
+}
+
+/* #122：跟随系统判定源说明 */
+.theme-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+.theme-hint b {
+  color: var(--text-secondary);
 }
 
 /* 字号控制 */

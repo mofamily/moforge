@@ -53,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, shallowRef, markRaw } from "vue";
+import { ref, computed, shallowRef, markRaw, watch } from "vue";
 import {
   Close,
   Check,
@@ -67,17 +67,21 @@ import {
   Cloudy,
   MagicStick,
   InfoFilled,
+  Grid,
+  Search,
 } from "@element-plus/icons-vue";
 import { useSettingsStore } from "../stores/settings";
 
 import SettingsModelTab from "./SettingsModelTab.vue";
 import SettingsAgentTab from "./SettingsAgentTab.vue";
 import SettingsPermissionTab from "./SettingsPermissionTab.vue";
+import SettingsCapabilityTab from "./SettingsCapabilityTab.vue";
 import SettingsAppearanceTab from "./SettingsAppearanceTab.vue";
 import SettingsMemoryTab from "./SettingsMemoryTab.vue";
 import SettingsDataTab from "./SettingsDataTab.vue";
 import SettingsShortcutsTab from "./SettingsShortcutsTab.vue";
 import SettingsAboutTab from "./SettingsAboutTab.vue";
+import SettingsSemanticTab from "./SettingsSemanticTab.vue";
 
 /**
  * SettingsPanel —— 设置主壳（左侧分组导航 + 右侧动态内容）。
@@ -92,31 +96,46 @@ const tabs = [
   { id: 'appearance',  icon: markRaw(Brush),      label: '外观' },
   { id: 'shortcuts',   icon: markRaw(MagicStick), label: '快捷键' },
   { id: 'agent',       icon: markRaw(Connection), label: 'Agent' },
+  { id: 'capability',  icon: markRaw(Grid),       label: '能力' },
   { id: 'permission',  icon: markRaw(Key),         label: '权限' },
   { id: 'memory',      icon: markRaw(Cloudy),     label: '记忆' },
+  { id: 'semantic',   icon: markRaw(Search),     label: '语义检索' },
   { id: 'data',        icon: markRaw(Monitor),    label: '数据' },
   { id: 'about',       icon: markRaw(InfoFilled),  label: '关于' },
 ] as const;
 
 const groups = [
   { id: 'general', label: '通用', tabs: tabs.filter((t) => ['model', 'appearance', 'shortcuts'].includes(t.id)) },
-  { id: 'agent',   label: 'Agent', tabs: tabs.filter((t) => ['agent', 'permission', 'memory'].includes(t.id)) },
+  { id: 'agent',   label: 'Agent', tabs: tabs.filter((t) => ['agent', 'capability', 'permission', 'memory', 'semantic'].includes(t.id)) },
   { id: 'system',  label: '系统', tabs: tabs.filter((t) => ['data', 'about'].includes(t.id)) },
 ];
 
 const components: Record<string, any> = {
   model: markRaw(SettingsModelTab),
   agent: markRaw(SettingsAgentTab),
+  capability: markRaw(SettingsCapabilityTab),
   permission: markRaw(SettingsPermissionTab),
   appearance: markRaw(SettingsAppearanceTab),
   memory: markRaw(SettingsMemoryTab),
   data: markRaw(SettingsDataTab),
   shortcuts: markRaw(SettingsShortcutsTab),
   about: markRaw(SettingsAboutTab),
+  semantic: markRaw(SettingsSemanticTab),
 };
 
 const activeTab = ref<typeof tabs[number]['id']>('model');
 const activeComponent = computed(() => components[activeTab.value]);
+
+// #74：若打开设置时指定了目标 tab（如从「语义检索未启用」提示跳转），自动切到该 tab
+watch(
+  () => settingsStore.isOpen,
+  (open) => {
+    if (open) {
+      const t = settingsStore.consumePendingTab();
+      if (t && components[t]) activeTab.value = t as typeof activeTab.value;
+    }
+  },
+);
 
 const saving = ref(false);
 const saveStatus = ref<"" | "success" | "error">("");
