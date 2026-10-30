@@ -88,6 +88,10 @@ export class CollectionManager {
   /** 已打开的集合句柄缓存：name → collection */
   private collections: Map<string, any> = new Map();
 
+/**
+ * 构造集合管理器。
+ * @param basePath 向量集合持久化根目录（按集合名建子目录）
+ */
   constructor(basePath: string) {
     this.basePath = basePath;
   }
@@ -272,8 +276,59 @@ export class CollectionManager {
    * 列出集合中全部文档（不带向量相似度过滤，用于记忆面板展示）。
    * 若集合未创建则返回空数组。best-effort，不抛错。
    */
-  async listAll(name: string): Promise<Array<{ id: string; fields: Record<string, any> }>> {
+  /** #11 修复：列举磁盘上真实存在的集合目录名（重启后仍可见，作为存在性真相源） */
+  async listDiskNames(): Promise<string[]> {
+    try {
+      const entries = await fs.readdir(this.basePath, { withFileTypes: true });
+      return entries.filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch {
+      return [];
+    }
+  }
+
+  /** #11 修复：集合名 = 磁盘目录 ∪ 内存缓存，供 getStats/listCollections 枚举全部（含重启后磁盘集合） */
+  async listCollectionNames(): Promise<string[]> {
+    const disk = await this.listDiskNames();
+    const all = new Set<string>([...disk, ...this.collections.keys()]);
+    return Array.from(all);
+  }
+
+  /** #12 修复：按 id 前缀删除集合内文档（重新索引某文件前先清旧块，避免重复插入累积） */
+  async deleteByPrefix(name: string, prefix: string): Promise<void> {
     const collection = this.collections.get(name);
+    if (!collection) return;
+    try {
+      const ids: string[] = [];
+      if (typeof collection.listSync === "function") {
+        const docs = collection.listSync();
+        for (const d of docs) {
+          if (typeof d.id === "string" && d.id.startsWith(prefix)) ids.push(d.id);
+        }
+      }
+      if (ids.length === 0) return;
+      if (typeof collection.deleteSync === "function") {
+        collection.deleteSync(ids);
+      } else if (typeof collection.delete === "function") {
+        await collection.delete(ids);
+      }
+    } catch {
+      // 删除 API 不可用时静默跳过（不阻断索引；最坏仅损失去重能力）
+    }
+  }
+
+  async listAll(name: string): Promise<Array<{ id: string; fields: Record<string, any> }>> {
+    let collection = this.collections.get(name);
+    // #11 修复：内存未加载时尝试从磁盘打开（磁盘为真相源），避免「磁盘有集合但 listAll 恒返回 []」
+    if (!collection) {
+      try {
+        if (existsSync(this.getPath(name))) {
+          collection = ZVecOpen(this.getPath(name));
+          this.collections.set(name, collection);
+        }
+      } catch {
+        // 打开失败视为无集合
+      }
+    }
     if (!collection) return [];
     try {
       // dbscan 集合可用 listSync 列出全部；若该 API 不存在则用零向量 query 兜底

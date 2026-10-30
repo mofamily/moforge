@@ -8,7 +8,7 @@
  */
 
 import * as path from "path";
-import { promises as fs } from "fs";
+import { promises as fs, readFileSync, writeFileSync } from "fs";
 import {
   CollectionManager,
   SESSION_FIELDS,
@@ -48,13 +48,22 @@ export class RagService {
    * indexDirectory 比对文件当前 mtime 与此值，相等则跳过（文件未变更），避免重复 embedding 浪费。
    */
   private indexMeta: Map<string, number> = new Map(); // filePath → mtimeMs
+  /** #12 修复：增量索引 mtime 元数据落盘路径（<ws>/.aitool/rag/index-meta.json），重启后可读回，避免全量重嵌 */
+  private indexMetaFile: string = "";
 
+/**
+ * 构造 RAG 服务（代码/会话语义检索）。
+ * @param config 含 workspacePath / embeddingProvider / maxFileSize；构造时即加载历史索引 mtime 元数据（增量索引跨重启生效）
+ */
   constructor(config: RagConfig) {
     this.workspacePath = config.workspacePath;
     this.embeddingProvider = config.embeddingProvider;
     this.maxFileSize = config.maxFileSize || DEFAULT_MAX_FILE_SIZE;
     const dbPath = path.join(config.workspacePath, ".aitool", "rag");
     this.cm = new CollectionManager(dbPath);
+    // #12 修复：构造时即从磁盘加载历史 mtime 元数据，使增量索引跨重启生效
+    this.indexMetaFile = path.join(dbPath, "index-meta.json");
+    this.loadIndexMetaSync();
   }
 
   /**
@@ -62,25 +71,46 @@ export class RagService {
    *
    * @returns 集合就绪后 resolve
    */
+  /**
+   * #10 修复：建集合前先解析真实向量维度。
+   * Ollama 不在响应中返回维度，provider 仅在首次 embed 时回填 `_dimension`；
+   * 若此时仍用「默认768」建集合，而真实模型维度不符（如 bge-m3=1024），
+   * 后续 insert/query 会因维度不匹配报错。故先发一次探测 embed 拿到真实维度再建集合。
+   */
+  private async resolveDimension(): Promise<number> {
+    const provider = this.embeddingProvider;
+    // 维度已确定（OpenAI 配置值 / Ollama 已配置值）直接复用
+    if (provider.dimension && provider.dimension > 0) return provider.dimension;
+    // Ollama 未显式配置维度：探测真实向量长度
+    try {
+      const [vec] = await provider.embed(["__dim_probe__"]);
+      if (vec && Array.isArray(vec) && vec.length) return vec.length;
+    } catch {
+      // 探测失败保持原值，避免 initialize 整体中断主流程
+    }
+    return provider.dimension || 768;
+  }
+
   async initialize(): Promise<void> {
-    await this.cm.getOrCreate("code", this.embeddingProvider.dimension);
+    const dim = await this.resolveDimension();
+    await this.cm.getOrCreate("code", dim);
     await this.cm.getOrCreate(
       "sessions",
-      this.embeddingProvider.dimension,
+      dim,
       undefined,
       SESSION_FIELDS,
     );
     // 跨会话用户画像集合（§4.7.2 ②，越用越理解用户）：G1 规划推理 + 中断反馈沉淀于此
     await this.cm.getOrCreate(
       "user_profile",
-      this.embeddingProvider.dimension,
+      dim,
       undefined,
       USER_PROFILE_FIELDS,
     );
     // 任务步骤集合（§4.7.2 ①，双写）：步骤完成/落库时派生嵌入，供后续会话召回「用户做过什么」
     await this.cm.getOrCreate(
       "task_steps",
-      this.embeddingProvider.dimension,
+      dim,
       undefined,
       TASK_STEP_FIELDS,
     );
@@ -122,6 +152,8 @@ export class RagService {
         startLine: number;
         endLine: number;
       }> = [];
+      // #12 修复：收集本批待重索引文件的 chunk id 前缀，插入前按前缀删旧块避免重复插入
+      const batchPrefixes = new Set<string>();
 
       for (const filePath of batch) {
         if (options.onProgress) {
@@ -154,6 +186,8 @@ export class RagService {
               startLine: chunk.startLine,
               endLine: chunk.endLine,
             });
+            // #12 修复：记录该文件的 chunk id 前缀，供插入前清理旧块
+            batchPrefixes.add(safePath + "@");
           }
 
           this.indexMeta.set(filePath, stat.mtimeMs);
@@ -179,10 +213,19 @@ export class RagService {
           });
         }
 
+        // #12 修复：插入前先按文件前缀删除旧块，避免文件变更后旧 chunk 残留造成重复插入
+        if (batchPrefixes.size > 0) {
+          for (const p of batchPrefixes) {
+            await this.cm.deleteByPrefix("code", p);
+          }
+        }
         await this.cm.insert("code", batchDocs);
         totalChunks += batchDocs.length;
       }
     }
+
+    // #12 修复：索引完成后落盘 mtime 元数据，使增量索引跨重启生效（避免下次全量重嵌）
+    this.saveIndexMetaSync();
 
     return {
       files: files.length,
@@ -200,7 +243,7 @@ export class RagService {
    * @param topK 返回的最大片段数
    * @param options.minScore 最低相似度阈值，默认 0.3
    * @param options.fileTypes 限定返回的文件类型
-   * @returns 相关代码位置（按相似度降序；content 需按需从磁盘读取）
+   * @returns 相关代码位置（按相似度降序；content 已按 startLine/endLine 从磁盘回填原文片段）
    */
   async search(
     query: string,
@@ -215,21 +258,69 @@ export class RagService {
     // 先扩大召回（topK*2）再过滤，提升最终精度
     const results = await this.cm.query("code", queryVec, topK * 2);
 
-    return results
+    const hits = results
       .filter((r) => r.score >= minScore)
       .filter((r) => {
         if (!options.fileTypes || options.fileTypes.length === 0) return true;
-        const ext = path.extname(r.id).toLowerCase();
+        // #6 修复：r.id 形如 src__foo__bar.ts@L1-L100，path.extname 取到 .ts@L1-L100 永不匹配；改用真实 filePath 取扩展名
+        const fp = (r.fields.filePath as string) || r.id.split("@")[0].replace(/__/g, "/");
+        const ext = path.extname(fp).toLowerCase();
         return options.fileTypes.some((ft) => ext === `.${ft}` || ext === ft);
       })
-      .slice(0, topK)
-      .map((r) => ({
-        filePath: r.fields.filePath || r.id.split("@")[0].replace(/__/g, "/"),
-        startLine: r.fields.startLine || 0,
-        endLine: r.fields.endLine || 0,
-        content: "", // content needs to be read from disk on demand
-        score: r.score,
-      }));
+      .slice(0, topK);
+
+    // G2 修复：按 chunker 记录的 startLine/endLine 从磁盘回读原文片段填入 content，
+    // 使 rag_search 直接返回可读片段，无需 agent 再 read_file（#77 Phase 2）
+    const filled = await Promise.all(
+      hits.map(async (r) => {
+        const filePath = r.fields.filePath || r.id.split("@")[0].replace(/__/g, "/");
+        const startLine = r.fields.startLine || 0;
+        const endLine = r.fields.endLine || 0;
+        // #5 修复：stored filePath 是相对工作区的路径，readCodeSlice 必须 join workspacePath 才能从磁盘回读原文（否则文件不存在→content 恒空）
+        const content = await this.readCodeSlice(path.join(this.workspacePath, filePath), startLine, endLine);
+        return { filePath, startLine, endLine, content, score: r.score };
+      }),
+    );
+    return filled;
+  }
+
+  /** 按行号区间从磁盘回读代码片段（G2）；文件不存在/读取失败返回空串，不阻断检索 */
+  private async readCodeSlice(filePath: string, startLine: number, endLine: number): Promise<string> {
+    try {
+      const text = await fs.readFile(filePath, "utf-8");
+      const MAX = 4000;
+      if (!startLine && !endLine) return text.slice(0, MAX);
+      const lines = text.split("\n");
+      const s = Math.max(1, startLine);
+      const e = Math.min(lines.length, endLine || lines.length);
+      return lines.slice(s - 1, e).join("\n").slice(0, MAX);
+    } catch {
+      return "";
+    }
+  }
+
+  /** #12 修复：从磁盘加载历史 mtime 元数据（构造时调用，同步避免异步竞态） */
+  private loadIndexMetaSync(): void {
+    if (!this.indexMetaFile) return;
+    try {
+      const raw = readFileSync(this.indexMetaFile, "utf-8");
+      const obj = JSON.parse(raw) as Record<string, number>;
+      for (const k of Object.keys(obj)) this.indexMeta.set(k, obj[k]);
+    } catch {
+      // 无元数据文件（首次索引）忽略
+    }
+  }
+
+  /** #12 修复：将当前 mtime 元数据落盘，使增量索引跨重启生效 */
+  private saveIndexMetaSync(): void {
+    if (!this.indexMetaFile) return;
+    try {
+      const obj: Record<string, number> = {};
+      for (const [k, v] of this.indexMeta) obj[k] = v;
+      writeFileSync(this.indexMetaFile, JSON.stringify(obj), "utf-8");
+    } catch {
+      // 落盘失败不阻断索引（仅损失增量状态）
+    }
   }
 
   // ============================================================
@@ -557,15 +648,50 @@ export class RagService {
   async clearIndex(): Promise<void> {
     await this.cm.drop("code");
     this.indexMeta.clear();
-    await this.cm.getOrCreate("code", this.embeddingProvider.dimension);
+    // #12 修复：清空索引同时清空落盘 mtime 元数据
+    this.saveIndexMetaSync();
+    const dim = await this.resolveDimension();
+    await this.cm.getOrCreate("code", dim);
   }
 
-  /** 返回各集合名称与文档数（zvec 不直接暴露 docCount，固定为 0） */
-  getStats(): { name: string; docCount: number }[] {
-    return this.cm.listNames().map((name) => ({
-      name,
-      docCount: 0, // zvec doesn't expose doc count easily
-    }));
+  /** #77 Phase5：返回各集合名称与真实文档数（用 listAll 长度替代恒为 0 的占位） */
+  /** #77 Phase5：返回各集合名称与真实文档数（用 listAll 长度替代恒为 0 的占位） */
+  async getStats(): Promise<{ name: string; docCount: number }[]> {
+    // #11 修复：用「磁盘 ∪ 内存」集合名枚举，重启后磁盘上真实存在的集合也能被统计到
+    const names = await this.cm.listCollectionNames();
+    const out: { name: string; docCount: number }[] = [];
+    for (const name of names) {
+      let docCount = 0;
+      try {
+        const docs = await this.cm.listAll(name);
+        docCount = docs.length;
+      } catch {
+        docCount = 0;
+      }
+      out.push({ name, docCount });
+    }
+    return out;
+  }
+
+  /** #77 Phase5：列出全部集合（名称 + 文档数） */
+  async listCollections(): Promise<{ name: string; docCount: number }[]> {
+    return this.getStats();
+  }
+
+  /** #77 Phase5：列出某集合的文档（id + 标量字段 + 文本预览），用于向量库可视化 */
+  async listDocuments(
+    name: string,
+    limit: number = 50,
+  ): Promise<Array<{ id: string; fields: Record<string, any>; preview: string }>> {
+    if (!this.cm.exists(name)) return [];
+    const docs = await this.cm.listAll(name);
+    return docs.slice(0, limit).map((d) => {
+      const fields = (d.fields as Record<string, any>) || {};
+      const raw =
+        fields.content || fields.text || fields.summary || fields.filePath || fields.question || "";
+      const preview = typeof raw === "string" ? raw.slice(0, 200) : String(raw).slice(0, 200);
+      return { id: d.id, fields, preview };
+    });
   }
 
   /**
@@ -578,6 +704,10 @@ export class RagService {
     const results: string[] = [];
     const gitignorePatterns = await this.loadGitignore(dir);
 
+/**
+ * 递归遍历目录收集可索引文件：跳过点文件 / node_modules / .gitignore 命中项。
+ * @param currentDir 当前遍历目录
+ */
     async function walk(currentDir: string) {
       const entries = await fs.readdir(currentDir, { withFileTypes: true });
       for (const entry of entries) {

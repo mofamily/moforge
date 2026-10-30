@@ -18,4 +18,4 @@ export type {
   MemorySearchResult,
 } from "./rag-types";
 export { createRagTool, createRagIndexTool } from "../tools/rag-tool";
-export { type EmbeddingProvider, OpenAIEmbeddingProvider } from "./embedding-provider";
+export { type EmbeddingProvider, OpenAIEmbeddingProvider, OllamaEmbeddingProvider } from "./embedding-provider";
