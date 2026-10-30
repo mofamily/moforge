@@ -1,12 +1,41 @@
 <template>
-  <div class="task-summary-card" :class="summaryClass">
+  <div class="task-summary-card" :class="[summaryClass, { 'empty-note': isEmptySummary }]">
+    <template v-if="isEmptySummary">
+      <div class="tsc-head">
+        <span class="tsc-icon">⚠️</span>
+        <span class="tsc-title">本轮执行</span>
+      </div>
+      <div class="tsc-empty-note">本轮未生成 AI 归纳（模型未返回或该轮无归纳内容），完整内容见上方对话正文。</div>
+    </template>
+    <template v-else>
     <div class="tsc-head">
-      <span class="tsc-icon">✅</span>
-      <span class="tsc-title">本轮对话总结</span>
-      <span v-if="outcomeFlag" class="tsc-flag">{{ outcomeFlag }}</span>
+      <span class="tsc-icon">{{ props.pending ? '⏳' : summary.unsummarized ? '⚠️' : '✅' }}</span>
+      <span class="tsc-title">本轮执行</span>
+      <span v-if="props.pending" class="tsc-flag pending">生成中</span>
+      <span v-else-if="summary.unsummarized" class="tsc-flag">未归纳（模型返回异常，以下为本地摘录）</span>
+      <span v-else-if="outcomeFlag" class="tsc-flag">{{ outcomeFlag }}</span>
       <span v-else-if="!goalAchieved" class="tsc-flag">未完全达成</span>
     </div>
 
+    <!-- #41-问题1：总结是一次 LLM 调用、产出为 JSON 对象，无法增量渲染。
+         生成期间先渲染骨架占位，避免「凭空蹦出一整块」的突兀感。
+         #186：但 overview 已经在流式到达时必须**先渲染它**——此前 pending 一律只显示骨架，
+         #105 做的增量回传在界面上等于不可见（用户看到的是「正在汇总」而不是逐字成型）。 -->
+    <template v-if="props.pending && !summary.overview">
+      <div class="tsc-skeleton">
+        <div class="tsc-sk-line" style="width: 82%" />
+        <div class="tsc-sk-line" style="width: 64%" />
+        <div class="tsc-sk-line" style="width: 71%" />
+      </div>
+      <div class="tsc-sk-hint">正在汇总本轮结果…</div>
+    </template>
+
+    <template v-else-if="props.pending">
+      <div class="tsc-overview markdown-body" v-html="overviewHtml" />
+      <span class="tsc-caret" />
+    </template>
+
+    <template v-else>
     <div class="tsc-overview markdown-body" v-html="overviewHtml" />
 
     <div class="tsc-stats">
@@ -34,6 +63,8 @@
         <li v-for="(d, i) in summary.decisions" :key="i">{{ d }}</li>
       </ul>
     </div>
+    </template>
+    </template>
   </div>
 </template>
 
@@ -47,10 +78,13 @@ import { renderMarkdown } from "../utils/markdown";
  * 替代原先只有「共 N 步/完成 N」的纯文本总结：展示 overview + 步骤统计 + 分节明细，
  * 让用户一眼看到本轮到底做了什么、完成与否、有哪些改进建议（用户反馈要求「对话总结」而非步数）。
  */
-const props = defineProps<{ summary: TaskSummary }>();
+const props = withDefaults(defineProps<{ summary: TaskSummary; pending?: boolean }>(), {
+  pending: false,
+});
 
 const goalAchieved = computed(() => !/未完全达成/.test(props.summary.overview));
-const summaryClass = computed(() => (goalAchieved.value ? "ok" : "warn"));
+/** #41-问题1：生成中时用 pending 外观（不被 overview 为空误判为「已完成」） */
+const summaryClass = computed(() => (props.pending ? "pending" : goalAchieved.value ? "ok" : "warn"));
 /** #31：终态标注（取消 / 异常中断）；正常完成返回空串，走原「未完全达成」分支 */
 const outcomeFlag = computed(() => {
   const o = props.summary.outcome;
@@ -61,6 +95,18 @@ const outcomeFlag = computed(() => {
  * overview / detail 现由大模型生成，可能含 markdown（表格/列表/代码/标题）。
  * 统一按 markdown 渲染（renderMarkdown 内部已 escapeHtml + 链接白名单，防 XSS）。
  */
+/** #101-A 空总结判定：非生成中、且无 overview / 无分节 / 无决策 → 视为空卡（不再看 stats.total，避免「空正文+总计N」的空白卡） */
+const isEmptySummary = computed(() => {
+  if (props.pending) return false;
+  const s = props.summary;
+  const overview = (s.overview || "").trim();
+  const secs = s.sections && s.sections.length ? s.sections.length : 0;
+  const decs = s.decisions && s.decisions.length ? s.decisions.length : 0;
+  // #101-A：不再要求 total===0——无正文/无分节/无决策即视为空卡，避免渲染出
+  // 「空正文 + 总计N 完成N」的空白卡（用户反馈「同一个问题时而满卡、时而空卡」）。
+  return !overview && secs === 0 && decs === 0;
+});
+
 const overviewHtml = computed(() => renderMarkdown(props.summary.overview || ""));
 function md(src: string): string {
   return renderMarkdown(src || "");
@@ -117,6 +163,19 @@ function severityLabel(sev: string): string {
   line-height: 1.55;
   color: var(--text-primary);
   word-break: break-word;
+}
+/* #186：pending 期间 overview 已在流式到达 —— 用光标表示「还在写」 */
+.tsc-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin: 0 0 4px 14px;
+  vertical-align: text-bottom;
+  background: var(--accent, #409eff);
+  animation: tsc-blink 1s steps(2, start) infinite;
+}
+@keyframes tsc-blink {
+  to { visibility: hidden; }
 }
 /* 总结正文/要点明细由大模型生成，含 markdown 时按块级样式渲染（表格/标题/列表/代码/引用） */
 .tsc-overview :deep(p), .tsc-sec-detail :deep(p) { margin: 0.25em 0; }
@@ -244,4 +303,36 @@ function severityLabel(sev: string): string {
   color: var(--text-secondary);
 }
 .tsc-dec-list li { margin-bottom: 2px; word-break: break-word; }
+
+/* #41-问题1：总结生成中的骨架占位 */
+.task-summary-card.pending { border-left-color: var(--accent, #7c3aed); }
+.tsc-flag.pending {
+  background: color-mix(in srgb, var(--accent, #7c3aed) 14%, transparent);
+  color: var(--accent, #7c3aed);
+}
+.tsc-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px 4px;
+}
+.tsc-sk-line {
+  height: 9px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--bg-input) 25%, var(--border) 37%, var(--bg-input) 63%);
+  background-size: 400% 100%;
+  animation: tsc-sk 1.4s ease infinite;
+}
+@keyframes tsc-sk {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+.tsc-sk-hint {
+  padding: 2px 12px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+/* 空总结（生成失败）兜底：不渲染空白统计卡，改为一行明确说明 */
+.task-summary-card.empty-note { border-left-color: var(--warning, #f59e0b); }
+.tsc-empty-note { padding: 6px 12px 10px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
 </style>

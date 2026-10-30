@@ -7,7 +7,6 @@
         <!-- 问题7：状态徽章 — 移除重复的 WorkspaceIndicator（输入卡 toolbar 已显示 workspace 路径） -->
       </div>
       <div class="cp-actions">
-        <ContextUsageBar class="cp-ctxbar" />
         <el-button text size="small" :icon="Clock" :type="historyOpen ? 'primary' : 'default'" @click="historyOpen = !historyOpen">
           聊天记录
         </el-button>
@@ -19,6 +18,25 @@
       <!-- #40：非滚动包裹层 —— 跳顶/跳底按钮挂这里（.cp-messages 内部滚动，按钮不随内容滚走） -->
       <div class="cp-msgs-wrap">
       <div class="cp-messages" ref="scrollRef" @scroll="onScroll" @keydown="onKeydown" tabindex="0">
+        <!-- 功能 D：后台子代理任务进度卡片（不阻断主对话流） -->
+        <div v-if="subagentList.length" class="subagent-strip">
+          <div
+            v-for="t in subagentList"
+            :key="t.taskId"
+            class="subagent-card"
+            :class="'st-' + t.status"
+          >
+            <span v-if="t.status === 'pending' || t.status === 'running'" class="sa-spinner"></span>
+            <el-icon v-else-if="t.status === 'done'"><CircleCheck /></el-icon>
+            <el-icon v-else><CircleClose /></el-icon>
+            <div class="sa-body">
+              <div class="sa-title">{{ t.label }}</div>
+              <div class="sa-status">{{ saStatusText(t.status) }}</div>
+              <div v-if="t.result" class="sa-result">{{ t.result }}</div>
+            </div>
+          </div>
+        </div>
+
 
         <div v-if="!chatStore.messages.length && !agent.isRunning.value" class="cp-empty">
           <div class="cp-empty-logo">
@@ -75,21 +93,24 @@
           <!-- 助手消息：有执行流则渲染交错执行流，否则回退气泡（历史兼容） -->
           <div v-else-if="m.role === 'assistant'" class="cp-msg-main">
             <template v-if="activity.get(m.id).length">
-              <div class="cp-flow-head">
+              <div v-if="hasProcess(m.id)" class="cp-flow-head">
                 <button class="cp-flow-toggle" @click="toggleFlow(m.id)" title="展开/收起 Agent 执行过程">
                   <el-icon class="cp-flow-caret" :class="{ open: !collapsedFlows[m.id] }"><ArrowRight /></el-icon>
                   Agent 执行过程
                 </button>
                 <button class="cp-flow-collapse" @click="toggleFlow(m.id)">{{ collapsedFlows[m.id] ? '展开' : '收起' }}</button>
               </div>
+              <!-- #185：收起只作用于「过程区」。此前 v-show 挂在组件外层，收起即把正文一起藏掉，
+                   再叠加轮末总结卡 → 屏幕上只剩卡（用户反馈「卡顶替了正文」）。
+                   #188：纯正文轮没有过程段，不再显示「Agent 执行过程」头（否则收起一个空区域）。 -->
+              <div v-if="hasProcess(m.id) && collapsedFlows[m.id]" class="cp-flow-collapsed">
+                {{ flowSummary(m.id) }}
+              </div>
               <AgentActivity
-                v-show="!collapsedFlows[m.id]"
+                :process-collapsed="hasProcess(m.id) && !!collapsedFlows[m.id]"
                 :segments="activity.get(m.id)"
                 :streaming="m.streaming"
               />
-              <div v-if="collapsedFlows[m.id]" class="cp-flow-collapsed">
-                {{ flowSummary(m.id) }}
-              </div>
             </template>
             <MessageBubbleV2 v-else :msg="cleanMsg(m)" :active-tool-calls="[]" />
             <!-- 助手消息：保留「复制内容」（复制回答），常驻可见、不再用 … 下拉 -->
@@ -98,12 +119,17 @@
               class="cp-msg-action-inline"
               :msg="m"
               :show-regenerate="false"
+              :show-flow-toggle="hasProcess(m.id)"
+              :flow-collapsed="!!collapsedFlows[m.id]"
               @copy="() => {}"
+              @toggle-flow="toggleFlow(m.id)"
             />
             <!-- Issue C：逐轮结果汇总卡，按本回合助手消息 id 从逐轮容器取，渲染在该回合末尾（非全局末张） -->
+            <!-- #41-问题1：pending=true 表示服务端总结仍在生成，卡片渲染骨架态，避免「凭空蹦出」 -->
             <TaskSummaryCard
               v-if="taskStore.roundSummaries.get(m.id)"
               :summary="taskStore.roundSummaries.get(m.id)"
+              :pending="!!(taskStore.roundSummaries.get(m.id) as any).pending"
               class="cp-msg assistant"
             />
           </div>
@@ -161,9 +187,9 @@
         :workspace-readonly="!!projectStore.rootPath"
         :running="agent.isRunning.value"
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
-        @send="(c: string, imgs?: { dataUrl: string }[]) => onSend(c, imgs)"
+        @send="(c: string, imgs?: ImgArr) => onSend(c, imgs)"
         @stop="agent.cancelRequest()"
-        @send-now="(c: string, imgs?: { dataUrl: string }[]) => onSendNow(c, imgs)"
+        @send-now="(c: string, imgs?: ImgArr) => onSendNow(c, imgs)"
         @update:model-id="(v: string) => settingsStore.setActiveModel(v)"
         @pick-workspace="workspacePickerVisible = true"
         @attach="onStub('附件')"
@@ -188,7 +214,7 @@
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { BRAND } from "../config/brand";
 import { ElMessage } from "element-plus";
-import { ChatDotRound, Clock, Download, Top, Bottom, MagicStick, ArrowRight } from "@element-plus/icons-vue";
+import { ChatDotRound, Clock, Download, Top, Bottom, MagicStick, ArrowRight, CircleCheck, CircleClose } from "@element-plus/icons-vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import MessageActionMenu from "./MessageActionMenu.vue";
 import ChatHistoryPanel from "./ChatHistoryPanel.vue";
@@ -197,7 +223,6 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import WorkspacePicker from "./WorkspacePicker.vue";
 import ExportDialog from "./ExportDialog.vue";
 import InterruptCard from "./InterruptCard.vue";
-import ContextUsageBar from "./ContextUsageBar.vue";
 import AgentActivity from "./AgentActivity.vue";
 import MessageQueuePanel from "./MessageQueuePanel.vue";
 import { useChatStore } from "../stores/chat";
@@ -208,7 +233,11 @@ import { useTaskStore } from "../stores/task";
 import { useActivityStore } from "../stores/activity";
 import { useAgent } from "../composables/useAgent";
 import { useMessageQueueStore } from "../stores/messageQueue";
+import { getAuthHeaders } from "../api/auth";
 import type { ChatMessage } from "../types/chat";
+
+/** #76：模板 v-on 内不能写对象字面量类型（SFC 解析器限制），故用具名别名 */
+type ImgArr = { dataUrl: string }[];
 
 /**
  * ChatPanelV3 —— V3 中部对话区（结合 V1 富交互 + V2 输入卡）。
@@ -226,6 +255,29 @@ const queueStore = useMessageQueueStore();
 const activity = useActivityStore();
 const agent = useAgent();
 
+/** 功能 D：当前进行中/已完成的子代理任务列表（对话区「后台子任务」卡片数据源，不阻断主对话流） */
+const subagentList = computed(() => Object.values(agent.subagentTasks.value));
+function saStatusText(status: string): string {
+  switch (status) {
+    case "pending": return "已派发，等待启动…";
+    case "running": return "后台执行中…";
+    case "done": return "已完成";
+    case "failed": return "执行失败";
+    default: return status;
+  }
+}
+
+/** #40：当前运行中轮次的助手消息 id（最后一条 assistant）。
+ *  cleanMsg 用它判定「是否该保留 streaming 态」——非当前轮一律视为历史轮次，
+ *  强制复位，避免历史消息永远停在「正在生成…」。 */
+const lastAssistantId = computed(() => {
+  for (let i = chatStore.messages.length - 1; i >= 0; i--) {
+    const m = chatStore.messages[i];
+    if (m.role === "assistant") return m.id;
+  }
+  return "";
+});
+
 /** 每条助手消息的执行流可单独收起（默认展开），避免过长过程淹没最终结果；收起不影响既有功能 */
 const collapsedFlows = ref<Record<string, boolean>>({});
 /** 用户手动展开/收起过的消息 id：自动收起时跳过，
@@ -241,15 +293,21 @@ function toggleFoldQuestion(id: string) {
   collapsedQuestions[id] = !collapsedQuestions[id];
 }
 function flowSummary(id: string): string {
-  const segs = activity.get(id);
+  // #188：只统计「过程段」——正文段现在也在 segments 里，算进来会让「已收起 N 个执行步骤」虚高
+  const segs = activity.get(id).filter((s) => !(s.kind === "text" && s.channel !== "process"));
   const tools = segs.filter((s) => s.kind === "tool").length;
   const files = segs.filter((s) => s.kind === "file").length;
   return `已收起 ${segs.length} 个执行步骤 · ${tools} 次工具调用 · ${files} 个文件改动（点击展开查看）`;
 }
 
+/** #188：是否存在「过程段」。纯问答轮（只有正文）不显示「Agent 执行过程」折叠头 */
+function hasProcess(id: string): boolean {
+  return activity.get(id).some((s) => !(s.kind === "text" && s.channel !== "process"));
+}
+
 /** 本轮执行流是否含「实质执行细节」：工具调用 / 文件改动 / 深度思考。
- *  用于决定轮次结束或刷新后是否默认折叠——有细节的轮次保持展开（用户直接看到工具/LLM 内容），
- *  仅纯文本轮次默认折叠（保持对话紧凑）。这是「问题1：执行过程看不到工具调用 / LLM 输出」的修复。 */
+ *  曾用于「有细节的轮次保持展开」（问题1 修复）；现按用户要求改为全默认折叠「Agent 执行过程」，
+ *  仅在用户手动展开时展示，故本函数目前仅作语义判断保留。 */
 function hasExecutionDetail(id: string): boolean {
   return activity.get(id).some(
     (s) => s.kind === "tool" || s.kind === "file" || s.kind === "thinking",
@@ -267,8 +325,12 @@ watch(
     for (const id of next.keys()) {
       // 用户已手动展开/收起过的轮次不再自动收起，尊重用户操作
       if (manualFlows.value[id]) continue;
-      // 问题1：仅当本轮执行流无实质细节（纯文本）时才默认折叠；含工具/文件/思考则保持展开
-      if (activity.get(id).length && !hasExecutionDetail(id)) collapsedFlows.value[id] = true;
+      // 用户要求（2026-09-28）：本轮总结出现时直接收起上方「Agent 执行过程」，让总结报告成为对话区主角；
+      // 含工具/文件/思考的轮次同样默认折叠（不再保持展开），用户可手动展开查看。
+      // #102：仅当该轮**确实有总结卡**时才收起——纯问答轮（0 工具）按 #70/#75 不产卡，
+      // 其答案正文就在执行流的 text 段里，若也收起则「无卡可看 + 答案被藏」→ 屏幕全空
+      // （用户反馈「对话被收起来了、也没有总结」）。无卡则不收起，让答案常驻可见。
+      if (hasProcess(id) && taskStore.roundSummaries.get(id)) collapsedFlows.value[id] = true;
     }
   }
 );
@@ -284,8 +346,10 @@ watch(
       if (m.role !== "assistant") continue;
       if (m.streaming) continue;
       if (manualFlows.value[m.id]) continue;
-      // 问题1：刷新 / 切会话后，仅纯文本轮次默认折叠；含工具/文件/思考的轮次保持展开
-      if (activity.get(m.id).length && collapsedFlows.value[m.id] === undefined && !hasExecutionDetail(m.id)) {
+      // 用户要求（2026-09-28）：刷新 / 切会话后，历史轮次默认折叠「Agent 执行过程」（含工具/文件/思考）
+      // #102：同上，仅对**有总结卡**的轮次收起；纯问答轮（无卡）保持展开，避免答案正文被藏进折叠区。
+      // #188：且只对该轮**确实存在过程段**时收起（纯正文轮没有可收的内容）。
+      if (hasProcess(m.id) && taskStore.roundSummaries.get(m.id) && collapsedFlows.value[m.id] === undefined) {
         collapsedFlows.value[m.id] = true;
       }
     }
@@ -427,23 +491,66 @@ watch(
   }
 );
 
+/**
+ * 无显式工作目录时，自动在默认根下建 `task-YYYYMMDD-HHMMSS` 子目录并作为本轮工作空间。
+ * 对应「首页直接发问 / 使用默认目录」场景：不再阻塞弹选择器，也不写入不存在的 /workspace。
+ * 失败（后端异常/无默认根）返回 null，调用方退化为弹出选择器。
+ */
+async function ensureAutoWorkspace(): Promise<string | null> {
+  try {
+    const res = await fetch("/api/project/auto-workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data.path || null;
+    }
+  } catch {
+    // 网络异常静默降级
+  }
+  return null;
+}
+
+/** 是否还没有可用的真实工作目录：无会话 / 无 rootPath / 仅旧的 /workspace 占位都算未就绪，需自动建 dated 工作空间。 */
+function needsWorkspace(): boolean {
+  const rp = projectStore.rootPath;
+  return !sessionStore.activeSessionId || !rp || rp === "/workspace";
+}
+
 /** 发送用户消息（V3 复用 useAgent.sendMessage，问题10/§4.10 支持图片） */
 async function onSend(content: string, images?: { dataUrl: string }[]) {
-  // 若当前没有会话/工作目录，先挂起消息并弹出工作目录选择器，选完再发
-  if (!sessionStore.activeSessionId || !projectStore.rootPath) {
-    pendingSend.value = { content, images };
-    workspacePickerVisible.value = true;
+  // 【时序修复】Agent 运行中（含轮末总结生成窗口）直接交由 sendMessage 入队，
+  // 不先 await 工作空间——否则 await 期间回合可能恰好结束（isRunning 翻 false），
+  // 消息会绕过入队守卫另起一轮，出现「总结阶段发的消息没进队列」。
+  if (agent.isRunning.value) {
+    await agent.sendMessage(content, images);
     return;
+  }
+  // 无会话/工作目录：自动建 dated 工作空间并绑定，再发送（不再阻塞弹选择器）
+  if (needsWorkspace()) {
+    const dir = await ensureAutoWorkspace();
+    if (!dir) {
+      pendingSend.value = { content, images };
+      workspacePickerVisible.value = true;
+      return;
+    }
+    await projectStore.setWorkspace(dir);
   }
   await agent.sendMessage(content, images);
 }
 
 /** #24 指定发送（来自输入卡闪电键）：空闲直接发；运行中插队队首（当前轮结束后优先发） */
 async function onSendNow(content: string, images?: { dataUrl: string }[]) {
-  if (!sessionStore.activeSessionId || !projectStore.rootPath) {
-    pendingSend.value = { content, images };
-    workspacePickerVisible.value = true;
-    return;
+  if (needsWorkspace()) {
+    const dir = await ensureAutoWorkspace();
+    if (!dir) {
+      pendingSend.value = { content, images };
+      workspacePickerVisible.value = true;
+      return;
+    }
+    await projectStore.setWorkspace(dir);
   }
   await agent.sendNowContent(content, images);
 }
@@ -477,11 +584,12 @@ async function onPickWorkspace(path: string) {
   }
 }
 
-/** 使用默认工作目录（本机真实默认目录，替代不存在的 /workspace） */
+/** 使用默认工作目录：自动在默认根下建 dated 子目录作为工作空间（与首页直接发问同逻辑） */
 async function onUseDefaultWorkspace() {
   workspacePickerVisible.value = false;
-  const def = projectStore.defaultWorkspace || (await projectStore.fetchDefaultWorkspace());
-  if (def) await projectStore.setWorkspace(def);
+  const dir = await ensureAutoWorkspace();
+  if (!dir) return;
+  await projectStore.setWorkspace(dir);
   // 若本次弹窗是由发送消息触发，目录选定后自动把挂起的消息发出去
   if (pendingSend.value) {
     const { content, images } = pendingSend.value;
@@ -508,7 +616,13 @@ function scrollToMessage(messageId: string) {
 }
 
 /** 历史兼容：执行流缺失（如会话切换后 activity 被 reset）的助手消息回退气泡时，
- *  剥掉 STEP/SUMMARY 结构化标记，避免把控制字符拍平到对话区。 */
+ *  剥掉 STEP/SUMMARY 结构化标记，避免把控制字符拍平到对话区。
+ *
+ *  #40 修复「历史轮次永远停在『正在生成…』」：
+ *  本函数服务于「无执行流的助手消息」这条回退路径（纯文本问答轮不产生工具段/思考段，
+ *  执行流可能为空）。此时若消息仍带 streaming=true（WS 在 done 到达前断开、或刷新后
+ *  该轮未收到终态），气泡会永远显示占位、正文永不渲染。判定：只要该消息不是
+ *  「当前正在运行的最后一条助手消息」，就一律视为历史轮次 → 强制复位 streaming。 */
 function cleanMsg(m: ChatMessage): ChatMessage {
   if (m.role !== "assistant") return m;
   const content = m.content
@@ -516,11 +630,60 @@ function cleanMsg(m: ChatMessage): ChatMessage {
     .replace(/\u2063SUMMARY\u2063/g, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return { ...m, content };
+  // 非「当前运行中的最后一条助手消息」→ 历史轮次，强制非流式（#40）
+  const isLive = agent.isRunning.value && m.id === lastAssistantId.value;
+  const streaming = isLive ? m.streaming : false;
+  return { ...m, content, streaming };
 }
 </script>
 
 <style scoped>
+/* 功能 D：后台子代理任务进度卡片 */
+.subagent-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+.subagent-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-input);
+  font-size: 13px;
+}
+.subagent-card.st-done { border-left-color: #2ecc71; }
+.subagent-card.st-failed { border-left-color: #e74c3c; }
+.subagent-card .sa-body { min-width: 0; flex: 1; }
+.subagent-card .sa-title { font-weight: 600; color: var(--text-primary); }
+.subagent-card .sa-status { color: var(--text-secondary); margin-top: 2px; }
+.subagent-card .sa-result {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: pre-wrap;
+  max-height: 120px;
+  overflow: auto;
+}
+.subagent-card .el-icon { margin-top: 2px; color: var(--accent); }
+.subagent-card.st-done .el-icon { color: #2ecc71; }
+.subagent-card.st-failed .el-icon { color: #e74c3c; }
+.sa-spinner {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: sa-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes sa-spin { to { transform: rotate(360deg); } }
+
 .chat-panel-v3 {
   flex: 1;
   display: flex;
@@ -803,9 +966,6 @@ function cleanMsg(m: ChatMessage): ChatMessage {
   background-size: 50% 100%;
   animation: cp-scan 1.5s linear infinite;
   z-index: 5;
-}
-.cp-ctxbar {
-  margin-right: 8px;
 }
 @keyframes cp-scan {
   0% { background-position: -100% 0; }

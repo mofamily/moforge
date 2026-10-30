@@ -32,6 +32,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { ElMessage } from "element-plus";
 import type { TimelineToolCallItem } from "../types/timeline";
 import { useSessionStore } from "../stores/session";
 
@@ -61,14 +62,14 @@ async function rerun() {
   if (rerunning.value) return;
   const sid = sessionStore.activeSessionId;
   if (!sid) {
-    alert("当前没有活动会话，无法重跑");
+    ElMessage.warning("当前没有活动会话，无法重跑");
     return;
   }
   let params: unknown = {};
   try {
     params = props.toolCall.inputText ? JSON.parse(props.toolCall.inputText) : {};
   } catch {
-    alert("入参不是合法 JSON，无法重跑");
+    ElMessage.error("入参不是合法 JSON，无法重跑");
     return;
   }
   rerunning.value = true;
@@ -80,11 +81,11 @@ async function rerun() {
     });
     if (!res.ok) {
       const e = await res.json().catch(() => ({}));
-      alert("重跑失败：" + (e.error || res.status));
+      ElMessage.error("重跑失败：" + (e.error || res.status));
     }
     // 成功后事件流经 WS 回灌 timeline，无需在此处理返回值
   } catch (e: any) {
-    alert("重跑失败：" + (e?.message || e));
+    ElMessage.error("重跑失败：" + (e?.message || e));
   } finally {
     rerunning.value = false;
   }

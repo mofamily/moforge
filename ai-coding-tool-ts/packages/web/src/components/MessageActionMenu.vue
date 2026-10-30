@@ -20,6 +20,16 @@
       <span>复制内容</span>
     </button>
     <button
+      v-if="showFlowToggle"
+      type="button"
+      class="msg-action-btn"
+      :title="flowCollapsed ? '展开 Agent 执行过程' : '收起 Agent 执行过程'"
+      @click="emit('toggleFlow')"
+    >
+      <el-icon><ArrowUp v-if="flowCollapsed" /><ArrowDown v-else /></el-icon>
+      <span>{{ flowCollapsed ? '展开' : '收起' }}</span>
+    </button>
+    <button
       v-if="showFold"
       type="button"
       class="msg-action-btn"
@@ -49,13 +59,23 @@ import type { ChatMessage } from "../types/chat";
  * emits：regenerate（请求重新生成）、copy（已复制成功）。
  */
 const props = withDefaults(
-  defineProps<{ msg: ChatMessage; showRegenerate?: boolean; showFold?: boolean; folded?: boolean }>(),
-  { showRegenerate: true, showFold: false, folded: false }
+  defineProps<{
+    msg: ChatMessage;
+    showRegenerate?: boolean;
+    showFold?: boolean;
+    folded?: boolean;
+    /** #154·UX：是否显示「展开/收起 Agent 执行过程」按钮（助手消息执行流操作条用，与头部开关同状态） */
+    showFlowToggle?: boolean;
+    /** 执行流当前是否折叠（true 显示「展开」） */
+    flowCollapsed?: boolean;
+  }>(),
+  { showRegenerate: true, showFold: false, folded: false, showFlowToggle: false, flowCollapsed: false }
 );
 const emit = defineEmits<{
   regenerate: [];
   copy: [];
   toggleFold: [];
+  toggleFlow: [];
 }>();
 
 async function onCopy() {

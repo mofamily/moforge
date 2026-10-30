@@ -1,6 +1,6 @@
 <template>
   <div v-if="taskStore.plan" class="task-panel">
-    <div class="task-header">任务执行</div>
+    <div class="task-header">任务执行<span class="tp-step-count">{{ taskStore.steps.length }} 步 · {{ rootSteps.length }} 组任务</span></div>
 
     <div class="task-content">
       <div class="progress-bar">
@@ -29,41 +29,55 @@
       <!-- 顶层拆分任务列表（仅粗粒度）：详细步骤（思考/工具调用）在对话区任务卡内展示，
            右栏只呈现拆分后的大体步骤清单，避免与对话区重复（用户反馈）。 -->
       <div class="task-list">
-        <div
-          v-for="(root, i) in rootSteps"
-          :key="root.id"
-          class="tl-row"
-          :class="`st-${root.status}`"
-        >
-          <span class="tl-index">{{ i + 1 }}</span>
-          <span class="tl-title">{{ root.title }}</span>
-          <span class="tl-status" :class="`sp-${root.status}`">{{ statusLabel(root.status) }}</span>
-        </div>
+        <template v-for="(root, i) in rootSteps" :key="root.id">
+          <!-- #138a：顶层任务可展开查看其全部子步骤（回应「对话 47 步 vs 面板 8 组」） -->
+          <div
+            class="tl-row clickable"
+            :class="`st-${root.status}`"
+            @click="toggleExpand(root.id)"
+          >
+            <span class="tl-arrow" :class="{ open: expandedTasks.has(root.id) }">▸</span>
+            <span class="tl-index">{{ i + 1 }}</span>
+            <span class="tl-title">{{ root.title }}</span>
+            <span v-if="childCount(root.id)" class="tl-sub">{{ childCount(root.id) }} 子步</span>
+            <span class="tl-status" :class="`sp-${root.status}`">{{ statusLabel(root.status) }}</span>
+          </div>
+          <div v-if="expandedTasks.has(root.id)" class="tl-children">
+            <div
+              v-for="c in descendantsOf(root.id)"
+              :key="c.id"
+              class="tl-row tl-child"
+              :class="`st-${c.status}`"
+              :style="{ paddingLeft: 14 + (c.depth - 1) * 14 + 'px' }"
+            >
+              <span class="tl-index">{{ c.path }}</span>
+              <span class="tl-title">{{ c.title }}</span>
+              <span class="tl-status" :class="`sp-${c.status}`">{{ statusLabel(c.status) }}</span>
+            </div>
+            <div v-if="!descendantsOf(root.id).length" class="tl-empty">该任务无子步骤</div>
+          </div>
+        </template>
       </div>
 
-      <!-- 任务总结卡片（G4，§4.1.3/§4.4）：结构化总结，按 severity 着色 -->
-      <div v-if="summary" class="summary-card">
-        <div class="summary-head">任务总结</div>
-        <div class="summary-overview">{{ summary.overview }}</div>
-        <div class="summary-stats">
-          <span>总计 {{ summary.stats.total }}</span>
-          <span class="stat-ok">完成 {{ summary.stats.done }}</span>
-          <span class="stat-bad">失败 {{ summary.stats.failed }}</span>
-          <span class="stat-skip">跳过 {{ summary.stats.skipped }}</span>
-        </div>
-        <div class="summary-sections">
-          <div
-            v-for="(sec, i) in summary.sections"
-            :key="i"
-            class="summary-section"
-            :class="`sev-${sec.severity}`"
-          >
-            <div class="sec-title">{{ severityLabel(sec.severity) }} · {{ sec.title }}</div>
-            <div class="sec-detail">{{ sec.detail }}</div>
-          </div>
-        </div>
+
+    </div>
+  </div>
+
+  <!-- #167：规划进行中——展示模型已生成的步骤预览，边生成边长出，正式计划到达后自动替换 -->
+  <div v-else-if="planning && taskStore.planPreview.length" class="task-panel task-panel-preview">
+    <div class="task-header">任务拆解中<span class="tp-step-count">已生成 {{ taskStore.planPreview.length }} 步…</span></div>
+    <div class="preview-list">
+      <div
+        v-for="(p, i) in taskStore.planPreview"
+        :key="`${p.index}-${i}`"
+        class="preview-row"
+        :class="{ 'is-last': i === taskStore.planPreview.length - 1 && planning }"
+      >
+        <span class="preview-index">{{ i + 1 }}</span>
+        <span class="preview-title">{{ p.description }}</span>
       </div>
     </div>
+    <div class="preview-foot">步骤仍在生成，完成后自动切换为正式计划</div>
   </div>
 
   <!-- P2-1 简单任务态：无 Plan 但在当前会话完成过一次助手回复时，展示「已完成」卡片，避免面板空白 -->
@@ -80,14 +94,18 @@
     <div class="task-header">任务执行</div>
     <div class="empty-hint">
       <el-icon :size="20"><List /></el-icon>
-      <p>暂无任务</p>
-      <span>Agent 会把复杂需求拆成多步在此展示，简单对话不会展开。</span>
+      <!-- #165：区分「正在等模型返回步骤」与「本轮确实不拆步」，
+           旧文案两种情况都写「暂无任务」，与执行流的阶段标签对不上，看起来像功能坏了 -->
+      <p>{{ planning ? "正在拆解任务…" : "暂无任务" }}</p>
+      <span>{{ planning
+        ? "已把需求交给模型做意图分析与步骤规划，清单返回后自动列在这里（复杂任务通常需十几秒到数分钟）。"
+        : "Agent 会把复杂需求拆成多步在此展示，简单对话不会展开。" }}</span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, reactive } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 import { List } from "@element-plus/icons-vue";
@@ -99,14 +117,37 @@ import { List } from "@element-plus/icons-vue";
  * 由对话区 TaskCard 承载，右栏不再重复展开（用户反馈：右栏只展示大体列表）。
  */
 const taskStore = useTaskStore();
-const { planConfirmResponse } = useAgent();
+const { planConfirmResponse, isRunning } = useAgent();
+/** #165：正在运行但还没有 plan = 规划进行中（区别于本轮被判定为简单对话、不会拆步） */
+const planning = computed(() => Boolean(isRunning?.value) && !taskStore.plan);
 const completedCount = computed(() => taskStore.steps.filter((step) => step.status === "completed").length);
 /** 顶层步骤（无 parentStepId），即拆分后的大体任务清单。 */
 const rootSteps = computed(() => taskStore.steps.filter((s) => !s.parentStepId));
 
-// 结构化总结（G4）
-const summary = computed(() => taskStore.summary);
+/** #138a：顶层任务展开状态（展开后可见对应子步骤，回应「47 步 vs 8 组」） */
+const expandedTasks = reactive(new Set<string>());
+function toggleExpand(id: string) {
+  if (expandedTasks.has(id)) expandedTasks.delete(id);
+  else expandedTasks.add(id);
+}
+/** #138a：某顶层任务的全部子步骤（含深层，按 step_index 排序） */
+function descendantsOf(id: string) {
+  const out: typeof taskStore.steps = [];
+  const walk = (pid: string) => {
+    const direct = taskStore.steps.filter((s) => s.parentStepId === pid).sort((a, b) => a.step_index - b.step_index);
+    for (const d of direct) {
+      out.push(d);
+      walk(d.id);
+    }
+  };
+  walk(id);
+  return out;
+}
+function childCount(id: string): number {
+  return descendantsOf(id).length;
+}
 
+// 结构化总结（G4）
 /** 用户确认执行计划。 */
 function handleConfirmPlan() {
   planConfirmResponse(true);
@@ -129,16 +170,6 @@ function statusLabel(status: string): string {
   }
 }
 
-/** 严重度中文标签（用于总结卡片着色标题）。 */
-function severityLabel(sev: string): string {
-  switch (sev) {
-    case "critical": return "严重";
-    case "major": return "中等";
-    case "minor": return "轻微";
-    case "ok": return "正常";
-    default: return sev;
-  }
-}
 </script>
 
 <style scoped>
@@ -321,14 +352,7 @@ function severityLabel(sev: string): string {
 .sp-failed { background: rgba(220,38,38,0.14); color: var(--danger); }
 .sp-skipped { background: rgba(130,140,170,0.16); color: var(--text-muted); }
 
-/* 任务总结卡片（G4） */
-.summary-card {
-  margin: 10px 14px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.02);
-  overflow: hidden;
-}
+
 
 .summary-head {
   padding: 8px 12px;
@@ -450,4 +474,96 @@ function severityLabel(sev: string): string {
   line-height: 1.5;
   opacity: 0.85;
 }
+
+/* #167：规划期的步骤预览清单（最后一行扫光 = 仍在生成） */
+.task-panel-preview .preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+.preview-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.preview-index {
+  flex-shrink: 0;
+  min-width: 18px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.preview-title {
+  word-break: break-word;
+}
+.preview-row.is-last .preview-title {
+  background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-secondary) 50%, var(--text-muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: tp-preview-shimmer 1.4s linear infinite;
+}
+@keyframes tp-preview-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.preview-foot {
+  padding: 8px 12px 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* #138a：顶层任务可点击展开（箭头/子步徽标/子步列表） */
+.tl-row.clickable {
+  cursor: pointer;
+}
+.tl-row.clickable:hover {
+  background: var(--bg-input);
+}
+.tl-arrow {
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform 0.2s;
+  flex-shrink: 0;
+}
+.tl-arrow.open {
+  transform: rotate(90deg);
+}
+.tl-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.tl-children {
+  border-left: 2px solid var(--border);
+  margin: 2px 0 4px;
+  padding-left: 6px;
+}
+.tl-row.tl-child {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.tl-row.tl-child .tl-title {
+  font-weight: 400;
+}
+.tl-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 8px;
+}
+
+/* #135：任务面板头部步骤计数（回应「对话 47 步 vs 面板 8 组」的口径差异） */
+.tp-step-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
 </style>

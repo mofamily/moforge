@@ -2,6 +2,11 @@
   <div class="message-row" :class="msg.role">
     <div v-if="msg.role === 'user'" class="user-bubble">
       <div class="bubble-content" :class="{ collapsed: collapsed && msg.role === 'user' }">{{ msg.content }}</div>
+      <div v-if="userMedia.length" class="media-strip">
+        <img v-for="(m, i) in userMedia.filter((x) => x.kind === 'image')" :key="'img' + i" :src="m.url" class="media-thumb" alt="附件图片" />
+        <video v-for="(m, i) in userMedia.filter((x) => x.kind === 'video')" :key="'vid' + i" :src="m.url" class="media-thumb" controls />
+        <audio v-for="(m, i) in userMedia.filter((x) => x.kind === 'audio')" :key="'aud' + i" :src="m.url" class="media-audio" controls />
+      </div>
       <span class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
     </div>
 
@@ -82,6 +87,19 @@ const thinkingText = computed(() =>
 );
 const thinkingChars = computed(() => thinkingText.value.length);
 
+/** 归一化用户消息的多模态附件，供气泡内渲染缩略图：优先用已落盘的 attachments.url，回退到当轮内存态 images.dataUrl。 */
+const userMedia = computed<{ kind: string; url: string }[]>(() => {
+  const atts = props.msg.attachments;
+  if (atts && atts.length) {
+    return atts.map((a) => ({ kind: a.kind, url: a.url }));
+  }
+  const imgs = props.msg.images;
+  if (imgs && imgs.length) {
+    return imgs.map((im) => ({ kind: "image", url: im.dataUrl }));
+  }
+  return [];
+});
+
 /** 把时间戳格式化为「刚刚 / N 分钟前 / N 小时前 / 月日 时分」的相对时间。 */
 function formatTime(ts: number) {
   const d = new Date(ts);
@@ -139,6 +157,27 @@ function getToolResult(toolName: string) {
   flex-direction: column;
   align-items: flex-end;
   max-width: 70%;
+}
+
+/* 多模态附件缩略图条（图片/视频/音频），与用户气泡右对齐 */
+.user-bubble .media-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: flex-end;
+}
+.user-bubble .media-thumb {
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.12));
+  background: #000;
+  object-fit: cover;
+}
+.user-bubble .media-audio {
+  width: 220px;
+  margin-top: 4px;
 }
 
 .user-bubble .bubble-content {

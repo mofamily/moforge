@@ -12,9 +12,43 @@
 
     <div v-if="interrupt.message" class="ic-message">{{ interrupt.message }}</div>
 
-    <!-- 高危影响说明（§4.8）：dangerous 红 / risky 琥珀，提示不可逆后果 -->
+    <!-- #61：把「具体要执行什么」显式展示出来（此前命令只塞进 impact 且被截断到 60 字，
+         用户「知道要删除却看不到删除命令是什么」）。命令/路径用等宽字体 + 独立底色突出显示。 -->
+    <!-- ① 工具级：有具体工具名 + 命令/入参 -->
+    <div v-if="showCommandBlock" class="ic-cmd">
+      <div class="ic-cmd-label">
+        <span class="ic-cmd-tag">将执行</span>
+        <code v-if="interrupt.toolName" class="ic-cmd-tool">{{ interrupt.toolName }}</code>
+      </div>
+      <pre v-if="commandText" class="ic-cmd-code">{{ commandText }}</pre>
+      <pre v-else class="ic-cmd-code">{{ paramsText }}</pre>
+    </div>
+    <!-- ② 步骤级：无具体工具命令，结构化展示「这一步要做什么 / 预期产出 / 危险等级」 -->
+    <div v-else-if="showStepBlock" class="ic-cmd">
+      <div class="ic-cmd-label">
+        <span class="ic-cmd-tag">将执行</span>
+        <span class="ic-cmd-tool">计划步骤{{ interrupt.stepPreview?.index ? ` ${interrupt.stepPreview.index}` : "" }}</span>
+      </div>
+      <div class="ic-step-body">
+        <div class="ic-step-row">
+          <span class="ic-step-key">动作</span>
+          <span class="ic-step-val">{{ interrupt.stepPreview?.description }}</span>
+        </div>
+        <!-- #137：预期产出与动作同文时不再重复展示（规划器/映射层历史缺陷曾导致两者恒同文） -->
+    <div v-if="interrupt.stepPreview?.expectedOutcome && interrupt.stepPreview.expectedOutcome !== interrupt.stepPreview.description" class="ic-step-row">
+          <span class="ic-step-key">预期产出</span>
+          <span class="ic-step-val">{{ interrupt.stepPreview?.expectedOutcome }}</span>
+        </div>
+          <!-- #137：授权范围说明——纯文档/规划类步骤也走确认是「每步确认」档位的既有行为，提示可切换档位 -->
+          <div class="ic-step-hint">授权范围说明：当前为「每步确认」档位，所有计划步骤都会请求确认；
+            可在 设置 → Agent → 权限预设 切换为「仅高风险需确认」，纯规划/文档类步骤将自动执行。</div>
+      </div>
+    </div>
+
+    <!-- 高危影响说明（§4.8）：dangerous 红 / risky 琥珀，提示不可逆后果。
+         #61 步骤级授权已在上方结构化「将执行」块展示动作/产出，此处不再重复渲染长句影响说明（避免低对比度长条）。 -->
     <div
-      v-if="interrupt.impact"
+      v-if="interrupt.impact && !showStepBlock"
       class="ic-impact"
       :class="`impact-${interrupt.riskLevel || 'risky'}`"
     >{{ interrupt.impact }}</div>
@@ -27,12 +61,13 @@
       </div>
       <!-- 信任渐进（§4.8.2）：是否可「记住」由 core 按权限档位裁决（allowRemember），
            硬底线 / 保守 / 严格 / 强监督场景不显示，避免出现勾了却不生效的假开关 -->
-      <label v-if="canRemember" class="ic-remember">
-        <input v-model="remember" type="checkbox" /> 记住此授权（本次会话）
-      </label>
-      <input
+      <el-checkbox v-if="canRemember" v-model="remember" class="ic-remember" size="small">
+        记住此授权（本次会话）
+      </el-checkbox>
+      <el-input
         v-model="rejectReason"
         class="ic-input"
+        size="small"
         placeholder="拒绝原因（可选）"
         @keyup.enter="reject"
       />
@@ -49,9 +84,10 @@
         >{{ opt.label }}</button>
       </div>
       <div v-if="interrupt.allowCustom" class="ic-custom">
-        <input
+        <el-input
           v-model="customText"
           class="ic-input"
+          size="small"
           :placeholder="interrupt.placeholder || '其他（自由录入）'"
           @keyup.enter="submitCustom"
         />
@@ -61,27 +97,73 @@
 
     <!-- input：自由录入（§4.6 场景 C），mask 时密码框 -->
     <div v-else-if="interrupt.kind === 'input'" class="ic-body">
-      <input
+      <el-input
         v-if="interrupt.mask"
         v-model="inputText"
         type="password"
         class="ic-input"
+        size="small"
         :placeholder="interrupt.placeholder || '请输入（不回显）'"
         @keyup.enter="submitInput"
       />
-      <textarea
+      <el-input
         v-else
         v-model="inputText"
+        type="textarea"
+        :rows="3"
         class="ic-textarea"
         :placeholder="interrupt.placeholder || '请输入'"
-      ></textarea>
+      />
       <button class="ic-btn ic-approve" @click="submitInput">提交</button>
+    </div>
+    <!-- batch：多题向导（F1+F2+F3），1/N 翻页 -->
+    <div v-else-if="interrupt.kind === 'batch'" class="ic-body ic-batch">
+      <div class="ic-wizard">
+        <div class="ic-progress">{{ index + 1 }} / {{ total }}</div>
+        <div class="ic-q">{{ current?.question }}</div>
+        <span v-if="current?.supplement" class="ic-badge-sup">补充信息（可选）</span>
+      </div>
+      <div v-if="current?.kind === 'choice'" class="ic-options">
+        <button
+          v-for="opt in current.options"
+          :key="opt.id"
+          class="ic-btn ic-option"
+          :class="{ active: draft[currentQid] && draft[currentQid].optionId === opt.id }"
+          @click="chooseOpt(opt.id)"
+        >{{ opt.label }}</button>
+      </div>
+      <div v-if="current?.allowCustom || current?.kind === 'input'" class="ic-custom">
+        <el-input
+          v-if="current?.kind === 'input'"
+          v-model="customText"
+          type="textarea"
+          :rows="3"
+          class="ic-textarea"
+          :placeholder="current?.placeholder || (current?.supplement ? '可补充任何背景 / 偏好 / 约束，留空也可提交' : '请输入')"
+        />
+        <el-input
+          v-else
+          v-model="customText"
+          class="ic-input"
+          size="small"
+          :placeholder="current?.placeholder || '其他（自由录入）'"
+          @keyup.enter="submitCustomForCurrent"
+        />
+        <span class="ic-count">{{ customText.length }} / 500</span>
+        <button v-if="current?.kind !== 'input'" class="ic-btn ic-option" @click="submitCustomForCurrent">用此填写</button>
+      </div>
+      <div v-if="warn" class="ic-warn">{{ warn }}</div>
+      <div class="ic-actions wizard-nav">
+        <button class="ic-btn" :disabled="index === 0" @click="prev">上一步</button>
+        <button v-if="index < total - 1" class="ic-btn ic-approve" @click="next">下一步</button>
+        <button v-else class="ic-btn ic-approve" @click="submitBatch">提交</button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useAgent } from "../composables/useAgent";
 import type { InterruptView } from "../types/task";
 
@@ -129,6 +211,34 @@ const riskLabel = computed(() => {
   }
 });
 
+/** #61：是否为「工具授权确认」——只有 confirm 且带工具名时才展示「将执行」命令块 */
+const showCommandBlock = computed(
+  () => props.interrupt.kind === "confirm" && !!props.interrupt.toolName,
+);
+
+/** #61 步骤级授权：无工具名但带步骤信息时，展示结构化的「将执行」步骤块 */
+const showStepBlock = computed(
+  () =>
+    props.interrupt.kind === "confirm" &&
+    !props.interrupt.toolName &&
+    !!props.interrupt.stepPreview?.description,
+);
+
+/** #61：优先展示关键命令摘要（bash 的 command / 文件工具的 path） */
+const commandText = computed(() => (props.interrupt.commandPreview || "").trim());
+
+/** #61：无关键命令摘要时，回退展示完整入参 JSON（截断到 2000 字，避免超长） */
+const paramsText = computed(() => {
+  const p = props.interrupt.params;
+  if (!p || Object.keys(p).length === 0) return "";
+  try {
+    const s = JSON.stringify(p, null, 2);
+    return s.length > 2000 ? s.slice(0, 2000) + "\n…（已截断）" : s;
+  } catch {
+    return "";
+  }
+});
+
 function approve() {
   submitInterrupt({ kind: "confirm", approved: true, remember: remember.value });
 }
@@ -159,6 +269,74 @@ function submitInput() {
     submitInterrupt({ kind: "input", text: trimmed });
   }
 }
+  // --- #47 批量问卷向导（F1+F2+F3） ---
+  const index = ref(0);
+  const draft = ref<Record<string, { optionId?: string; text?: string }>>({});
+  const warn = ref("");
+  const current = computed(() => (props.interrupt.questions ? props.interrupt.questions[index.value] : undefined));
+  const total = computed(() => props.interrupt.total ?? (props.interrupt.questions?.length || 1));
+  const currentQid = computed(() => current.value?.qid || "");
+
+  watch(
+    () => props.interrupt,
+    () => {
+      index.value = 0;
+      draft.value = {};
+      customText.value = "";
+      warn.value = "";
+    },
+    { immediate: true },
+  );
+
+  function syncCustomFromDraft() {
+    const d = draft.value[currentQid.value];
+    customText.value = d?.text || "";
+  }
+  function saveCurrentToDraft() {
+    if (!currentQid.value) return;
+    draft.value[currentQid.value] = { optionId: undefined, text: customText.value };
+  }
+  function chooseOpt(optionId: string) {
+    if (!currentQid.value) return;
+    draft.value[currentQid.value] = { optionId, text: undefined };
+    warn.value = "";
+  }
+  function submitCustomForCurrent() {
+    if (!currentQid.value) return;
+    draft.value[currentQid.value] = { optionId: undefined, text: customText.value };
+    warn.value = "";
+  }
+  function prev() {
+    if (index.value === 0) return;
+    saveCurrentToDraft();
+    index.value -= 1;
+    syncCustomFromDraft();
+    warn.value = "";
+  }
+  function next() {
+    if (index.value >= total.value - 1) return;
+    saveCurrentToDraft();
+    index.value += 1;
+    syncCustomFromDraft();
+    warn.value = "";
+  }
+  function submitBatch() {
+    const qs = props.interrupt.questions || [];
+    for (const q of qs) {
+      if (q.supplement) continue;
+      const d = draft.value[q.qid];
+      if (!d || (!d.optionId && !d.text)) {
+        warn.value = `请先回答第 ${qs.indexOf(q) + 1} 题（${q.question}）`;
+        return;
+      }
+    }
+    warn.value = "";
+    const answers = qs.map((q) => {
+      const d = draft.value[q.qid] || {};
+      return { qid: q.qid, kind: q.kind, optionId: d.optionId, text: d.text };
+    });
+    submitInterrupt({ kind: "batch", answers } as unknown as InterruptResponse);
+  }
 </script>
 
 <style scoped>
@@ -207,6 +385,10 @@ function submitInput() {
   font-weight: 600;
   color: var(--text-primary);
   word-break: break-word;
+  /* #61：标题独占一行（跟在徽标/风险标签之后换行），长标题不再与徽标挤在一行错位 */
+  flex: 1 1 100%;
+  min-width: 0;
+  line-height: 1.55;
 }
 
 .ic-risk {
@@ -229,58 +411,149 @@ function submitInput() {
   word-break: break-word;
 }
 
-.ic-impact {
-  margin-top: 6px;
+/* #61：将执行的命令/路径块——等宽字体 + 独立底色 + 可横向滚动，保证长命令完整可读 */
+.ic-cmd {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+.ic-cmd-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary, rgba(0, 0, 0, 0.04));
+}
+.ic-cmd-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--accent);
+  padding: 1px 6px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.ic-cmd-tool {
+  font-family: var(--font-mono, monospace);
   font-size: 11px;
-  line-height: 1.5;
-  padding: 6px 8px;
-  border-radius: 5px;
-  word-break: break-word;
-}
-.impact-dangerous {
-  color: #fecaca;
-  background: rgba(239, 68, 68, 0.18);
-  border: 1px solid rgba(239, 68, 68, 0.5);
-}
-.impact-risky {
-  color: #5c3a00;
-  background: rgba(251, 191, 36, 0.25);
-  border: 1px solid rgba(180, 130, 0, 0.6);
-  font-weight: 600;
-}
-.impact-safe {
   color: var(--text-secondary);
-  background: rgba(34, 197, 94, 0.12);
-  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+.ic-cmd-code {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow: auto;
 }
 
 /* 对比度修复（2026-09-13 用户反馈「橘黄底看不清命令」+ 2026-09-16 用户反馈深色主题黄框仍看不清）。
-   三档 impact 统一改为「深字 + 不透明琥珀/红底」：深色主题下不再用浅字(#fde68a/#fecaca)叠半透明底，
-   而是深棕字(#5c3a00/#7a4a03)叠 25%~30% 琥珀底，浅色主题再用更深一档，两主题均清晰可读。 */
+   2026-09-29（#61）再修：dangerous 深色主题原用浅粉字 #fecaca 叠 18% 半透明红底 → 长句呈「淡红色条纹条」
+   几乎不可读。改为「实心不透明底 + 高对比字」：dangerous 用深红底白字，risky 用琥珀底深棕字。 */
+.ic-impact {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding: 6px 10px;
+  border-radius: 5px;
+  word-break: break-word;
+  /* #180：impact 是多行文本（如路径授权卡的「目标路径 / 当前工作目录」两行），
+     缺省 white-space:normal 会把换行吞成一行，长路径挤在一起几乎读不出来 */
+  white-space: pre-wrap;
+}
+.impact-dangerous {
+  color: #fff;
+  background: #b91c1c;
+  border: 1px solid #7f1d1d;
+  font-weight: 600;
+}
+.impact-risky {
+  color: #4a2e00;
+  background: #f6c453;
+  border: 1px solid #c98a1b;
+  font-weight: 600;
+}
+.impact-safe {
+  color: #14532d;
+  background: rgba(34, 197, 94, 0.18);
+  border: 1px solid rgba(22, 163, 74, 0.4);
+}
+
+:global([data-theme="dark"]) .impact-risky {
+  color: #2b1a00;
+  background: #e0af68;
+  border-color: #b8883f;
+}
+:global([data-theme="dark"]) .impact-dangerous {
+  color: #fff;
+  background: #c0392b;
+  border-color: #8f2a20;
+}
+:global([data-theme="dark"]) .impact-safe {
+  color: #d7f7c8;
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
 :global([data-theme="light"]) .impact-risky {
-  color: #7a4a03;
-  background: rgba(251, 191, 36, 0.3);
-  border-color: rgba(180, 83, 9, 0.5);
+  color: #4a2e00;
+  background: #fbd38d;
+  border-color: #d69e2e;
 }
 :global([data-theme="light"]) .impact-dangerous {
-  color: #b91c1c;
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(220, 38, 38, 0.45);
+  color: #fff;
+  background: #dc2626;
+  border-color: #b91c1c;
 }
 :global([data-theme="light"]) .impact-safe {
-  color: #15803d;
-  background: rgba(34, 197, 94, 0.12);
+  color: #14532d;
+  background: rgba(34, 197, 94, 0.15);
   border-color: rgba(22, 163, 74, 0.4);
 }
 
-.ic-remember {
+/* #61 步骤级「将执行」块：动作 / 预期产出 的键值行 */
+.ic-step-body {
+  padding: 6px 10px;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 5px;
+}
+.ic-step-row {
+  display: flex;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.ic-step-key {
+  flex-shrink: 0;
+  width: 56px;
+  color: var(--text-muted);
+}
+.ic-step-val {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+/* #54：checkbox/input/textarea 已换 element-plus 组件，覆盖内部样式匹配卡片紧凑风格 */
+.ic-remember {
+  height: auto;
   font-size: 11px;
   color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
+}
+.ic-remember :deep(.el-checkbox__label) {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding-left: 6px;
 }
 
 .ic-body {
@@ -342,27 +615,63 @@ function submitInput() {
   color: var(--accent);
 }
 
-.ic-input,
+.ic-input {
+  width: 100%;
+}
+.ic-input :deep(.el-input__wrapper) {
+  background: var(--bg-primary);
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px var(--border) inset;
+  padding: 2px 8px;
+}
+.ic-input :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.ic-input :deep(.el-input__inner) {
+  font-size: 11px;
+  color: var(--text-primary);
+  height: 22px;
+  line-height: 22px;
+}
 .ic-textarea {
   width: 100%;
-  box-sizing: border-box;
+}
+.ic-textarea :deep(.el-textarea__inner) {
+  min-height: 56px;
   padding: 6px 8px;
   font-size: 11px;
   font-family: inherit;
   color: var(--text-primary);
   background: var(--bg-primary);
-  border: 1px solid var(--border);
   border-radius: 5px;
   resize: vertical;
+  box-shadow: 0 0 0 1px var(--border) inset;
 }
-
-.ic-textarea {
-  min-height: 56px;
+.ic-textarea :deep(.el-textarea__inner:focus) {
+  box-shadow: 0 0 0 1px var(--accent) inset;
 }
+/* 批量问卷向导（F1+F2+F3） */
+.kind-batch { border-color: rgba(64, 158, 255, 0.4); background: rgba(64, 158, 255, 0.06); }
+.ic-wizard { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ic-progress {
+  font-size: 11px; font-weight: 700; color: #fff;
+  background: var(--accent); padding: 2px 7px; border-radius: 999px;
+}
+.ic-q { font-size: 12px; font-weight: 600; color: var(--text-primary); flex: 1; min-width: 0; }
+.ic-badge-sup {
+  font-size: 10px; padding: 1px 6px; border-radius: 3px;
+  background: rgba(230, 162, 60, 0.18); color: #e6a23c;
+}
+.ic-count { font-size: 10px; color: var(--text-muted); font-family: var(--font-mono, monospace); }
+.ic-warn { font-size: 11px; color: #f56c6c; }
+.ic-option.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.wizard-nav { flex-direction: row; justify-content: flex-end; }
 
-.ic-input:focus,
-.ic-textarea:focus {
-  outline: none;
-  border-color: var(--accent);
+/* #137：授权范围说明 */
+.ic-step-hint {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  padding: 2px 0 0;
 }
 </style>

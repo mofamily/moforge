@@ -1,120 +1,198 @@
 <template>
   <div v-if="segments.length" class="flow">
-    <!-- 聚合摘要：本轮共执行多少次工具、其中多少次失败（对标 Qoder「执行工具 N 次，其中 M 次失败」） -->
-    <div v-if="toolStats.total" class="flow-head">
+    <!-- #185：过程区（可折叠）。工具/思考/文件/元信息/过程旁白都在这里，收起时只收这一区，
+         正文（下方 answer）永不随之隐藏 —— 修复「有工具就产卡、卡把正文顶替掉」。 -->
+    <div v-show="!processCollapsed" class="flow-process">
+    <!-- 聚合摘要：本轮共执行多少次工具、其中多少次失败（全局折叠开关，保留 #71 P1） -->
+    <button v-if="toolStats.total" class="flow-head" :class="{ collapsed: toolsCollapsed }" @click="toolsCollapsed = !toolsCollapsed">
+      <el-icon class="fh-caret" :class="{ open: !toolsCollapsed }"><ArrowRight /></el-icon>
       <span>执行工具 {{ toolStats.total }} 次</span>
       <span v-if="toolStats.failed" class="fh-fail">，其中 {{ toolStats.failed }} 次失败</span>
-    </div>
-    <template v-for="(seg, i) in segments" :key="i">
-      <!-- 文本段：正文（复用块级 markdown 渲染），流式时显示光标 -->
-      <div v-if="seg.kind === 'text'" class="seg seg-text">
-        <span class="gutter"><i class="g-dot text" /></span>
-        <div class="body">
-          <div class="markdown-body" v-html="md(seg.text)" />
-          <span v-if="seg.streaming" class="caret" />
-        </div>
-      </div>
+    </button>
 
-      <!-- 思考段：可折叠「深度思考」 -->
-      <div v-else-if="seg.kind === 'thinking'" class="seg seg-think">
-        <span class="gutter"><i class="g-dot think" /></span>
-        <div class="body">
-          <button class="toggle" @click="toggle('think')">
-            <el-icon class="caret-ic" :class="{ open: expanded['think'] }"><ArrowRight /></el-icon>
-            <span>深度思考</span>
-            <span class="think-state">{{ thinkStateText(i) }}</span>
-            <span v-if="!expanded['think']" class="think-preview">{{ preview(seg.text) }}</span>
+    <template v-for="block in processBlocks" :key="block.kind === 'seg' ? 's' + block.idx : block.gid">
+      <!-- ============ 工具折叠组（#76 P1：按文本段为界切分，组内可整体折叠） ============ -->
+      <template v-if="block.kind === 'group'">
+        <div v-show="!toolsCollapsed" class="tool-group">
+          <button class="tg-head" :class="{ collapsed: groupCollapsed[block.gid] }" @click="toggleGroup(block.gid)">
+            <el-icon class="tg-caret" :class="{ open: !groupCollapsed[block.gid] }"><ArrowRight /></el-icon>
+            <span class="tg-title">工具调用 {{ block.indices.length }} 次</span>
+            <span v-if="groupFailed(block.indices)" class="tg-fail">，其中 {{ groupFailed(block.indices) }} 次失败</span>
           </button>
-          <div v-show="expanded['think']" class="think-body">{{ seg.text }}</div>
+          <div v-show="!groupCollapsed[block.gid]" class="tg-body">
+            <!-- 组内工具段（沿用 #71 单行样式 + 序号徽标） -->
+            <div
+              v-for="k in block.indices"
+              :key="'tool' + k"
+              v-show="!toolsCollapsed"
+              class="seg seg-tool"
+              :class="{ 'is-running': toolAt(k).status === 'running' }"
+            >
+              <span class="gutter"><i class="g-dot" :class="dotClass(toolAt(k).status)" /></span>
+              <div class="body">
+                <button class="tool-row" @click="toggle('tool:' + toolAt(k).id)">
+                  <span class="tool-idx">{{ toolSeq(k) }}</span>
+                  <span class="tool-status" :class="'ts-' + toolAt(k).status">
+                    <el-icon v-if="toolAt(k).status === 'running'" class="is-loading"><Loading /></el-icon>
+                    <el-icon v-else-if="toolAt(k).status === 'awaiting'"><Clock /></el-icon>
+                    <el-icon v-else-if="toolAt(k).status === 'rejected'"><CircleClose /></el-icon>
+                    <el-icon v-else-if="toolAt(k).status === 'error'"><CircleCloseFilled /></el-icon>
+                    <el-icon v-else><CircleCheckFilled /></el-icon>
+                  </span>
+                  <span class="tool-label">{{ toolAt(k).label }}</span>
+                  <span class="tool-state" :class="'st-' + toolAt(k).status">{{ toolStateLine(toolAt(k)) }}</span>
+                  <span class="tool-target" :title="toolAt(k).target">{{ toolAt(k).target }}</span>
+                  <el-icon class="caret-ic" :class="{ open: expanded['tool:' + toolAt(k).id] }"><ArrowRight /></el-icon>
+                </button>
+                <div v-if="toolSummary(toolAt(k))" class="tool-sub">{{ toolSummary(toolAt(k)) }}</div>
+                <div v-show="expanded['tool:' + toolAt(k).id]" class="tool-detail">
+                  <div v-if="toolAt(k).input" class="kv">
+                    <div class="kv-h">
+                      入参
+                      <button class="kv-copy" @click.stop="copyText(toolAt(k).input || '', '入参')">复制</button>
+                    </div>
+                    <pre class="kv-pre" v-html="hlLine(toolAt(k).input || '', toolAt(k).target)"></pre>
+                  </div>
+                  <div v-if="toolAt(k).output" class="kv">
+                    <div class="kv-h">
+                      输出
+                      <button class="kv-copy" @click.stop="copyText(toolAt(k).output || '', '输出')">复制</button>
+                    </div>
+                    <pre class="kv-pre out" v-html="hlLine(outView(toolAt(k)), toolAt(k).target)"></pre>
+                    <button v-if="outTruncated(toolAt(k))" class="kv-expand" @click.stop="toggleOut(toolAt(k).id)">
+                      {{ outExpanded[toolAt(k).id] ? '▲ 收起' : `▼ 展开全部（共 ${outLines(toolAt(k)).length} 行）` }}
+                    </button>
+                  </div>
+                  <div v-if="toolAt(k).error" class="kv">
+                    <div class="kv-h err">错误</div>
+                    <pre class="kv-pre err">{{ toolAt(k).error }}</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
+      </template>
 
-      <!-- 元信息段：检索上下文 / 已规划 / 步骤状态等轻量行 -->
-      <div v-else-if="seg.kind === 'meta'" class="seg seg-meta" :class="`m-${seg.tag}`">
-        <span class="gutter"><i class="g-dot" :class="metaDot(seg)" /></span>
-        <div class="body meta-row">
-          <el-icon v-if="seg.tag === 'context'" class="meta-ic"><Search /></el-icon>
-          <el-icon v-else-if="seg.tag === 'plan'" class="meta-ic"><MapLocation /></el-icon>
-          <el-icon v-else class="meta-ic"><Promotion /></el-icon>
-          <span class="meta-label">{{ seg.label }}</span>
-          <span v-if="seg.target" class="meta-target">{{ seg.target }}</span>
-          <span class="meta-status" :class="`s-${seg.status || 'done'}`">
-            <el-icon v-if="seg.status === 'running'" class="is-loading"><Loading /></el-icon>
-            <el-icon v-else-if="seg.status === 'error'"><CircleCloseFilled /></el-icon>
-            <el-icon v-else-if="seg.status === 'awaiting'"><Clock /></el-icon>
-            <el-icon v-else><CircleCheckFilled /></el-icon>
-          </span>
+      <!-- ============ 非工具段（文本/思考/元信息/文件/提问） ============ -->
+      <template v-else>
+        <!-- 文本段 -->
+        <div v-if="segAt(block.idx).kind === 'text'" class="seg seg-text">
+          <span class="gutter"><i class="g-dot text" /></span>
+          <div class="body">
+            <div class="markdown-body" v-html="md(segText(block.idx))" />
+            <span v-if="segTextStreaming(block.idx)" class="caret" />
+          </div>
         </div>
-      </div>
 
-      <!-- 工具段：紧凑行（状态图标 + 人话动作 + 目标 + 状态胶囊），可展开入参/结果 -->
-      <div v-else-if="seg.kind === 'tool'" class="seg seg-tool" :class="{ 'is-running': seg.status === 'running' }">
-        <span class="gutter"><i class="g-dot" :class="dotClass(seg.status)" /></span>
-        <div class="body">
-          <button class="tool-row" @click="toggle('tool:' + seg.id)">
-            <span class="tool-status" :class="'ts-' + seg.status">
-              <el-icon v-if="seg.status === 'running'" class="is-loading"><Loading /></el-icon>
-              <el-icon v-else-if="seg.status === 'awaiting'"><Clock /></el-icon>
-              <el-icon v-else-if="seg.status === 'rejected'"><CircleClose /></el-icon>
-              <el-icon v-else-if="seg.status === 'error'"><CircleCloseFilled /></el-icon>
+        <!-- 思考段（#76 P2：折叠态默认展示首行正文） -->
+        <div v-else-if="segAt(block.idx).kind === 'thinking'" class="seg seg-think">
+          <span class="gutter"><i class="g-dot think" /></span>
+          <div class="body">
+            <button class="toggle" @click="toggle('think')">
+              <el-icon class="caret-ic" :class="{ open: expanded['think'] }"><ArrowRight /></el-icon>
+              <span>深度思考</span>
+              <span class="think-state">{{ thinkStateText(block.idx) }}</span>
+            </button>
+            <div v-if="!expanded['think']" class="think-body think-preview-body">{{ segThinkText(block.idx) }}</div>
+            <div v-show="expanded['think']" class="think-body">{{ segThinkText(block.idx) }}</div>
+          </div>
+        </div>
+
+        <!-- 元信息段 -->
+        <div v-else-if="segAt(block.idx).kind === 'meta'" class="seg seg-meta" :class="`m-${segMeta(block.idx).tag}`">
+          <span class="gutter"><i class="g-dot" :class="metaDot(segMeta(block.idx))" /></span>
+          <div class="body meta-row">
+            <el-icon v-if="segMeta(block.idx).tag === 'context'" class="meta-ic"><Search /></el-icon>
+            <el-icon v-else-if="segMeta(block.idx).tag === 'plan'" class="meta-ic"><MapLocation /></el-icon>
+            <el-icon v-else class="meta-ic"><Promotion /></el-icon>
+            <span class="meta-label">{{ segMeta(block.idx).label }}</span>
+            <span v-if="segMeta(block.idx).target" class="meta-target">{{ segMeta(block.idx).target }}</span>
+            <span class="meta-status" :class="`s-${segMeta(block.idx).status || 'done'}`">
+              <el-icon v-if="segMeta(block.idx).status === 'running'" class="is-loading"><Loading /></el-icon>
+              <el-icon v-else-if="segMeta(block.idx).status === 'error'"><CircleCloseFilled /></el-icon>
+              <el-icon v-else-if="segMeta(block.idx).status === 'awaiting'"><Clock /></el-icon>
               <el-icon v-else><CircleCheckFilled /></el-icon>
             </span>
-            <span class="tool-label">{{ seg.label }}</span>
-            <span class="tool-state" :class="'st-' + seg.status">{{ toolStateLine(seg) }}</span>
-            <span class="tool-target" :title="seg.target">{{ seg.target }}</span>
-            <el-icon class="caret-ic" :class="{ open: expanded['tool:' + seg.id] }"><ArrowRight /></el-icon>
-          </button>
-          <div v-show="expanded['tool:' + seg.id]" class="tool-detail">
-            <div v-if="seg.input" class="kv">
-              <div class="kv-h">入参</div>
-              <pre class="kv-pre">{{ seg.input }}</pre>
-            </div>
-            <div v-if="seg.output" class="kv">
-              <div class="kv-h">输出</div>
-              <pre class="kv-pre out">{{ seg.output }}</pre>
-            </div>
-            <div v-if="seg.error" class="kv">
-              <div class="kv-h err">错误</div>
-              <pre class="kv-pre err">{{ seg.error }}</pre>
-            </div>
           </div>
         </div>
-      </div>
 
-      <!-- 文件改动段：可展开 Inline Diff -->
-      <div v-else-if="seg.kind === 'file'" class="seg seg-file">
-        <span class="gutter"><i class="g-dot file" /></span>
-        <div class="body">
-          <button class="file-row" @click="toggle('file:' + seg.path)">
-            <el-icon class="file-ic"><EditPen /></el-icon>
-            <span class="file-op" :class="`op-${seg.operation}`">
-              {{ seg.operation === "create" ? "新建" : seg.operation === "delete" ? "删除" : "修改" }}
-            </span>
-            <span class="file-path" :title="seg.path">{{ seg.path }}</span>
-            <span class="file-stat">+{{ seg.additions || 0 }} −{{ seg.deletions || 0 }}</span>
-            <el-icon class="caret-ic" :class="{ open: expanded['file:' + seg.path] }"><ArrowRight /></el-icon>
-          </button>
-          <div v-show="expanded['file:' + seg.path]" class="file-diff">
-            <div
-              v-for="(r, ri) in diffRows(seg.diff || '')"
-              :key="ri"
-              class="drow"
-              :class="r.type"
-            >
-              <span class="dsign">{{ r.type === 'add' ? '+' : r.type === 'del' ? '-' : ' ' }}</span>
-              <span class="dtext">{{ r.text || ' ' }}</span>
+        <!-- 文件改动段（#76 P0：片段标头 + 行高亮 + 仅显示变更） -->
+        <div v-else-if="segAt(block.idx).kind === 'file'" class="seg seg-file">
+          <span class="gutter"><i class="g-dot file" /></span>
+          <div class="body">
+            <button class="file-row" @click="toggle('file:' + segFile(block.idx).path)">
+              <el-icon class="file-ic"><EditPen /></el-icon>
+              <span class="file-op" :class="`op-${segFile(block.idx).operation}`">
+                {{ segFile(block.idx).operation === "create" ? "新建" : segFile(block.idx).operation === "delete" ? "删除" : "修改" }}
+              </span>
+              <span class="file-path" :title="segFile(block.idx).path">{{ segFile(block.idx).path }}</span>
+              <span class="file-stat">+{{ segFile(block.idx).additions || 0 }} −{{ segFile(block.idx).deletions || 0 }}</span>
+              <el-icon class="caret-ic" :class="{ open: expanded['file:' + segFile(block.idx).path] }"><ArrowRight /></el-icon>
+            </button>
+            <div v-show="expanded['file:' + segFile(block.idx).path]" class="file-diff">
+              <div class="fd-toolbar">
+                <span class="fd-name" :title="segFile(block.idx).path">{{ shortPath(segFile(block.idx).path) }}</span>
+                <span class="fd-stat">+{{ segFile(block.idx).additions || 0 }} −{{ segFile(block.idx).deletions || 0 }}</span>
+                <button class="fd-copy" @click.stop="copyText(segFile(block.idx).diff || '', 'diff')">复制</button>
+                <button class="fd-toggle" :class="{ on: showOnlyChanges }" @click="showOnlyChanges = !showOnlyChanges">仅显示变更</button>
+              </div>
+              <div
+                v-for="(r, ri) in fileRows(segFile(block.idx))"
+                :key="ri"
+                class="drow"
+                :class="r.type"
+              >
+                <span class="dno old">{{ r.oldNo ?? '' }}</span>
+                <span class="dno new">{{ r.newNo ?? '' }}</span>
+                <span class="dsign">{{ r.type === 'add' ? '+' : r.type === 'del' ? '-' : ' ' }}</span>
+                <span class="dtext" v-html="hlLine(r.text || ' ', segFile(block.idx).path)"></span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+
+        <!-- 提问段 -->
+        <div v-else-if="segAt(block.idx).kind === 'ask'" class="seg seg-ask" :class="`ask-${segAsk(block.idx).status}`">
+          <span class="gutter"><i class="g-dot ask" /></span>
+          <div class="body">
+            <button class="ask-row" @click="toggle('ask:' + segAsk(block.idx).id)">
+              <el-icon class="ask-ic"><ChatDotRound /></el-icon>
+              <span class="ask-title">向用户提问（{{ segAsk(block.idx).questions.length }} 项）</span>
+              <span v-if="segAsk(block.idx).status === 'asked'" class="ask-state awaiting">等待回答…</span>
+              <span v-else class="ask-state">已回答</span>
+              <el-icon class="caret-ic" :class="{ open: expanded['ask:' + segAsk(block.idx).id] }"><ArrowRight /></el-icon>
+            </button>
+            <div v-show="expanded['ask:' + segAsk(block.idx).id]" class="ask-detail">
+              <div v-for="(q, qi) in segAsk(block.idx).questions" :key="q.qid" class="ask-item">
+                <div class="ask-q">
+                  <span class="qidx">{{ qi + 1 }}.</span>{{ q.question }}
+                  <span v-if="q.supplement" class="badge-sup">补充</span>
+                </div>
+                <div class="ask-a">{{ answerTextOf(segAsk(block.idx), q) }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
     </template>
 
-    <!-- 运行尾巴：仍在流式但最后一段不是文本/思考时给个脉冲提示 -->
+    <!-- 运行尾巴 -->
     <div v-if="streaming && !tailing" class="seg seg-tail">
       <span class="gutter"><i class="g-dot text is-loading" /></span>
       <div class="body tail-text">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>Agent 正在思考…</span>
+      </div>
+    </div>
+    </div>
+
+    <!-- #185：正文区（交付物）—— 本轮最后一个文本段，始终渲染在过程区下方，不参与折叠。 -->
+    <div v-if="answerText" class="seg seg-answer">
+      <span class="gutter"><i class="g-dot text" /></span>
+      <div class="body">
+        <div class="markdown-body answer-body" v-html="answerHtml" />
+        <span v-if="answerStreaming" class="caret" />
       </div>
     </div>
   </div>
@@ -123,16 +201,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
-  ArrowRight, Search, MapLocation, Promotion, EditPen, Loading, Clock, CircleCheckFilled, CircleCloseFilled, CircleClose,
+  ArrowRight, Search, MapLocation, Promotion, EditPen, Loading, Clock, CircleCheckFilled, CircleCloseFilled, CircleClose, ChatDotRound,
 } from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
 import { renderMarkdown } from "../utils/markdown";
-import type { ExecSeg, SegStatus, SegTool } from "../stores/activity";
+import { highlightCode, langByPath } from "../utils/highlight";
+import type { ExecSeg, SegStatus, SegTool, SegAsk, AskQView, SegText, SegThinking, SegFile } from "../stores/activity";
 
 const props = defineProps<{
   /** 按发生顺序交错的执行段序列（来自 activity store 按 assistant 消息 id 归类） */
   segments: ExecSeg[];
   /** 本轮是否仍在流式输出（用于显示思考脉冲/光标） */
   streaming?: boolean;
+  /** #185：过程区是否收起。只影响过程区，正文（answer 通道）始终可见 */
+  processCollapsed?: boolean;
 }>();
 
 /** 段展开状态（可折叠的都是工具/文件/思考，按稳定 key 记忆） */
@@ -209,12 +291,44 @@ const toolStats = computed(() => {
   const tools = props.segments.filter((s): s is SegTool => s.kind === "tool");
   return { total: tools.length, failed: tools.filter((s) => s.status === "error").length };
 });
+/** #71 P1：工具调用整体折叠开关 */
+const toolsCollapsed = ref(false);
+/** #71 P1：序号徽标——按 segments 顺序为工具段计序号 */
+function toolSeq(i: number): number {
+  let n = 0;
+  for (let k = 0; k < i; k++) if (props.segments[k].kind === "tool") n++;
+  return n + 1;
+}
+/** #71 P1：人话命令说明——按 toolName 合成一行摘要 */
+function toolSummary(seg: { toolName?: string; label: string; target?: string }): string {
+  const t = seg.target || "";
+  switch (seg.toolName) {
+    case "bash":
+    case "background_terminal": return "运行命令：" + t;
+    case "write_file":
+    case "write_files":
+    case "apply_patch": return "写入文件：" + t;
+    case "read_file":
+    case "edit_file": return "读取/编辑文件：" + t;
+    case "delete_file": return "删除文件：" + t;
+    case "search":
+    case "grep": return "搜索：" + t;
+    case "web_search": return "联网检索：" + t;
+    default: return seg.label + (t ? "：" + t : "");
+  }
+}
 
 /** 末段是否为文本/思考（决定是否显示运行尾巴） */
 const tailing = computed(() => {
   const last = props.segments[props.segments.length - 1];
   return last && (last.kind === "text" || last.kind === "thinking");
 });
+
+/** #47：从「向用户提问」段取某题答案文本（未回答显示占位） */
+function answerTextOf(seg: SegAsk, q: AskQView): string {
+  const a = seg.answers?.find((x) => x.qid === q.qid);
+  return a ? a.answerText : "（待回答 / 超时占位）";
+}
 
 function dotClass(status: SegStatus): string {
   return status === "running" ? "running"
@@ -231,18 +345,200 @@ function metaDot(seg: Extract<ExecSeg, { kind: "meta" }>): string {
   return seg.tag === "context" ? "ctx" : seg.tag === "plan" ? "plan" : "step";
 }
 
-/** 解析 unified diff 为着色行（供文件段内联展示，只读） */
-interface DiffRow { type: "context" | "add" | "del"; text: string }
+/** #71 P0：解析 unified diff 为带行号的着色行；支持「仅显示变更」折叠未变更区 */
+interface DiffRow { type: "context" | "add" | "del"; text: string; oldNo?: number; newNo?: number }
 function diffRows(diff: string): DiffRow[] {
   const out: DiffRow[] = [];
+  let oldNo = 0, newNo = 0;
   for (const raw of diff.split("\n")) {
-    if (raw.startsWith("--- ") || raw.startsWith("+++ ") || raw.startsWith("@@")) continue;
-    if (raw.startsWith("+")) out.push({ type: "add", text: raw.slice(1) });
-    else if (raw.startsWith("-")) out.push({ type: "del", text: raw.slice(1) });
-    else if (raw.startsWith(" ")) out.push({ type: "context", text: raw.slice(1) });
+    if (raw.startsWith("--- ") || raw.startsWith("+++ ")) continue;
+    if (raw.startsWith("@@")) {
+      const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (m) { oldNo = parseInt(m[1], 10); newNo = parseInt(m[2], 10); }
+      continue;
+    }
+    if (raw.startsWith("+")) out.push({ type: "add", text: raw.slice(1), newNo: newNo++ });
+    else if (raw.startsWith("-")) out.push({ type: "del", text: raw.slice(1), oldNo: oldNo++ });
+    else if (raw.startsWith(" ")) out.push({ type: "context", text: raw.slice(1), oldNo: oldNo++, newNo: newNo++ });
     else if (raw === "") out.push({ type: "context", text: "" });
   }
   return out;
+}
+/** #71 P0：仅显示变更开关 + 过滤后行集合 */
+const showOnlyChanges = ref(false);
+function fileRows(seg: SegFile): DiffRow[] {
+  const rows = diffRows(seg.diff || "");
+  return showOnlyChanges.value ? rows.filter((r) => r.type !== "context") : rows;
+}
+
+/** #76 P0：Diff 行文本高亮（保留增删底色，文本走共享 highlightCode） */
+function hlLine(text: string, path?: string): string {
+  return highlightCode(text, langByPath(path || ""));
+}
+
+/** #76 P0：复制文本到剪贴板 + 轻提示 */
+async function copyText(text: string, what = "内容") {
+  try {
+    await navigator.clipboard.writeText(text);
+    ElMessage.success(`已复制${what}`);
+  } catch {
+    ElMessage.warning("复制失败，请手动选择复制");
+  }
+}
+
+/** #76 P2：输出块展开收起（超过 PREVIEW_LINES 行才显示切换） */
+const OUT_PREVIEW_LINES = 20;
+const outExpanded = reactive<Record<string, boolean>>({});
+function outLines(seg: SegTool): string[] {
+  return (seg.output || "").split("\n");
+}
+function outTruncated(seg: SegTool): boolean {
+  return outLines(seg).length > OUT_PREVIEW_LINES;
+}
+function outView(seg: SegTool): string {
+  const lines = outLines(seg);
+  if (outExpanded[seg.id] || lines.length <= OUT_PREVIEW_LINES) return seg.output || "";
+  return lines.slice(0, OUT_PREVIEW_LINES).join("\n") + "\n…（已折叠，点「展开全部」查看完整输出）";
+}
+function toggleOut(id: string) {
+  outExpanded[id] = !outExpanded[id];
+}
+
+/** #76：模板用类型收窄辅助 —— 把 ExecSeg 联合按 kind 收窄为具体类型，供模板安全访问字段 */
+function segAt(i: number): ExecSeg {
+  return props.segments[i];
+}
+function segText(i: number): string {
+  const s = props.segments[i];
+  return s && s.kind === "text" ? (s as SegText).text : "";
+}
+function segTextStreaming(i: number): boolean {
+  const s = props.segments[i];
+  if (!s || s.kind !== "text" || !(s as SegText).streaming) return false;
+  // #136：光标只渲染在最后一个流式文本段——历史回放/多段并存时避免双光标（用户截图实证两处闪烁）
+  for (let j = i + 1; j < props.segments.length; j++) {
+    const later = props.segments[j];
+    if (later.kind === "text" && (later as SegText).streaming) return false;
+  }
+  return true;
+}
+function segThinkText(i: number): string {
+  const s = props.segments[i];
+  return s && s.kind === "thinking" ? (s as SegThinking).text : "";
+}
+function segMeta(i: number): Extract<ExecSeg, { kind: "meta" }> {
+  return props.segments[i] as Extract<ExecSeg, { kind: "meta" }>;
+}
+function toolAt(i: number): SegTool {
+  return props.segments[i] as SegTool;
+}
+function segFile(i: number): SegFile {
+  return props.segments[i] as SegFile;
+}
+function segAsk(i: number): SegAsk {
+  return props.segments[i] as SegAsk;
+}
+/** 文件段标头：只显示文件名（路径过长时保留末两段） */
+function shortPath(path: string): string {
+  const parts = (path || "").split(/[\\/]/).filter(Boolean);
+  return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : (path || "");
+}
+
+/** #76 P1：按「文本段为界」把 segments 切成工具折叠组
+ *  - 组内 = 连续出现的 tool 段（遇 text/thinking/meta/file/ask 断开）
+ *  - 返回有序「渲染块」：{kind:'seg', idx} 或 {kind:'group', ids:[...]}
+ *  这样每个「文本段 + 其后的一组工具」自然成组、可独立折叠。
+ */
+type RenderBlock =
+  | { kind: "seg"; idx: number }
+  | { kind: "group"; gid: string; indices: number[] };
+
+const groupCollapsed = reactive<Record<string, boolean>>({});
+
+const renderBlocks = computed<RenderBlock[]>(() => {
+  const blocks: RenderBlock[] = [];
+  const segs = props.segments;
+  let i = 0;
+  let gseq = 0;
+  while (i < segs.length) {
+    if (segs[i].kind === "tool") {
+      const indices: number[] = [];
+      const start = i;
+      while (i < segs.length && segs[i].kind === "tool") { indices.push(i); i++; }
+      // 单条工具不单独成组（仍按组渲染，保证序号/折叠一致体验）
+      const gid = "g" + gseq++ + "_" + start;
+      blocks.push({ kind: "group", gid, indices });
+    } else {
+      blocks.push({ kind: "seg", idx: i });
+      i++;
+    }
+  }
+  return blocks;
+});
+
+/**
+ * #185：过程区 = 工具组 + 非文本段 + 被降级为 process 的文本段。
+ * 正文段（answer）不在这里，渲染在过程区下方，收起过程区时不受影响。
+ */
+const processBlocks = computed<RenderBlock[]>(() =>
+  renderBlocks.value.filter((b) => {
+    if (b.kind === "group") return true;
+    const s = props.segments[b.idx];
+    if (!s) return false;
+    if (s.kind === "text") return s.channel === "process";
+    return true;
+  }),
+);
+
+/** #185：正文段（answer 通道）按序拼成一篇连续 markdown —— 跨工具调用不再被拆断 */
+const answerSegs = computed<SegText[]>(() =>
+  props.segments.filter((s): s is SegText => s.kind === "text" && s.channel !== "process"),
+);
+const answerText = computed(() => answerSegs.value.map((s) => s.text).join("\n\n").trim());
+const answerStreaming = computed(() => answerSegs.value.some((s) => !!s.streaming));
+
+/**
+ * #190：正文 HTML 用 rAF 节流重算。
+ * 正文现在是「一整篇报告」，流式期间每个 chunk 都全量 parseMarkdown 一遍会退化成 O(n²)，
+ * 长报告（几万字）会明显掉帧。改为每帧最多解析一次；流式结束立刻 flush 最后一帧。
+ */
+const answerHtml = ref("");
+let answerRaf = 0;
+function flushAnswerHtml() {
+  if (answerRaf) {
+    cancelAnimationFrame(answerRaf);
+    answerRaf = 0;
+  }
+  answerHtml.value = md(answerText.value);
+}
+watch(
+  [answerText, answerStreaming],
+  () => {
+    if (!answerStreaming.value) {
+      flushAnswerHtml();
+      return;
+    }
+    if (answerRaf) return;
+    answerRaf = requestAnimationFrame(() => {
+      answerRaf = 0;
+      answerHtml.value = md(answerText.value);
+    });
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (answerRaf) cancelAnimationFrame(answerRaf);
+});
+
+/** 组内失败计数（用于组标题「其中 M 次失败」） */
+function groupFailed(indices: number[]): number {
+  return indices.filter((k) => {
+    const s = props.segments[k];
+    return s.kind === "tool" && s.status === "error";
+  }).length;
+}
+function toggleGroup(gid: string) {
+  groupCollapsed[gid] = !groupCollapsed[gid];
 }
 </script>
 
@@ -252,6 +548,14 @@ function diffRows(diff: string): DiffRow[] {
   flex-direction: column;
   position: relative;
   padding-left: 4px;
+}
+/* #185：过程区（可折叠）与正文区分离；正文不参与折叠 */
+.flow-process {
+  display: flex;
+  flex-direction: column;
+}
+.answer-body {
+  margin-top: 2px;
 }
 .seg {
   display: flex;
@@ -493,6 +797,22 @@ function diffRows(diff: string): DiffRow[] {
   flex: 1;
   min-width: 0;
 }
+.tool-idx {
+  flex-shrink: 0;
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  background: rgba(64, 158, 255, 0.16);
+  color: var(--accent, #409eff);
+  font-size: 10px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.tool-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono, monospace);
+  padding: 1px 0 2px 26px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .tool-detail {
   margin: 2px 0 6px 24px;
   display: flex;
@@ -555,7 +875,7 @@ function diffRows(diff: string): DiffRow[] {
 .file-stat { color: var(--text-muted); font-family: var(--font-mono, monospace); font-size: 11px; flex-shrink: 0; }
 .file-diff {
   margin: 2px 0 6px 24px;
-  max-height: 300px;
+  max-height: 320px;
   overflow: auto;
   border: 1px solid var(--border, #e4e7ed);
   border-radius: 6px;
@@ -563,11 +883,16 @@ function diffRows(diff: string): DiffRow[] {
   font-family: var(--font-mono, monospace);
   font-size: 11.5px;
 }
-.drow { display: flex; gap: 6px; padding: 0 8px; white-space: pre-wrap; word-break: break-all; }
+.fd-toolbar { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-bottom: 1px solid var(--border, #e4e7ed); background: rgba(255,255,255,0.04); }
+.fd-stat { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono, monospace); }
+.fd-toggle { margin-left: auto; border: 1px solid var(--border, #e4e7ed); background: transparent; color: var(--text-secondary); border-radius: 5px; padding: 1px 8px; font-size: 11px; cursor: pointer; }
+.fd-toggle.on { background: var(--accent, #409eff); border-color: var(--accent, #409eff); color: #fff; }
+.drow { display: grid; grid-template-columns: 42px 42px 10px 1fr; gap: 0 6px; padding: 0 8px; white-space: pre-wrap; word-break: break-all; font-family: var(--font-mono, monospace); }
 .drow.add { background: rgba(103, 194, 58, 0.12); color: #2e7d32; }
 .drow.del { background: rgba(245, 108, 108, 0.12); color: #c0392b; }
-.dsign { width: 8px; flex-shrink: 0; color: var(--text-muted); }
-.dtext { flex: 1; }
+.dno { color: var(--text-muted); text-align: right; opacity: 0.65; user-select: none; }
+.dsign { width: 10px; flex-shrink: 0; color: var(--text-muted); text-align: center; }
+.dtext { min-width: 0; }
 
 /* 折叠箭头 */
 .caret-ic { color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0; }
@@ -583,15 +908,26 @@ function diffRows(diff: string): DiffRow[] {
 }
 .seg-tail .is-loading { color: var(--accent, #409eff); }
 
-/* 执行工具聚合摘要行 */
+/* 执行工具聚合摘要行（#71 P1：可点击整体折叠工具调用） */
 .flow-head {
   display: flex;
   align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-secondary);
   padding: 0 2px 4px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
 }
+.flow-head:hover { background: var(--bg-secondary, #f5f7fa); }
 .flow-head .fh-fail { color: #f56c6c; }
+.fh-caret { color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0; }
+.fh-caret.open { transform: rotate(90deg); }
+.flow-head.collapsed .fh-caret { transform: rotate(0deg); }
 
 /* 工具 / 思考状态词胶囊 */
 .tool-state,
@@ -639,4 +975,120 @@ function diffRows(diff: string): DiffRow[] {
 @media (prefers-reduced-motion: reduce) {
   .seg-tool.is-running::after { animation: none; }
 }
+/* 提问段（#47）：内联回显「向用户提问 + 回答」 */
+.seg-ask { background: rgba(64, 158, 255, 0.05); border-radius: 6px; padding: 2px 0; }
+.g-dot.ask { background: #409eff; }
+.ask-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 3px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.ask-row:hover { background: var(--bg-secondary, #f5f7fa); }
+.ask-ic { color: #409eff; flex-shrink: 0; }
+.ask-title { font-weight: 600; color: var(--text-primary); font-size: 12px; }
+.ask-state { margin-left: auto; font-size: 11px; color: var(--text-muted); }
+.ask-state.awaiting { color: #e6a23c; }
+.ask-detail { margin: 2px 0 6px 24px; display: flex; flex-direction: column; gap: 6px; }
+.ask-item { font-size: 12px; line-height: 1.5; }
+.ask-q { color: var(--text-primary); font-weight: 500; }
+.qidx { color: var(--text-muted); margin-right: 4px; }
+.badge-sup {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(230, 162, 60, 0.18);
+  color: #e6a23c;
+}
+.ask-a { color: var(--text-secondary); padding-left: 14px; }
+
+/* ===== #76 新增样式 ===== */
+
+/* 工具折叠组（按文本段为界） */
+.tool-group { margin: 1px 0; }
+.tg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 1px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.tg-head:hover { background: var(--bg-secondary, #f5f7fa); }
+.tg-caret { color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0; }
+.tg-caret.open { transform: rotate(90deg); }
+.tg-title { font-weight: 600; color: var(--text-secondary); }
+.tg-fail { color: #f56c6c; }
+.tg-body { padding-left: 2px; border-left: 1px dashed var(--border, #e4e7ed); margin-left: 6px; }
+
+/* 行内复制（入参/输出/文件标头） */
+.kv-copy,
+.fd-copy {
+  margin-left: 8px;
+  border: 1px solid var(--border, #e4e7ed);
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+  line-height: 1.6;
+}
+.kv-copy:hover,
+.fd-copy:hover { color: var(--accent, #409eff); border-color: var(--accent, #409eff); }
+/* 输出块「展开全部/收起」 */
+.kv-expand {
+  margin-top: 4px;
+  border: 1px dashed var(--border, #e4e7ed);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 5px;
+  padding: 2px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.kv-expand:hover { color: var(--accent, #409eff); border-color: var(--accent, #409eff); }
+
+/* 文件 diff 标头（片段标头：文件名 + 统计 + 复制 + 仅显示变更） */
+.fd-name {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46%;
+}
+.fd-copy { margin-left: 0; }
+
+/* 思考段折叠态：直接展示首行正文（#76 P2） */
+.think-preview-body {
+  max-height: 3.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* v-html 注入的语法高亮 span（scoped 下需 :deep 才能命中运行时生成的节点） */
+:deep(.cm) { color: #7a8a99; font-style: italic; }
+:deep(.str) { color: #3a9d5d; }
+:deep(.num) { color: #c77d00; }
+:deep(.kw) { color: #9b4fbf; font-weight: 600; }
+:deep(.lit) { color: #c77d00; }
+:deep(.fn) { color: #3572d9; }
 </style>
