@@ -60,13 +60,13 @@ if %errorlevel% neq 0 (
 REM 安装依赖
 if not exist "node_modules" (
     echo 正在安装依赖...
-    call npm install
+    call pnpm install
 )
 
 REM 构建 Core
 echo.
 echo [1/3] 构建 Core 引擎...
-call npm run build -w packages/core
+call pnpm --filter @ai-tool/core run build
 if %errorlevel% neq 0 (
     echo Core 构建失败!
     exit /b 1
@@ -75,7 +75,7 @@ if %errorlevel% neq 0 (
 REM 构建前端
 echo.
 echo [2/3] 构建 Web 前端...
-call npm run build -w packages/web
+call pnpm --filter @ai-tool/web run build
 if %errorlevel% neq 0 (
     echo Web 前端构建失败!
     exit /b 1
@@ -84,7 +84,7 @@ if %errorlevel% neq 0 (
 if %BUILD_ONLY%==1 (
     echo.
     echo 构建完成! 静态文件位于: packages\web\dist\
-    echo 启动: npm run dev:server
+    echo 启动: pnpm run dev:server
     exit /b 0
 )
 
@@ -98,4 +98,4 @@ echo ============================================
 echo.
 
 set PORT=%PORT%
-call npm run dev:server
+call pnpm run dev:server

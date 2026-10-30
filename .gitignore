@@ -8,3 +8,21 @@ ai-coding-tool-ts/packages/web/vite.config.mjs.timestamp-*.mjs
 
 # ===== WorkBuddy 输出缓存 =====
 .workbuddy/outputs/
+
+# ===== 子目录误建的 WorkBuddy 数据（早期 cwd 判断错误的历史遗留）=====
+ai-coding-tool-ts/.workbuddy/
+
+# ===== Agent 运行时任务工作区（本地生成，不入库）=====
+ai-coding-tool-ts/workspace/
+
+# ===== 一次性改造脚本与产物（临时文件，不入库）=====
+_backup_*/
+_*.py
+_*.mjs
+_*.json
+_*.txt
+_*_report*.md
+*_code_style_report.md
+*code_style_report*.md
+*_refactor_report*.md
+dependency-reduced-pom.xml

@@ -42,7 +42,7 @@ fi
 
 if [ ! -d "node_modules" ]; then
     echo "正在安装依赖..."
-    npm install
+    pnpm install
 fi
 
 echo "启动 Vite 开发服务器..."
@@ -50,4 +50,4 @@ echo "浏览器访问: http://localhost:1420"
 echo "按 Ctrl+C 停止"
 echo ""
 
-npm run dev:desktop
+pnpm run dev:desktop

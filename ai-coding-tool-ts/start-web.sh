@@ -55,23 +55,23 @@ fi
 # 安装依赖
 if [ ! -d "node_modules" ]; then
     echo "正在安装依赖..."
-    npm install
+    pnpm install
 fi
 
 # 构建 Core
 echo ""
 echo "[1/3] 构建 Core 引擎..."
-npm run build -w packages/core
+pnpm --filter @ai-tool/core run build
 
 # 构建前端
 echo ""
 echo "[2/3] 构建 Web 前端..."
-npm run build -w packages/web
+pnpm --filter @ai-tool/web run build
 
 if [ "$BUILD_ONLY" = true ]; then
     echo ""
     echo "构建完成! 静态文件位于: packages/web/dist/"
-    echo "启动: npm run dev:server"
+    echo "启动: pnpm run dev:server"
     exit 0
 fi
 
@@ -84,4 +84,4 @@ echo "  按 Ctrl+C 停止"
 echo "============================================"
 echo ""
 
-PORT="$PORT" npm run dev:server
+PORT="$PORT" pnpm run dev:server

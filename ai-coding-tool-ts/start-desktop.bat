@@ -25,7 +25,7 @@ if %errorlevel% neq 0 (
 
 if not exist "node_modules" (
     echo 正在安装依赖...
-    call npm install
+    call pnpm install
 )
 
 echo 启动 Vite 开发服务器...
@@ -33,7 +33,7 @@ echo 浏览器访问: http://localhost:1420
 echo 按 Ctrl+C 停止
 echo.
 
-call npm run dev:desktop
+call pnpm run dev:desktop
 exit /b %errorlevel%
 
 :show_help

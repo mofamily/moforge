@@ -3,23 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "description": "墨坊 - TypeScript 实现（本地 AI 编程工坊，后续封装 Tauri 桌面应用）",
-  "workspaces": [
-    "packages/core",
-    "packages/cli",
-    "packages/desktop",
-    "packages/web"
-  ],
   "scripts": {
-    "dev": "npm run dev -w packages/cli",
-    "dev:desktop": "npm run dev -w packages/desktop",
-    "dev:web": "npm run dev -w packages/web",
+    "dev": "pnpm --filter @ai-tool/cli run dev",
+    "dev:desktop": "pnpm --filter @ai-tool/desktop run dev",
+    "dev:web": "pnpm --filter @ai-tool/web run dev",
+    "dev:web:doc": "concurrently -n web,docs -c blue,green \"pnpm --filter @ai-tool/web run dev\" \"cd ../docs && pnpm exec vitepress dev --port 5173\"",
+    "dev:docs": "cd ../docs && pnpm exec vitepress dev --port 5173",
     "dev:web:server": "cd packages/web/server && npx tsx src/index.ts",
-    "build": "npm run build -w packages/core && npm run build -w packages/cli",
-    "build:all": "npm run build -w packages/core && npm run build -w packages/cli && npm run build -w packages/desktop && npm run build -w packages/web",
-    "build:core": "npm run build -w packages/core",
-    "build:desktop": "npm run build -w packages/core && npm run build -w packages/desktop",
-    "build:web": "npm run build -w packages/core && npm run build -w packages/web",
-    "test": "npm run test -w packages/core",
+    "build": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/cli run build",
+    "build:all": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/cli run build && pnpm --filter @ai-tool/desktop run build && pnpm --filter @ai-tool/web run build",
+    "build:core": "pnpm --filter @ai-tool/core run build",
+    "build:desktop": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/desktop run build",
+    "build:web": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/web run build",
+    "test": "pnpm --filter @ai-tool/core run test",
     "format": "prettier --write \"packages/**/*.{ts,tsx,vue,js,json}\"",
     "format:check": "prettier --check \"packages/**/*.{ts,tsx,vue,js,json}\"",
     "lint": "eslint \"packages/**/*.{ts,tsx,vue}\"",
@@ -32,7 +28,8 @@
     "typescript-eslint": "^8.0.0",
     "eslint-plugin-vue": "^9.28.0",
     "vue-eslint-parser": "^9.4.3",
-    "typescript": "^5.5.0"
+    "typescript": "^5.5.0",
+    "concurrently": "^9.0.0"
   },
   "engines": {
     "node": ">=20.0.0"
