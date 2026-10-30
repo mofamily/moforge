@@ -117,7 +117,8 @@ export class AgentBridge {
       provider,
       toolRegistry: this.toolRegistry,
       model: config.model,
-      maxTurns: config.maxTurns || 30,
+      // #187：0 = 不限制轮次，用 `??` 保留
+      maxTurns: config.maxTurns ?? 30,
       toolTimeout: config.toolTimeout || 120000,
       workspacePath: this.workspacePath,
     };

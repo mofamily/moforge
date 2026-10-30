@@ -221,10 +221,17 @@ export async function startChatLoop(options: {
       model: currentModel,
       maxTurns: DEFAULT_CONFIG.agent.maxTurns,
       workspacePath,
+      // #171：CLI 没有 interrupt 应答链路（不处理 interrupt 事件、也不调 resolveInterrupt），
+      // 置 false 让授权卡退化为快速拒绝，避免每次都冻结到中断超时（默认 10 分钟）
+      interruptCapable: false,
       requestApproval: async (message: string) => {
         return new Promise<boolean>((resolve) => {
           process.stdout.write(chalk.yellow(`\n[需要确认] ${message}\n`));
           process.stdout.write('输入 y 批准，其他任意键拒绝: ');
+/**
+ * stdin 数据回调：读取用户输入，y/yes 视为批准，移除监听并 resolve 确认 Promise。
+ * @param data 标准输入缓冲区
+ */
           const onData = (data: Buffer) => {
             const answer = data.toString().trim().toLowerCase();
             process.stdin.removeListener('data', onData);
@@ -301,6 +308,9 @@ export async function startChatLoop(options: {
     } catch { /* silent */ }
   };
 
+/**
+ * 打印 CLI 可用命令帮助列表（/exit /clear /models /session /mcp /help 等）。
+ */
   const showHelp = () => {
     console.log(chalk.bold('\n可用命令:'));
     const cmds: [string, string][] = [
@@ -322,6 +332,9 @@ export async function startChatLoop(options: {
     }
   };
 
+/**
+ * 打印所有可用 Provider/模型列表，并标记当前使用的模型。
+ */
   const showModels = () => {
     const providers = listProviders();
     console.log(chalk.bold('\n可用模型列表:'));
@@ -336,6 +349,10 @@ export async function startChatLoop(options: {
     console.log(`切换: ${chalk.cyan('/model <id> [model]')}`);
   };
 
+/**
+ * 切换到指定会话：先自动保存当前会话，再加载目标会话元数据并重建 Agent。
+ * @param id 目标会话 ID
+ */
   const switchSession = (id: string) => {
     try {
       const meta = getSessionManager().getSessionMeta(id);
@@ -389,7 +406,8 @@ export async function startChatLoop(options: {
             id: s.id,
             index: s.index,
             description: s.description,
-            expectedOutcome: s.description,
+            // #138c：planner 提示词已要求输出 expectedOutcome
+            expectedOutcome: s.expectedOutcome || s.description,
             safety: (s.safety?.level === 'safe' ? 'safe' : s.safety?.level === 'danger' ? 'dangerous' : 'risky'),
             complexity: ((c: number) => c <= 3 ? 'simple' : c <= 7 ? 'moderate' : 'complex')(s.complexity ?? 3),
             dependencies: (s.dependencies || []).map((d: number) => `auto-dep-${d}`),
