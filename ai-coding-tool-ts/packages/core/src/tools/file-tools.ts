@@ -19,6 +19,9 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { Tool, ToolContext, ToolResult } from "../types";
+import { WorkspaceAuthorizer } from "../security/workspace-auth";
+import { realResolveWithin } from "../security/real-path";
+import { checkProtectedPath } from "../security/protected-path";
 
 /**
  * 创建所有文件工具
@@ -28,58 +31,33 @@ export function createFileTools(): Tool[] {
 }
 
 /**
- * 安全检查：验证文件路径在允许的工作目录内
+ * 安全检查：验证文件路径在允许的工作目录内（并防符号链接穿越）
  *
- * 防止 LLM 通过 ../ 等路径穿越方式访问工作目录外的文件。
+ * 防止 LLM 通过 ../ 等路径穿越，或通过符号链接（symlink -> /etc）逃逸访问工作目录外的文件。
  * 类比：Java SecurityManager 的文件访问控制。
  */
-function resolveSafePath(filePath: string, workspacePath: string): string {
+function resolveSafePath(filePath: string, context: ToolContext): string {
   // 将相对路径转为绝对路径
   const absolute = path.isAbsolute(filePath)
     ? path.resolve(filePath)
-    : path.resolve(workspacePath, filePath);
+    : path.resolve(context.workspacePath, filePath);
 
-  // 验证路径在工作目录内
-  const resolvedWorkspace = path.resolve(workspacePath);
-  if (!absolute.startsWith(resolvedWorkspace + path.sep) && absolute !== resolvedWorkspace) {
-    throw new Error(`路径越界: "${filePath}" 不在工作目录 "${workspacePath}" 内`);
+  // 授权边界：必须在工作目录，或经 env/approve 授权的目录内
+  const auth = new WorkspaceAuthorizer(context.workspacePath, context.sessionId);
+  const verdict = auth.assertWithin(absolute);
+  if (!verdict.ok) {
+    throw new Error(`路径越界: "${filePath}" 不在工作目录或授权目录内 (请求绝对路径: ${verdict.requestedDir})`);
   }
 
-  checkProtectedPath(absolute);
+  // 符号链接 TOCTOU：解析真实路径，确保真实落点仍在授权边界内（防止 symlink 指向 /etc 等目录逃逸）
+  const real = realResolveWithin(absolute);
+  const realVerdict = auth.assertWithin(real);
+  if (!realVerdict.ok) {
+    throw new Error(`路径越界(symlink): "${filePath}" 经符号链接解析后逃出授权目录 (${real})`);
+  }
+
+  checkProtectedPath(real);
   return absolute;
-}
-
-/**
- * 受保护路径黑名单：命中即拒绝访问，防止 Agent 读取/写入含敏感凭据的文件
- * （如 .env、.git/config、SSH 私钥、云厂商 credentials 等）。
- * 这是相对 BLOCKED_PATTERNS（命令级）更细一层的「文件级」安全围栏，
- * 在 resolveSafePath 末尾由 checkProtectedPath 统一校验。
- */
-const PROTECTED_PATTERNS = [
-  /\/\.git\/config$/,
-  /\/\.git-credentials$/,
-  /\/\.netrc$/,
-  /\/\.npmrc$/,
-  /\/\.env$/,
-  /\/\.env\./,
-  /\/\.ssh\//,
-  /\/\.gnupg\//,
-  /\/\.aws\/credentials$/,
-  /\/\.aws\/config$/,
-  /\/\.kube\/config$/,
-  /\/\.docker\/config\.json$/,
-  /\/credentials\.json$/,
-  /\/secrets\//,
-  /\/\.secret$/,
-  /\/service-account\.json$/,
-];
-
-function checkProtectedPath(absolutePath: string): void {
-  for (const pattern of PROTECTED_PATTERNS) {
-    if (pattern.test(absolutePath)) {
-      throw new Error(`受保护路径: "${absolutePath}" — 含敏感凭据，禁止访问`);
-    }
-  }
 }
 
 // ---- 读取文件工具 ----
@@ -118,7 +96,7 @@ const readFileTool: Tool = {
     const limit = (params.limit as number) || 2000;
 
     try {
-      const absolutePath = resolveSafePath(filePath, context.workspacePath);
+      const absolutePath = resolveSafePath(filePath, context);
 
       if (!fs.existsSync(absolutePath)) {
         return { success: false, output: "", error: `文件不存在: ${filePath}` };
@@ -188,7 +166,7 @@ const writeFileTool: Tool = {
     const content = params.content as string;
 
     try {
-      const absolutePath = resolveSafePath(filePath, context.workspacePath);
+      const absolutePath = resolveSafePath(filePath, context);
 
       // 确保父目录存在
       const dir = path.dirname(absolutePath);
@@ -255,7 +233,7 @@ const editFileTool: Tool = {
     const newString = params.newString as string;
 
     try {
-      const absolutePath = resolveSafePath(filePath, context.workspacePath);
+      const absolutePath = resolveSafePath(filePath, context);
 
       if (!fs.existsSync(absolutePath)) {
         return { success: false, output: "", error: `文件不存在: ${filePath}` };
@@ -325,7 +303,7 @@ const deleteFileTool: Tool = {
     if (!filePath) return { success: false, output: "", error: "缺少 path 参数" };
 
     try {
-      const absolutePath = resolveSafePath(filePath, context.workspacePath);
+      const absolutePath = resolveSafePath(filePath, context);
       if (!fs.existsSync(absolutePath)) {
         return { success: false, output: "", error: `文件不存在: ${filePath}` };
       }
@@ -370,7 +348,7 @@ const listFilesTool: Tool = {
     const dirPath = (params.path as string) || ".";
 
     try {
-      const absolutePath = resolveSafePath(dirPath, context.workspacePath);
+      const absolutePath = resolveSafePath(dirPath, context);
 
       if (!fs.existsSync(absolutePath)) {
         return { success: false, output: "", error: `目录不存在: ${dirPath}` };

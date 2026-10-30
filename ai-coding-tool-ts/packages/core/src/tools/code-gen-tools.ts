@@ -11,6 +11,7 @@
 import * as path from "path";
 import { promises as fs } from "fs";
 import type { Tool, ToolContext } from "../types";
+import { WorkspaceAuthorizer } from "../security/workspace-auth";
 
 /**
  * 将相对路径解析为 workspacePath 内的绝对路径，并做路径穿越防护。
@@ -18,14 +19,16 @@ import type { Tool, ToolContext } from "../types";
  * @param workspacePath - 工作目录（项目根目录）
  * @param filePath - 用户传入的相对/绝对路径
  * @returns 校验通过的绝对路径
- * @throws 当解析后的路径跳出 workspacePath 时拒绝（防止 ../ 越权访问）
+ * @throws 当解析后的路径跳出授权边界（工作目录 / env/approve 允许的目录）时拒绝
  */
-function resolveSafe(workspacePath: string, filePath: string): string {
-  const resolved = path.resolve(workspacePath, filePath);
-  // 路径穿越防护：解析结果必须以 workspacePath 为前缀，否则拒绝。
+function resolveSafe(context: ToolContext, filePath: string): string {
+  const resolved = path.resolve(context.workspacePath, filePath);
+  // 路径穿越防护：解析结果必须位于工作目录（或经授权的额外目录）内，否则拒绝。
   // 防止 LLM 通过 "../../etc/passwd" 等路径读写工作目录外的文件。
-  if (!resolved.startsWith(path.resolve(workspacePath))) {
-    throw new Error(`路径穿越拒绝: ${filePath}`);
+  const auth = new WorkspaceAuthorizer(context.workspacePath, context.sessionId);
+  const verdict = auth.assertWithin(resolved);
+  if (!verdict.ok) {
+    throw new Error(`路径穿越拒绝: ${filePath} (请求绝对路径: ${verdict.requestedDir})`);
   }
   return resolved;
 }
@@ -232,7 +235,7 @@ export function createApplyPatchTool(): Tool {
       }
 
       try {
-        const absPath = resolveSafe(context.workspacePath, filePath);
+        const absPath = resolveSafe(context, filePath);
         const originalContent = await fs.readFile(absPath, "utf-8").catch(() => null);
         if (originalContent === null) {
           return { success: false, output: "", error: `文件不存在: ${filePath}` };
@@ -317,7 +320,7 @@ export function createWriteFilesTool(): Tool {
       const results: string[] = [];
       for (const file of files) {
         try {
-          const absPath = resolveSafe(context.workspacePath, file.path);
+          const absPath = resolveSafe(context, file.path);
           const dir = path.dirname(absPath);
           await fs.mkdir(dir, { recursive: true });
           await fs.writeFile(absPath, file.content, "utf-8");
@@ -336,6 +339,10 @@ export function createWriteFilesTool(): Tool {
   };
 }
 
+/**
+ * 创建代码生成工具集：聚合 apply_patch 与 write_files 两个写代码工具。
+ * @returns 工具数组（用于注册到 ToolRegistry）
+ */
 export function createCodeGenTools(): Tool[] {
   return [createApplyPatchTool(), createWriteFilesTool()];
 }

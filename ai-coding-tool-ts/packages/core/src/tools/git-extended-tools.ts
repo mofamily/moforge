@@ -6,7 +6,7 @@
  * - git_push:     推送到远程，并可尝试创建 MR/PR（危险操作，需用户确认）
  */
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import type { Tool } from "../types";
 
 /**
@@ -16,16 +16,37 @@ import type { Tool } from "../types";
  * 便于上层根据 `fatal`/`error` 关键字判断推送等命令是否真正成功。
  *
  * @param cwd - 命令执行目录（项目根目录）
- * @param args - git 子命令字符串（如 'push origin main'）
+ * @param args - git 参数数组（如 ['push','-u','origin','main']）
  * @returns 标准输出与标准错误（失败时也包含错误信息，不抛异常）
  */
-function runGit(cwd: string, args: string): { stdout: string; stderr: string } {
+function runGit(cwd: string, args: string[]): { stdout: string; stderr: string } {
   try {
-    const r = execSync(`git ${args}`, { cwd, timeout: 15000, encoding: "utf-8" });
+    // #173：execFileSync + argv 数组。旧实现 execSync(`git ${args}`) 走 shell，
+    // 而 args 里拼的是模型可控的分支名 / remote / commit 标题，
+    // `x; calc.exe` 或 `$(...)` 这类输入即可在宿主执行任意命令。
+    const r = execFileSync("git", args, { cwd, timeout: 15000, encoding: "utf-8" });
     return { stdout: r.trim(), stderr: "" };
   } catch (e: any) {
-    return { stdout: e.stdout?.trim() || "", stderr: e.stderr?.trim() || e.message };
+    return {
+      stdout: typeof e?.stdout === "string" ? e.stdout.trim() : "",
+      stderr: typeof e?.stderr === "string" ? e.stderr.trim() : e?.message ?? String(e),
+    };
   }
+}
+
+/**
+ * #176 复查：argv 化消除了 shell 注入，但**以 `-` 开头的值仍会被 git 当成选项**
+ * （如分支名传 `-D` 会被解释成删除分支）。这里统一拦住。
+ * @param value 待校验的 ref / remote 名
+ * @param label 出错时给用户的字段名
+ * @returns 错误信息；合法时返回 null
+ */
+function checkRefLike(value: string | undefined, label: string): string | null {
+  if (!value || !value.trim()) return `${label} 不能为空`;
+  if (value.trim().startsWith("-")) {
+    return `${label} 不能以 - 开头（会被 git 当作选项解析）：${value}`;
+  }
+  return null;
 }
 
 /**
@@ -70,27 +91,32 @@ export const gitBranchTool: Tool = {
     const action = params.action as string;
     const name = params.name as string | undefined;
     const cwd = ctx.workspacePath;
+    // #176 复查：分支名不得以 - 开头（argv 化后仍会被 git 当选项）
+    if (name) {
+      const bad = checkRefLike(name, "分支名");
+      if (bad) return { success: false, output: "", error: bad };
+    }
 
     switch (action) {
       case "list": {
-        const r = runGit(cwd, "branch -a --sort=-committerdate");
+        const r = runGit(cwd, ["branch", "-a", "--sort=-committerdate"]);
         return { success: true, output: r.stdout || "无分支" };
       }
       case "create": {
         if (!name) return { success: false, output: "", error: "缺少分支名" };
-        const r = runGit(cwd, `branch ${name}`);
+        const r = runGit(cwd, ["branch", name]);
         if (r.stderr) return { success: false, output: "", error: r.stderr };
         return { success: true, output: `分支 ${name} 已创建` };
       }
       case "switch": {
         if (!name) return { success: false, output: "", error: "缺少分支名" };
-        const r = runGit(cwd, `checkout ${name}`);
+        const r = runGit(cwd, ["checkout", name]);
         if (r.stderr && !r.stdout) return { success: false, output: "", error: r.stderr };
         return { success: true, output: r.stderr || r.stdout || `已切换到 ${name}` };
       }
       case "create_and_switch": {
         if (!name) return { success: false, output: "", error: "缺少分支名" };
-        const r = runGit(cwd, `checkout -b ${name}`);
+        const r = runGit(cwd, ["checkout", "-b", name]);
         if (r.stderr && !r.stdout) return { success: false, output: "", error: r.stderr };
         return { success: true, output: r.stderr || r.stdout || `已创建并切换到 ${name}` };
       }
@@ -141,9 +167,16 @@ export const gitPushTool: Tool = {
     const remote = (params.remote as string) || "origin";
     const branch = params.branch as string | undefined;
     const cwd = ctx.workspacePath;
+    // #176 复查：remote / 显式 branch 同样拦住 - 开头
+    const badRemote = checkRefLike(remote, "远程名");
+    if (badRemote) return { success: false, output: "", error: badRemote };
+    if (branch) {
+      const badBranch = checkRefLike(branch, "分支名");
+      if (badBranch) return { success: false, output: "", error: badBranch };
+    }
 
     if (!branch) {
-      const b = runGit(cwd, "branch --show-current");
+      const b = runGit(cwd, ["branch", "--show-current"]);
       if (b.stderr) return { success: false, output: "", error: `无法获取当前分支: ${b.stderr}` };
       params.branch = b.stdout;
     }
@@ -151,7 +184,7 @@ export const gitPushTool: Tool = {
 
     switch (action) {
       case "push": {
-        const r = runGit(cwd, `push ${remote} ${b}`);
+        const r = runGit(cwd, ["push", remote, b]);
         return {
           success: !r.stderr.includes("fatal") && !r.stderr.includes("error"),
           output: r.stdout || r.stderr,
@@ -159,7 +192,7 @@ export const gitPushTool: Tool = {
         };
       }
       case "push_upstream": {
-        const r = runGit(cwd, `push -u ${remote} ${b}`);
+        const r = runGit(cwd, ["push", "-u", remote, b]);
         return {
           success: !r.stderr.includes("fatal") && !r.stderr.includes("error"),
           output: r.stdout || r.stderr,
@@ -167,27 +200,33 @@ export const gitPushTool: Tool = {
         };
       }
       case "create_mr": {
-        let r = runGit(cwd, `push -u ${remote} ${b}`);
+        let r = runGit(cwd, ["push", "-u", remote, b]);
         if (r.stderr.includes("fatal") || r.stderr.includes("error"))
           return { success: false, output: "", error: r.stderr };
 
-        const lastMsg = runGit(cwd, "log -1 --format=%s");
+        const lastMsg = runGit(cwd, ["log", "-1", "--format=%s"]);
         const mrTitle = (lastMsg.stdout || "auto: merge request").slice(0, 80);
 
-        const gl = runGit(
-          cwd,
-          `push -u ${remote} ${b} -o merge_request.create -o merge_request.title="${mrTitle}"`,
-        );
+        const gl = runGit(cwd, [
+          "push",
+          "-u",
+          remote,
+          b,
+          "-o",
+          "merge_request.create",
+          "-o",
+          `merge_request.title=${mrTitle}`,
+        ]);
         if (!gl.stderr.includes("fatal") && !gl.stderr.includes("error"))
           return { success: true, output: `推送成功，已创建 MR: ${mrTitle}` };
 
-        const gh = runGit(cwd, `push -u ${remote} ${b}`);
+        const gh = runGit(cwd, ["push", "-u", remote, b]);
         if (gh.stderr.includes("fatal")) return { success: false, output: "", error: gh.stderr };
-        const pr = runGit(
-          cwd,
-          `pr create --title "${mrTitle}" --head ${b} --base main 2>/dev/null || echo "gh not available"`,
-        );
-        return { success: true, output: `推送成功。${pr.stdout}` };
+        // #173：原来的 `2>/dev/null || echo "gh not available"` 依赖 shell；改 argv 后
+        // 由代码判断失败（git pr 别名不存在时 execFileSync 会抛错并被 runGit 归集到 stderr）
+        const pr = runGit(cwd, ["pr", "create", "--title", mrTitle, "--head", b, "--base", "main"]);
+        const prNote = pr.stderr ? "（gh CLI / git pr 别名不可用，已跳过 PR 创建）" : pr.stdout;
+        return { success: true, output: `推送成功。${prNote}` };
       }
       default:
         return { success: false, output: "", error: `未知操作: ${action}` };

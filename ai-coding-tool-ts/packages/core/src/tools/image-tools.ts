@@ -1,7 +1,15 @@
-import type { Tool, Message, LLMProvider } from "../types";
+/**
+ * Image tools。
+ *
+ * 导出符号：imageInfoTool, imageDescribeTool, createImageTools。
+ */
+import type { Tool, ToolContext, Message, LLMProvider } from "../types";
 import { buildImageDescribePrompt } from "../prompts/image-prompt";
 import { readFileSync, statSync } from "fs";
-import { extname, resolve, relative, isAbsolute } from "path";
+import { extname, resolve } from "path";
+import { WorkspaceAuthorizer } from "../security/workspace-auth";
+import { checkProtectedPath } from "../security/protected-path";
+import { realResolveWithin } from "../security/real-path";
 
 /**
  * 图片处理工具（问题6/§4.6.2-2）。
@@ -14,18 +22,30 @@ import { extname, resolve, relative, isAbsolute } from "path";
  */
 
 /**
- * 将工具参数中的路径解析为工作区内绝对路径；越界（含工作区外的任意绝对路径，
- * 如 /etc/passwd、C:\Users\jz\.ssh\id_rsa）直接抛错，防止绕过 security-manager 读取敏感文件。
+ * 图片工具的路径解析——#174 起与文件工具**同一套**围栏（此前是第三套实现）：
+ *   ① WorkspaceAuthorizer.assertWithin：工作目录或授权目录内才放行（旧实现硬绑工作目录，
+ *      用户在授权卡里批准的目录对图片工具无效，口径分裂）；
+ *   ② realResolveWithin + 复检：拦 symlink 逃逸（旧实现没有这一层）；
+ *   ③ checkProtectedPath：用共享的 16 条凭据黑名单（旧实现走 security-manager.validatePath，
+ *      规则集不同、且那条路径黑名单在 Windows 上因分隔符问题整条失效，见 #169）。
  */
-function resolveInWorkspace(rawPath: unknown, workspacePath: string): string {
-  const abs = resolve(String(rawPath));
-  const rel = relative(workspacePath, abs);
-  // m2：Windows 跨盘符时 path.relative 会返回目标的绝对路径（如工作区在 G:\、目标在 C:\），
-  // 该结果不以 '..' 开头，仅靠 startsWith('..') 会漏判 → 越权读取其他盘敏感文件。
-  // 补充 isAbsolute(rel) 判定：跨盘/无法相对化时 rel 为绝对路径，一律拒绝。
-  if (rel.startsWith("..") || rel === ".." || isAbsolute(rel)) {
-    throw new Error(`路径 "${String(rawPath)}" 不在工作区内，已拒绝访问`);
+function resolveInWorkspace(rawPath: unknown, ctx: ToolContext): string {
+  const abs = resolve(ctx.workspacePath, String(rawPath ?? ""));
+  const auth = new WorkspaceAuthorizer(ctx.workspacePath, ctx.sessionId);
+  const verdict = auth.assertWithin(abs);
+  if (!verdict.ok) {
+    throw new Error(
+      `路径越界: "${rawPath}" 不在工作目录或授权目录内 (请求绝对路径: ${verdict.requestedDir})`,
+    );
   }
+  const real = realResolveWithin(abs);
+  const realVerdict = auth.assertWithin(real);
+  if (!realVerdict.ok) {
+    throw new Error(
+      `路径越界(symlink): "${rawPath}" 经符号链接解析后逃出授权目录 (${real})`,
+    );
+  }
+  checkProtectedPath(real);
   return abs;
 }
 
@@ -47,7 +67,7 @@ export const imageInfoTool: Tool = {
   riskLevel: "moderate",
   requiresApproval: true,
   handler: async (params, context) => {
-    const filePath = resolveInWorkspace(params.path, context.workspacePath);
+    const filePath = resolveInWorkspace(params.path, context);
     try {
       const stat = statSync(filePath);
       const ext = extname(filePath).toLowerCase();
@@ -95,7 +115,7 @@ export const imageDescribeTool: Tool = {
   riskLevel: "moderate",
   requiresApproval: true,
   handler: async (params, context) => {
-    const filePath = resolveInWorkspace(params.path, context.workspacePath);
+    const filePath = resolveInWorkspace(params.path, context);
     // m3：prompt 可能为空/纯空白（某些 vision provider 会对空 text 块 400），trim 后为空则回退默认文案
     const prompt = buildImageDescribePrompt(params.prompt);
     try {

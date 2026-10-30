@@ -11,7 +11,11 @@
  */
 
 import { spawn, execSync } from "child_process";
-import type { Tool } from "../types";
+import type { Tool, ToolContext } from "../types";
+import * as path from "path";
+import { validateCommand } from "../security/security-manager";
+import { guardBashCommand } from "../security/bash-path-guard";
+import { WorkspaceAuthorizer } from "../security/workspace-auth";
 
 /** 记录由 background_terminal 启动的后台进程：进程 ID → PID 与启动时间 */
 const activeProcesses = new Map<string, { pid: number; startTime: number }>();
@@ -27,11 +31,49 @@ const activeProcesses = new Map<string, { pid: number; startTime: number }>();
  * @param timeout - 超时时间（毫秒）
  * @returns 标准输出、标准错误与退出码（异常时为 -1）
  */
+/**
+ * #171：项目工具族的命令围栏，与 bash-tool 同一条线（此前 build/test/lint/typecheck/install_deps
+ * 与 background_terminal 一律 0 校验，等于绕过 bash 围栏的任意 shell 通道）。
+ * @returns 拒绝原因；放行时返回 null
+ */
+function guardProjectCommand(command: string, ctx: ToolContext): string | null {
+  const cmdCheck = validateCommand(command);
+  if (!cmdCheck.allowed) return cmdCheck.reason || "命令被安全策略拒绝";
+  const guard = guardBashCommand(command, ctx.workspacePath, ctx.sessionId);
+  if (guard.ok) return null;
+  return guard.kind === "protected"
+    ? `命令被安全策略拒绝：涉及受保护凭据路径 ${guard.path}（命中 ${guard.pattern}）。`
+    : `命令被安全策略拒绝：涉及工作目录外的路径 ${guard.path}，请先在授权卡中批准或设置 AI_TOOL_ALLOWED_DIRS。`;
+}
+
+/**
+ * #171：background_terminal 的工作目录边界（cwd 由模型传入，旧实现完全不校验）。
+ * @returns 拒绝原因；放行时返回 null
+ */
+function guardProjectCwd(cwd: string, ctx: ToolContext): string | null {
+  const resolved = path.resolve(cwd);
+  const root = path.resolve(ctx.workspacePath);
+  if (resolved === root || resolved.startsWith(root + path.sep)) return null;
+  const auth = new WorkspaceAuthorizer(ctx.workspacePath, ctx.sessionId);
+  if (auth.isAuthorized(resolved)) return null;
+  return (
+    `进程目录越界被拒绝：cwd ${resolved} 不在工作目录或授权目录内。` +
+    `请在授权卡中批准，或设置 AI_TOOL_ALLOWED_DIRS，或不传 cwd 以使用当前工作目录。`
+  );
+}
+
 function runCommand(
   command: string,
   cwd: string,
   timeout: number,
+  /** #171：传入则对本命令过一次路径围栏（与 bash-tool 同源规则）；不传＝不做校验 */
+  ctx?: ToolContext,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  // #171：被拒命令按「退出码 -1 + stderr 说明」返回，调用方原有的 exitCode===0 判定自然落到失败分支
+  if (ctx) {
+    const reason = guardProjectCommand(command, ctx);
+    if (reason) return Promise.resolve({ stdout: "", stderr: reason, exitCode: -1 });
+  }
   return new Promise((resolve) => {
     const child = spawn("bash", ["-c", command], {
       cwd,
@@ -82,6 +124,11 @@ export const backgroundTerminalTool: Tool = {
   handler: async (params, ctx) => {
     const command = params.command as string;
     const cwd = (params.cwd as string) || ctx.workspacePath;
+    // #171：cwd 边界 + 命令路径围栏（旧实现两条都没有，可被用来在任意目录跑任意命令）
+    const cwdReason = guardProjectCwd(cwd, ctx);
+    if (cwdReason) return { success: false, output: "", error: cwdReason };
+    const cmdReason = guardProjectCommand(command, ctx);
+    if (cmdReason) return { success: false, output: "", error: cmdReason };
     try {
       const child = spawn("bash", ["-c", command], {
         cwd,
@@ -208,7 +255,7 @@ export const buildTool: Tool = {
     const cwd = ctx.workspacePath;
     const custom = params.custom as string | undefined;
     if (custom) {
-      const r = await runCommand(custom, cwd, 120000);
+      const r = await runCommand(custom, cwd, 120000, ctx);
       return {
         success: r.exitCode === 0,
         output: r.stdout || r.stderr,
@@ -251,7 +298,7 @@ export const buildTool: Tool = {
       };
     }
 
-    const r = await runCommand(cmd, cwd, 120000);
+    const r = await runCommand(cmd, cwd, 120000, ctx);
     return {
       success: r.exitCode === 0,
       output: r.stdout || r.stderr,
@@ -328,7 +375,7 @@ export const installDepsTool: Tool = {
       return { success: false, output: "", error: "无法检测项目类型" };
     }
 
-    const r = await runCommand(cmd, cwd, 120000);
+    const r = await runCommand(cmd, cwd, 120000, ctx);
     return {
       success: r.exitCode === 0,
       output: r.stdout || r.stderr,
@@ -395,7 +442,7 @@ export const testTool: Tool = {
         : "python -m pytest -q 2>/dev/null || python -m unittest discover -q 2>/dev/null";
     }
 
-    const r = await runCommand(cmd, cwd, 120000);
+    const r = await runCommand(cmd, cwd, 120000, ctx);
     return {
       success: r.exitCode === 0,
       output: r.stdout || r.stderr,
@@ -452,7 +499,7 @@ export const lintTool: Tool = {
       cmd = `ruff check ${target} 2>/dev/null || flake8 ${target} 2>/dev/null || echo "no linter configured"`;
     }
 
-    const r = await runCommand(cmd, cwd, 60000);
+    const r = await runCommand(cmd, cwd, 60000, ctx);
     return {
       success: r.exitCode === 0,
       output: r.stdout || r.stderr || "无 lint 问题",
@@ -503,7 +550,7 @@ export const typecheckTool: Tool = {
       cmd = 'mypy . 2>/dev/null || echo "no type checker configured"';
     }
 
-    const r = await runCommand(cmd, cwd, 60000);
+    const r = await runCommand(cmd, cwd, 60000, ctx);
     return {
       success: r.exitCode === 0,
       output: r.stdout || r.stderr || "无类型错误",

@@ -11,7 +11,7 @@
  * 通过 execSync 同步调用 git CLI，超时 30 秒。
  */
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import type { Tool } from "../types";
 
 /**
@@ -26,7 +26,9 @@ import type { Tool } from "../types";
  */
 function runGit(args: string[], workspacePath: string): string {
   try {
-    const result = execSync(`git ${args.join(" ")}`, {
+    // #173：execFileSync + 参数数组，不经 shell。旧实现把 args join 成一条字符串交给 shell，
+    // 于是 commit message / 文件名里的 `;`、`$(...)`、反引号会被当作命令执行（模型可控输入）。
+    const result = execFileSync("git", args, {
       cwd: workspacePath,
       encoding: "utf-8",
       timeout: 30000,
@@ -149,7 +151,7 @@ export const gitLogTool: Tool = {
  * git_commit - 创建 Git 提交（dangerous，需用户确认）。
  *
  * 提交前会先 `git add` 暂存目标文件（不传 files 则 `git add -A` 暂存全部）。
- * 提交信息中的双引号会转义，避免 shell 注入导致提交命令变形。
+ * 提交信息作为独立 argv 传给 git（#173 起不经 shell），无需也不应再做引号转义。
  */
 export const gitCommitTool: Tool = {
   definition: {
@@ -194,8 +196,8 @@ export const gitCommitTool: Tool = {
         return { success: false, output: "", error: addResult };
       }
     }
-    const escaped = message.replace(/"/g, '\\"');
-    const output = runGit(["commit", "-m", `"${escaped}"`], context.workspacePath);
+    // #173：不再手工加引号转义——参数直接进 execFileSync 的 argv，引号会被当字面量写进提交信息
+    const output = runGit(["commit", "-m", message], context.workspacePath);
     const success = !output.startsWith("Git 命令失败");
     return { success, output, error: success ? undefined : output };
   },

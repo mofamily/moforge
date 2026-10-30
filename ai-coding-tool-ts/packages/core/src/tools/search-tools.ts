@@ -15,6 +15,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { Tool, ToolContext, ToolResult } from "../types";
+import { WorkspaceAuthorizer } from "../security/workspace-auth";
 
 /**
  * 创建所有搜索工具
@@ -62,9 +63,17 @@ const grepTool: Tool = {
     const searchPath = (params.path as string) || ".";
 
     try {
-      // 注意边界：path.resolve(workspace, searchPath) 在 searchPath 为绝对路径时会直接采用该绝对路径，
-      // 从而可能越过 workspacePath 去搜索工作目录外的文件（grep 工具本身未做越权拦截，依赖上层约束）。
+      // 边界防护：将搜索路径解析到工作目录或经授权目录内，越界则拒绝（防止越过 workspacePath 搜索工作目录外文件）。
       const absolutePath = path.resolve(context.workspacePath, searchPath);
+      const auth = new WorkspaceAuthorizer(context.workspacePath, context.sessionId);
+      const verdict = auth.assertWithin(absolutePath);
+      if (!verdict.ok) {
+        return {
+          success: false,
+          output: "",
+          error: `路径越界: "${searchPath}" 不在工作目录或授权目录内 (请求绝对路径: ${verdict.requestedDir})`,
+        };
+      }
       const regex = new RegExp(pattern, "g");
 
       // 递归搜索文件
@@ -211,6 +220,15 @@ const globTool: Tool = {
 
     try {
       const absolutePath = path.resolve(context.workspacePath, searchPath);
+      const auth = new WorkspaceAuthorizer(context.workspacePath, context.sessionId);
+      const verdict = auth.assertWithin(absolutePath);
+      if (!verdict.ok) {
+        return {
+          success: false,
+          output: "",
+          error: `路径越界: "${searchPath}" 不在工作目录或授权目录内 (请求绝对路径: ${verdict.requestedDir})`,
+        };
+      }
       const results: string[] = [];
       const excludeDirs = new Set(["node_modules", ".git", "dist", "build", "target"]);
 

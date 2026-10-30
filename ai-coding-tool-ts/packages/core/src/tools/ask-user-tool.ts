@@ -33,23 +33,41 @@ export const askUserTool: Tool = {
         properties: {
           question: {
             type: "string",
-            description: "要向用户提出的问题（一句话，尽量具体、可直接回答）",
+            description: "单题模式的问题文本（不传 questions 时生效，退化为批量长度 1）",
           },
-          options: {
+          questions: {
             type: "array",
-            items: { type: "string" },
-            description: "可选项；提供时以按钮形式让用户点选，不提供则让用户自由录入",
+            description: "批量问题列表；提供则进入多题向导（1/N 翻页，F1），否则退化为单题",
+            items: {
+              type: "object",
+              properties: {
+                question: { type: "string", description: "该道题的文本" },
+                options: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "可选项；提供则该题以按钮形式让用户点选",
+                },
+                allowCustom: { type: "boolean", description: "提供选项时是否允许「其他」自由录入（默认 true）" },
+                inputType: { type: "string", enum: ["text", "password"], description: "自由录入形态：text 或 password" },
+                supplement: { type: "boolean", description: "标记为「补充信息（可选）」题" },
+              },
+              required: ["question"],
+            },
           },
           allowCustom: {
             type: "boolean",
-            description: "提供选项时是否再允许用户自由录入（默认允许）",
+            description: "退化单题时是否允许自由录入（默认允许）",
           },
           inputType: {
             type: "string",
-            description: "自由录入的呈现类型：text（默认）或 password（如密钥/口令）",
+            description: "退化单题时自由录入的呈现类型：text（默认）或 password",
+          },
+          supplement: {
+            type: "boolean",
+            description: "是否自动在末尾追加一道「补充信息（可选）」题（默认 true）",
           },
         },
-        required: ["question"],
+        required: [],
       },
     },
   },

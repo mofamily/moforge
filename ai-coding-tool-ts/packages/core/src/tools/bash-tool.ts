@@ -16,6 +16,9 @@
 import { spawn } from "child_process";
 import type { Tool, ToolContext, ToolResult } from "../types";
 import { evaluateBashSandbox, loadSandboxConfig } from "./sandbox";
+import { runInSandbox, backendAvailable } from "./sandbox-runner";
+import { validateCommand } from "../security/security-manager";
+import { guardBashCommand } from "../security/bash-path-guard";
 
 /**
  * 危险命令黑名单。
@@ -221,6 +224,8 @@ export const bashTool: Tool = {
   handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
     const command = params.command as string;
     const timeoutSec = (params.timeout as number) || 120;
+    // §18.6.1 H1：取取消信号，用于 kill 子进程（见下方 spawn 后的监听）
+    const signal = context.signal;
 
     // Always check blocked patterns first
     for (const pattern of BLOCKED_PATTERNS) {
@@ -233,20 +238,81 @@ export const bashTool: Tool = {
       }
     }
 
+    // 安全红线接线（#全量审查）：复用 security-manager.validateCommand 的权威危险命令判定，
+    // 补齐 BLOCKED_PATTERNS 漏拦的形态——尤其 SSH 隧道无空格变体（ssh -L8080:host）、
+    // rm -rf ~/* 、sudo / fdisk / mkfs 等。BLOCKED_PATTERNS 仍保留（覆盖 fork-bomb、
+    // wget|sh 等 security-manager 未列的形态），二者互补而非二选一。
+    const cmdCheck = validateCommand(command);
+    if (!cmdCheck.allowed) {
+      return {
+        success: false,
+        output: "",
+        error: cmdCheck.reason || "命令被安全策略拒绝",
+      };
+    }
+
     // P3 沙箱裁决：cwd 收监 + 网络出口白名单（静态危险模式已由上方 BLOCKED_PATTERNS 兜底）。
     // 命中沙箱约束直接拒绝，不执行命令。
     const cfg = loadSandboxConfig();
-    const verdict = evaluateBashSandbox(command, context.workspacePath, cfg);
+    const verdict = evaluateBashSandbox(command, context.workspacePath, cfg, context.sessionId);
     if (verdict.blocked) {
       return {
         success: false,
         output: "",
-        error: verdict.blockReason || "命令被沙箱策略拒绝",
+        error: verdict.blockReason || "命令被安全策略拒绝（policy 档为宿主策略校验，非 OS 隔离）",
+      };
+    }
+
+    // #169 路径围栏兜底：正常链路的越界授权已由 agent-loop 的 HITL 门（gateBashPath）在处理，
+    // 批准结果写入会话 allowlist 后这里会直接命中放行；此处再判一次，覆盖未过门的调用方
+    // （工具直连/子代理/测试），避免「绕过 agent-loop 就没围栏」。
+    const guard = guardBashCommand(command, context.workspacePath, context.sessionId);
+    if (!guard.ok) {
+      return {
+        success: false,
+        output: "",
+        error:
+          guard.kind === "protected"
+            ? `命令被安全策略拒绝：涉及受保护凭据路径 ${guard.path}（命中 ${guard.pattern}）。`
+            : `命令被安全策略拒绝：涉及工作目录外的路径 ${guard.path}，请先在授权卡中批准或设置 AI_TOOL_ALLOWED_DIRS。`,
       };
     }
 
     // 注：危险命令的用户确认已由 agent-loop 的 HITL 工具门（gateToolExecution）在 execute 前统一拦截，
     // 此处不再单独请求批准，避免双份审批逻辑（§4.6/§4.8）。
+
+    // 执行沙盒（功能 C）：按 executionMode 选择隔离后端。
+    // 默认 policy = 宿主直接跑 + sandbox.ts 策略约束（无需 Docker/VM，跨平台含 Windows）。
+    // docker / os 等隔离后端才进入本模块；不可用则明确报错（不静默退回，避免用户误以为已隔离）。
+    const mode = cfg.executionMode ?? "policy";
+    if (mode !== "policy") {
+      // backendAvailable 是 async：必须 await，否则 !Promise 恒为 false，本守卫永不生效（#168）。
+      if (!(await backendAvailable(mode))) {
+        const tip =
+          mode === "docker"
+            ? "请安装 Docker Desktop/WSL2，或设 AI_TOOL_SANDBOX_MODE=policy 退回宿主策略沙盒"
+            : mode === "os"
+              ? "os 沙盒后端当前仅 Linux(bubblewrap) 可用；Windows/macOS 请改用 policy 或 docker"
+              : `沙盒后端「${mode}」尚未实现`;
+        return {
+          success: false,
+          output: "",
+          error: `沙盒模式(${mode})不可用：${tip}`,
+        };
+      }
+      const res = await runInSandbox(command, context.workspacePath, {
+        mode,
+        timeoutSec,
+        maxOutputBytes: verdict.maxOutputBytes,
+        image: cfg.dockerImage,
+      });
+      return {
+        success: res.success,
+        output: res.output,
+        error: res.error,
+        metadata: res.exitCode == null ? undefined : { exitCode: res.exitCode },
+      };
+    }
 
     return new Promise((resolve) => {
       let output = "";
@@ -267,8 +333,25 @@ export const bashTool: Tool = {
         shell: true, // 通过 shell 执行（支持管道、重定向等）
         cwd: verdict.effectiveCwd, // 在项目目录中执行（已被沙箱收监到工作目录根）
         env: process.env, // 继承当前环境变量
-        timeout: timeoutSec * 1000, // 超时（毫秒）
+        // #27 修复：移除 spawn 自带的 timeout 选项，避免与下方手动 setTimeout 形成「双超时」竞态。
+        // 原实现中 spawn 的 timeout 与手动 setTimeout 都在 timeoutSec*1000 触发：spawn 超时杀进程后可能先触发
+        // 'close'（code 为 null、timedOut 尚未置位 → 误判为 success:false 且 output/error 全空丢失），
+        // 或触发 'error'（被当作普通启动失败，吞掉「超时」语义与已收集的部分输出）。统一由手动 setTimeout 兜底，
+        // 超时信息明确为「命令执行超时 (N 秒)」且保留已收集的部分输出。
       });
+      // §18.6.1 H1：监听取消信号，用户中断 / cancel() / agent-loop 超时均会 abort，
+      // 立即 kill 子进程并结束 Promise，避免 shell 子进程在后台继续运行（资源泄漏 / 越权执行）。
+      const onAbort = () => {
+        if (!child.killed) child.kill("SIGKILL");
+        if (!timedOut) {
+          resolve({
+            success: false,
+            output: output.trim(),
+            error: "命令已被取消（用户中断 / 超时）",
+          });
+        }
+      };
+      signal?.addEventListener("abort", onAbort);
 
       // 收集标准输出
       child.stdout.on("data", (data: Buffer) => {
@@ -288,6 +371,7 @@ export const bashTool: Tool = {
 
       // 进程结束
       child.on("close", (code) => {
+        signal?.removeEventListener("abort", onAbort);
         if (timedOut) return;
 
         const result: string[] = [];
@@ -303,6 +387,8 @@ export const bashTool: Tool = {
 
       // 处理错误（进程无法启动等）
       child.on("error", (err) => {
+        // #27 修复：若已判定超时（手动 setTimeout 已 kill 并 resolve），忽略 kill 触发的 error 事件，避免二次 resolve 覆盖超时结果。
+        if (timedOut) return;
         resolve({
           success: false,
           output: "",

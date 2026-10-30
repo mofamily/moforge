@@ -11,7 +11,14 @@
 
 import type { Tool, ToolContext, ToolResult } from "../types";
 import { RagService } from "../rag/rag-service";
+import * as path from "path";
+import { WorkspaceAuthorizer } from "../security/workspace-auth";
 
+/**
+ * 创建 rag_search 语义搜索工具：把 RagService.search 封装为 Agent 可调用的 Tool。
+ * @param ragService 已初始化的 RAG 服务（需先用 rag_index 建索引）
+ * @returns 语义搜索 Tool（riskLevel='safe'，无需人工批准）
+ */
 export function createRagTool(ragService: RagService): Tool {
   return {
     definition: {
@@ -57,9 +64,10 @@ export function createRagTool(ragService: RagService): Tool {
       }
 
       try {
-        // 注意：definition.parameters 中声明的 fileTypes（按文件类型过滤）当前并未在此处转发给 ragService.search，
-        // 这里第三参传的是空对象 {}，即 fileTypes 目前仅作为 schema 占位、暂未生效。
-        const results = await ragService.search(query, topK, {});
+        // G2 修复：把 definition 中声明的 fileTypes 透传给 search（按文件类型过滤），此前第三参恒传 {} 未生效
+        const results = await ragService.search(query, topK, {
+          fileTypes: (params.fileTypes as string[]) || [],
+        });
 
         if (results.length === 0) {
           return {
@@ -68,14 +76,14 @@ export function createRagTool(ragService: RagService): Tool {
           };
         }
 
-        const lines = results.map(
-          (r, i) =>
-            `[${i + 1}] ${r.filePath}:${r.startLine}-${r.endLine} (${(r.score * 100).toFixed(1)}%)`,
-        );
+        const lines = results.map((r, i) => {
+          const head = `[${i + 1}] ${r.filePath}:${r.startLine}-${r.endLine} (${(r.score * 100).toFixed(1)}%)`;
+          return r.content ? `${head}\n${r.content}` : head;
+        });
 
         return {
           success: true,
-          output: `找到 ${results.length} 个语义相关结果:\n\n${lines.join("\n")}\n\n使用 read_file 查看具体内容。`,
+          output: `找到 ${results.length} 个语义相关结果:\n\n${lines.join("\n\n")}`,
         };
       } catch (err) {
         return {
@@ -118,9 +126,23 @@ export function createRagIndexTool(ragService: RagService): Tool {
     requiresApproval: false,
     handler: async (
       params: Record<string, unknown>,
-      _context: ToolContext,
+      context: ToolContext,
     ): Promise<ToolResult> => {
       const directory = (params.directory as string) || ".";
+      // #175：索引 = 读取目录内容 **并把它发给远端 embedding 服务**，因此「工作区外只读」
+      // 这条默认规则不足以放行它——越界目录必须经用户授权（AI_TOOL_ALLOWED_DIRS 或授权卡），
+      // 否则一次 rag_index 就能把 ~/.ssh 之类的内容外送。
+      const targetAbs = path.resolve(context.workspacePath, directory);
+      const auth = new WorkspaceAuthorizer(context.workspacePath, context.sessionId);
+      if (!auth.isAuthorized(targetAbs)) {
+        return {
+          success: false,
+          output: "",
+          error:
+            `索引目录越界被拒绝：${targetAbs} 不在工作目录或授权目录内。` +
+            `索引会把文件内容发送到 embedding 服务，如确需索引请显式授权该目录（AI_TOOL_ALLOWED_DIRS）。`,
+        };
+      }
 
       try {
         const stats = await ragService.indexDirectory(directory, {});
