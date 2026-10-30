@@ -1,3 +1,8 @@
+/**
+ * Activity。
+ *
+ * 导出符号：useActivityStore。
+ */
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { loadActivity, saveActivity, loadRoundSummaries } from "../composables/traceStore";
@@ -16,69 +21,25 @@ import { loadActivity, saveActivity, loadRoundSummaries } from "../composables/t
  * 按 assistant 消息 id 归类，故同一会话里多轮对话各自的执行流互不干扰；
  * 切换会话时由调用方 reset() 清空（消息 id 全局唯一，残留不会串台）。
  */
+import type { SegStatus, SegText, SegThinking, SegMeta, SegTool, SegFile, SegAsk, AskQView, AskAView, ExecSeg } from "./activity-types";
+export type { SegStatus, SegText, SegThinking, SegMeta, SegTool, SegFile, SegAsk, AskQView, AskAView, ExecSeg } from "./activity-types";
 
 /** 执行段状态：运行中 / 完成 / 失败 / 待授权 / 已拒绝（用户拒绝执行工具） */
-export type SegStatus = "running" | "done" | "error" | "awaiting" | "rejected";
 
 /** 文本段：agent 输出的正文/叙述（流式累积，遇工具调用即封口） */
-export interface SegText {
-  kind: "text";
-  text: string;
-  /** 仍在流式输出中（用于展示光标/占位） */
-  streaming?: boolean;
-}
 
 /** 思考段：真实 LLM 推理流（reasoning_content） */
-export interface SegThinking {
-  kind: "thinking";
-  text: string;
-}
 
 /** 元信息段：检索上下文 / 已规划 / 步骤状态等轻量行 */
-export interface SegMeta {
-  kind: "meta";
-  /** 稳定 id（同一语义复用时覆盖，如 context / planning / step:<id>） */
-  id: string;
-  tag: "context" | "plan" | "step";
-  label: string;
-  target?: string;
-  status?: SegStatus;
-}
 
 /** 工具段：一次工具调用（人话动作 + 目标 + 状态 + 可展开的入参/结果） */
-export interface SegTool {
-  kind: "tool";
-  id: string;
-  /** 原始工具名（bash / read_file …），用于右上角小标 */
-  toolName: string;
-  /** 人话动作（读取文件 / 运行命令 / 写入文件 …） */
-  label: string;
-  /** 操作目标（文件路径 / 命令 / 查询词，已截断） */
-  target: string;
-  status: SegStatus;
-  /** 入参 JSON 文本 */
-  input?: string;
-  /** 成功输出 */
-  output?: string;
-  /** 失败原因 */
-  error?: string;
-  /** 本段开始时刻（epoch ms，仅运行中的工具段记录）：供「运行中 · 12s」耗时展示 */
-  startedAt?: number;
-}
 
 /** 文件改动段：可展开 Inline Diff */
-export interface SegFile {
-  kind: "file";
-  path: string;
-  operation: string;
-  additions?: number;
-  deletions?: number;
-  diff?: string;
-  oldContent?: string;
-  newContent?: string;
-}
 
-export type ExecSeg = SegText | SegThinking | SegMeta | SegTool | SegFile;
+/** 提问段（#47）：Agent 向用户提问 + 用户回答的内联回显（执行流一等公民，替代末尾卡片） */
+/** 提问段中的单题视图 */
+/** 提问段中的单题回答视图 */
+
 
 export const useActivityStore = defineStore("activity", () => {
   /**
@@ -112,24 +73,31 @@ export const useActivityStore = defineStore("activity", () => {
 
   /**
    * 追加一段正文文本：尾部若已是文本段则并入（流式累积），
-   * 否则新建文本段——这样「工具调用之后的文本」自然成为新段，实现交错。
+   * 否则新建文本段——「工具调用之后的文本」因此成为新段，实现交错。
+   *
+   * #185：新段默认 channel=answer（候选正文）。一旦其后出现工具/文件/思考/提问等过程事件，
+   * 由 `demoteText` 把这段翻成 process 移入执行过程区；本轮最后一个文本段保持 answer。
    */
-  function appendText(messageId: string, chunk: string) {
+  function appendText(messageId: string, chunk: string, final = false) {
     if (!chunk) return;
+    // #20 修复：final 文本（一次性完整文本）到达前，先封口前一个仍在流式的文本段，
+    // 否则旧 streaming 段的光标会残留在新段之前，造成「光标不收口」。
+    if (final) closeText(messageId);
     const list = ensure(messageId);
     const last = list[list.length - 1];
-    if (last && last.kind === "text") {
+    const wantStreaming = !final;
+    // 一次性完整文本（final）不入流式通道：与尾部流式段不合并，直接落为非流式段（不渲染光标）
+    if (last && last.kind === "text" && last.streaming === wantStreaming) {
       last.text += chunk;
-      last.streaming = true;
     } else {
-      list.push({ kind: "text", text: chunk, streaming: true });
+      list.push({ kind: "text", text: chunk, streaming: wantStreaming, channel: "answer" });
     }
   }
 
   /** 追加思考流：尾部若已是思考段则并入，否则新建 */
   function appendThinking(messageId: string, chunk: string) {
     if (!chunk) return;
-    closeText(messageId);
+    demoteText(messageId);
     const list = ensure(messageId);
     const last = list[list.length - 1];
     if (last && last.kind === "thinking") {
@@ -153,9 +121,29 @@ export const useActivityStore = defineStore("activity", () => {
     }
   }
 
+  /**
+   * #185：封口并降级为过程旁白。
+   *
+   * 此前 `pushTool` 直接 `closeText` —— 正文被工具事件切成多块，跨块的表格/列表摊成两段
+   * （用户反馈「带表格的长报告被切成两段」）。现在改为：文本段本身不拆，只把「其后还有过程事件」
+   * 这件事记进 channel，渲染层据此把它移入执行过程区；真正交付给用户的结论段保持 answer。
+   */
+  function demoteText(messageId: string) {
+    const list = get(messageId);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const seg = list[i];
+      if (seg.kind === "text") {
+        seg.streaming = false;
+        seg.channel = "process";
+        break;
+      }
+      if (seg.kind !== "thinking") break;
+    }
+  }
+
   /** 插入或更新一个工具段（同 id 覆盖，兼容「授权二次触发 tool_start」） */
   function pushTool(messageId: string, seg: SegTool) {
-    closeText(messageId);
+    demoteText(messageId);
     // 运行中的工具段记录起始时刻（仅首次），供对话区展示「运行中 · 12s」耗时（对标 Qoder）
     if (seg.status === "running" && !seg.startedAt) seg.startedAt = Date.now();
     const list = ensure(messageId);
@@ -175,6 +163,9 @@ export const useActivityStore = defineStore("activity", () => {
 
   /** 按稳定 id 写入/更新元信息段（context / planning / step:<id>） */
   function upsertMeta(messageId: string, seg: SegMeta) {
+    // #188 回归修复：元信息**不**触发正文降级。
+    // progress / heartbeat 也走这里（前端每 N 秒一次），若在此 demoteText，
+    // 正文会被心跳反复打断、丢进已折叠的过程区 —— 只有工具/文件/提问/思考才是真正的「过程事件」。
     const list = ensure(messageId);
     const idx = list.findIndex((s) => s.kind === "meta" && s.id === seg.id);
     if (idx >= 0) {
@@ -187,8 +178,26 @@ export const useActivityStore = defineStore("activity", () => {
 
   /** 追加文件改动段（封口尾部文本后插入，保证顺序） */
   function pushFile(messageId: string, seg: SegFile) {
-    closeText(messageId);
+    demoteText(messageId);
     ensure(messageId).push(seg);
+  }
+
+  /** #47：本轮执行流内落「向用户提问」段（status=asked），回答后由 updateAsk 原地展开 */
+  function pushAsk(messageId: string, seg: SegAsk) {
+    demoteText(messageId);
+    const list = ensure(messageId);
+    const idx = list.findIndex((s) => s.kind === "ask" && s.id === seg.id);
+    if (idx >= 0) list[idx] = seg;
+    else list.push(seg);
+  }
+
+  /** #47：把批量回答写回对应的「向用户提问」段（status=answered + answers） */
+  function updateAsk(messageId: string, id: string, patch: Partial<SegAsk>) {
+    if (!id) return;
+    const target = get(messageId).find(
+      (s): s is SegAsk => s.kind === "ask" && s.id === id,
+    );
+    if (target) Object.assign(target, patch);
   }
 
   /**
@@ -197,7 +206,7 @@ export const useActivityStore = defineStore("activity", () => {
    * - 工具段：running/awaiting → done（出错时 error）；
    * - 元信息段：running → done/error；
    * - 特别地，纯「规划占位」(`planning` 且仍无 target，未被 `task_plan` 升级为「已规划 N 步」)
-   *   在成功终态时直接移除，避免「已完成还在思考」的观感。
+   *   在成功/失败终态时都直接移除，避免「已完成/出错却还挂着『任务解析中』」的观感（#97）。
    */
   function finalizeStream(
     messageId: string,
@@ -205,7 +214,17 @@ export const useActivityStore = defineStore("activity", () => {
     sessionId?: string,
   ) {
     const list = get(messageId);
-    if (!list.length) return;
+    // #40：空执行流也必须走完落库。纯文本问答轮（无工具/思考段）本就可能没有段，
+    // 早期 `if (!list.length) return;` 会让这类轮次永远不落库 → 刷新后该轮无执行流，
+    // 前端回退到 MessageBubbleV2 且（若 streaming 残留）卡在「正在生成…」。
+    // 这里改为：空流同样写一条空数组落库（语义 = 该轮已终结、无执行段），使终态可回放。
+    if (!list.length) {
+      streams.value[messageId] = [];
+      if (sessionId) {
+        void saveActivity(sessionId, messageId, []);
+      }
+      return;
+    }
     for (const seg of list) {
       if (seg.kind === "text") {
         seg.streaming = false;
@@ -221,9 +240,10 @@ export const useActivityStore = defineStore("activity", () => {
         }
       }
     }
-    // 移除纯规划占位（planning 且仍无 target）：成功终态时直接消失
+    // 移除纯规划占位（planning 且仍无 target）：成功或失败终态都直接消失，
+    // 避免出错/死亡运行轮次仍残留一条「任务解析中」步骤（#97）。
     const final = list.filter(
-      (s) => !(s.kind === "meta" && s.id === "planning" && outcome === "done" && !s.target),
+      (s) => !(s.kind === "meta" && s.id === "planning" && !s.target),
     );
     streams.value[messageId] = final;
     // 能力 B-2：轮次终态收敛即落库（替代原 localStorage 方案）。
@@ -259,7 +279,33 @@ export const useActivityStore = defineStore("activity", () => {
       const task = useTaskStore();
       for (const [messageId, summary] of Object.entries(summaries)) {
         if (summary && typeof summary === "object") {
-          task.setRoundSummary(messageId, summary as never);
+          const s = summary as any;
+          // #90：刷新回放的「本轮总结」若残留 pending（DB 曾落过「生成中」骨架占位），
+          // 其 LLM 早已不会续填，必须剥离 pending，否则 TaskSummaryCard 永久渲染「生成中」骨架。
+          // 纯骨架（无 overview/sections 实质内容）→ 直接丢弃，避免对话区永驻「正在汇总本轮结果…」。
+          if (s.pending === true) {
+            const hasContent =
+              (typeof s.overview === "string" && s.overview.trim().length > 0) ||
+              (Array.isArray(s.sections) && s.sections.length > 0);
+            if (!hasContent) continue;
+            delete s.pending;
+          }
+          // #94：若回放的总结 stats 为空（LLM 超时落库的空兜底），用本轮回放的执行流段真实重算工具次数，
+          // 避免刷新后「本轮执行」卡片恒显 0 次（用户反馈）。仅修正计数，不动 overview/sections。
+          if (s.stats && s.stats.total === 0) {
+            const segs = streams.value[messageId] || [];
+            const toolSegs = segs.filter((x: any) => x.kind === "tool");
+            if (toolSegs.length > 0) {
+              const failedSegs = toolSegs.filter((x: any) => x.status === "error" || x.status === "rejected");
+              s.stats = {
+                total: toolSegs.length,
+                done: toolSegs.length - failedSegs.length,
+                failed: failedSegs.length,
+                skipped: 0,
+              };
+            }
+          }
+          task.setRoundSummary(messageId, s as never);
         }
       }
     } catch {
@@ -281,6 +327,9 @@ export const useActivityStore = defineStore("activity", () => {
     updateTool,
     upsertMeta,
     pushFile,
+    pushAsk,
+    updateAsk,
     finalizeStream,
   };
 });
+

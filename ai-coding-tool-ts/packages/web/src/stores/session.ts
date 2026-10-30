@@ -1,3 +1,8 @@
+/**
+ * Session。
+ *
+ * 导出符号：useSessionStore。
+ */
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { sessionApi, type SessionInfo } from "../api/session";
@@ -75,6 +80,11 @@ export const useSessionStore = defineStore("session", () => {
         const { useTaskStore } = await import("../stores/task");
         const taskStore = useTaskStore();
         const snap = await chatApi.getTaskState(sessionId);
+        // §3.1：同步服务端队列策略到队列 store（供 MessageQueuePanel 策略选择器初始化）
+        try {
+          const { useMessageQueueStore } = await import("../stores/messageQueue");
+          useMessageQueueStore().syncServerPolicy(sessionId, snap.queuePolicy ?? "serial");
+        } catch { /* 非关键 */ }
         if (snap.plan) {
           for (const s of snap.steps) {
             taskStore.updateStep(s.id, s.status, s.result_summary || undefined, s.result_summary || undefined);
@@ -115,6 +125,12 @@ export const useSessionStore = defineStore("session", () => {
       const { useChatStore } = await import("../stores/chat");
       const chatStore = useChatStore();
       const timelineStore = useTimelineStore();
+      // #90：进入会话先从「非运行」基线起步，避免上一会话残留的 running/streaming 态
+      // 在刷新重进 / 会话切换时误显「对话中 / 生成中」扫光条（spa 内切换尤甚）。
+      agent.setRunning(false);
+      chatStore.setStreaming(false);
+      // #上下文持久化：切会话先复位用量（防上一会话串显），下方快照返回后再回放该会话最近一次占用
+      agent.hydrateContextUsage(null);
       await chatStore.loadMessages(id);
 
       const { useTaskStore } = await import("../stores/task");
@@ -122,6 +138,18 @@ export const useSessionStore = defineStore("session", () => {
       const taskStore = useTaskStore();
       try {
         const snapshot = await chatApi.getTaskState(id);
+        // #94-修正：依据后端权威运行态快照决定初始「运行态」展示。
+        // 真在后台运行的会话（snapshot.isRunning）切回/刷新即显示「Agent 运行中」；
+        // 已完成会话保持「就绪」，不再闪转圈（用户反馈：切换会话应按后端真实运行态展示，
+        // 而非惰性等待首个活动事件才点亮）。
+        agent.setRunning(!!snapshot.isRunning);
+        // #上下文持久化：回放该会话最近一次上下文占用快照（修「切回会话显示 0 / 窗口上限」）
+        if (snapshot.lastContextUsage) agent.hydrateContextUsage(snapshot.lastContextUsage);
+        // §3.1：同步服务端队列策略到队列 store（切会话时初始化策略选择器）
+        try {
+          const { useMessageQueueStore } = await import("../stores/messageQueue");
+          useMessageQueueStore().syncServerPolicy(id, snapshot.queuePolicy ?? "serial");
+        } catch { /* 非关键 */ }
         if (snapshot.plan) {
           taskStore.hydratePlan(
             { planId: snapshot.plan.id, status: snapshot.plan.status },
@@ -132,7 +160,10 @@ export const useSessionStore = defineStore("session", () => {
               status: s.status,
               safety: s.safety,
               complexity: s.complexity,
-              dependencies: s.dependencies_json ? JSON.parse(s.dependencies_json) : [],
+              // #50 防御：快照字段损坏（非法 JSON）时降级为空依赖，不让整条会话恢复失败
+              dependencies: s.dependencies_json
+                ? (() => { try { const d = JSON.parse(s.dependencies_json); return Array.isArray(d) ? d : []; } catch { return []; } })()
+                : [],
               detail: s.result_summary || undefined,
               result: s.result_summary || undefined,
               parentStepId: s.parent_step_id ?? undefined,
