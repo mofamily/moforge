@@ -1,7 +1,19 @@
 import { createApp } from "./app.js";
 import { authRequired } from "./auth.js";
+import { logger } from "./logger.js";
 
 /** 服务监听端口，可由环境变量 PORT 覆盖，默认 3001。强制为 number（http.listen 类型要求）。 */
+process.on("uncaughtException", (err) => {
+  // #126：EPIPE（stdout/stderr 管道断开，如 dev:web 终端被关闭但进程残留）——logger 已熔断
+  // console 输出（仅文件），此处若再 logger.error 会把异常再写回已断管道形成每毫秒风暴、
+  // 淹没事件循环导致所有 HTTP 超时（2026-10-13 实锤）。静默返回，进程继续正常服务。
+  if ((err as NodeJS.ErrnoException)?.code === "EPIPE") return;
+  logger.error("fatal", "未捕获的异常，进程可能不稳定", err);
+});
+process.on("unhandledRejection", (reason) => {
+  logger.error("fatal", "未处理的 Promise 拒绝", reason);
+});
+
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3001;
 /**
  * 监听地址，可由环境变量 HOST 覆盖。
@@ -15,9 +27,9 @@ const { httpServer } = createApp();
 
 httpServer.listen(PORT, HOST, () => {
   const scheme = authRequired ? "（已启用 AUTH_TOKEN 鉴权）" : "（默认仅本机，未启用鉴权）";
-  console.log(`[AI Tool Web Server] running on http://${HOST}:${PORT} ${scheme}`);
-  console.log(`[AI Tool Web Server] WebSocket ready on ws://${HOST}:${PORT}`);
+  logger.info("server", `running on http://${HOST}:${PORT} ${scheme}`);
+  logger.info("server", `WebSocket ready on ws://${HOST}:${PORT}`);
   if (HOST === "127.0.0.1") {
-    console.log(`[AI Tool Web Server] 仅绑定本机回环，外部不可达。跨机访问请设置 HOST=0.0.0.0 并配置 AUTH_TOKEN。`);
+    logger.info("server", "仅绑定本机回环，外部不可达。跨机访问请设置 HOST=0.0.0.0 并配置 AUTH_TOKEN。");
   }
 });

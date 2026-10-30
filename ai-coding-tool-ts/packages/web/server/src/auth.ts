@@ -1,5 +1,11 @@
+/**
+ * Auth。
+ *
+ * 导出符号：authRequired, tokenValid, authMiddleware, verifyWsToken。
+ */
 import type { Request, Response, NextFunction } from "express";
 import type { IncomingMessage } from "http";
+import { timingSafeEqual } from "node:crypto";
 import { logger } from "./logger.js";
 
 /**
@@ -37,6 +43,24 @@ function extractToken(req: { headers: Record<string, any>; url?: string }): stri
   }
 }
 
+/**
+ * P2-6：恒定时间比较令牌，避免时序侧信道泄露令牌前缀匹配情况。
+ * 长度不一致直接判 false（不进入 timingSafeEqual，规避长度引发的异常）。
+ */
+function safeTokenEqual(t: string | null): boolean {
+  if (!t) return false;
+  const a = Buffer.from(t);
+  const b = Buffer.from(AUTH_TOKEN);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/** 供路由层（如 /api/config/secrets）显式校验：已配置令牌且本次请求携带合法令牌。 */
+export function tokenValid(req: Request): boolean {
+  const t = extractToken(req);
+  return safeTokenEqual(t);
+}
+
 /** Express 中间件：未配置令牌直接放行；配置了则校验 Bearer/查询令牌。 */
 export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
   // 存活探针始终开放，便于健康检查/容器探活
@@ -44,7 +68,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
   if (!authRequired) return next();
 
   const t = extractToken(req);
-  if (t && t === AUTH_TOKEN) return next();
+  if (t && safeTokenEqual(t)) return next();
 
   logger.warn("auth", `拒绝未授权请求 ${req.method} ${req.path}`);
   res.status(401).json({ error: "未授权：缺少或无效的访问令牌（token）" });
@@ -54,7 +78,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
 export function verifyWsToken(req: IncomingMessage): boolean {
   if (!authRequired) return true;
   const t = extractToken(req);
-  const ok = !!t && t === AUTH_TOKEN;
+  const ok = !!t && safeTokenEqual(t);
   if (!ok) logger.warn("auth", `拒绝未授权 WS 升级 ${req.url}`);
   return ok;
 }

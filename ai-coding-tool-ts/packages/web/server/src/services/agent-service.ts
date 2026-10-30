@@ -1,11 +1,25 @@
+/**
+ * Agent service。
+ *
+ * 导出符号：cosineSimilarity, mapContextUsage, mapContextHint, AgentService, agentService。
+ */
 import { EventEmitter } from "events";
 import type { WSMessage } from "../types/index.js";
 // 静态类型导入（core 已 build 出 dist + .d.ts，web 通过 workspace 软链解析；仅类型，运行时不强依赖）
 import type { TaskStep, PlanStep, TaskPlanStep, TaskSummary } from "@ai-tool/core";
 // Agent 注册表（§3.1）：按目录索引 AgentLoop，替代散落的 new AgentLoop / sessionAgents Map
 import { SingleAgentRegistry, normalizeProjectPath } from "@ai-tool/core";
+import { logger } from "../logger.js";
+import { loadConfig, saveConfig } from "../routes/config.js";
 
 /** planner 的 TaskStep.safety.level('safe'|'caution'|'danger') → PlanStep.safety('safe'|'risky'|'dangerous') */
+import type { ContextInfoMeta, AttachmentMeta, StoredMessage, RunAgentConfig, QueuePolicy } from "./agent-service-types";
+export type { ContextInfoMeta, AttachmentMeta, StoredMessage, RunAgentConfig, QueuePolicy } from "./agent-service-types";
+/**
+ * 将 planner 的 TaskStep.safety.level('safe'|'caution'|'danger') 归一为 PlanStep.safety('safe'|'risky'|'dangerous')。
+ * @param level TaskStep 安全等级字符串
+ * @returns PlanStep 安全等级
+ */
 function toPlanSafety(level?: string): 'safe' | 'risky' | 'dangerous' {
   const l = (level || 'safe').toLowerCase();
   return l.includes('danger') ? 'dangerous' : l.includes('caution') || l.includes('risky') ? 'risky' : 'safe';
@@ -51,7 +65,7 @@ let AutoConfirmGate: any = null;
 let Evaluator: any = null;
 let RagService: any = null;
 let OpenAIEmbeddingProvider: any = null;
-let configStore: any = null;
+let OllamaEmbeddingProvider: any = null;
 let LLM_PROVIDERS: any = null;
 let getSessionManagerFn: any = null;
 let bashTool: any = null;
@@ -69,7 +83,8 @@ async function loadCore() {
   ToolRegistry = core.ToolRegistry;
   RagService = core.RagService;
   OpenAIEmbeddingProvider = core.OpenAIEmbeddingProvider;
-  configStore = core.configStore;
+  // OllamaEmbeddingProvider 为 #77 Phase1 新增导出，dist 未重建前类型中不存在，走 any 边界（与 anyCore 一致）
+  OllamaEmbeddingProvider = (core as any).OllamaEmbeddingProvider;
   LLM_PROVIDERS = core.LLM_PROVIDERS;
   getSessionManagerFn = core.getSessionManager;
   bashTool = core.bashTool;
@@ -104,15 +119,20 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-/** context_info 事件的元数据（来自 core ContextComposer.compose().metadata）。 */
-export interface ContextInfoMeta {
-  /** 语义化 token 拆解（recentMessages/memoryTurns/systemPrompt/topicSummaries/total…） */
-  tokenBreakdown?: Record<string, number>;
-  /** 本次召回的历史轮次 id 列表 */
-  turnsRetrieved?: number[];
-  /** 本次引用到的话题 id 列表 */
-  topicsReferenced?: string[];
+// #103 续：在途 run 状态上报硬上限——超过此时长仍不落定（如 LLM 流挂死导致 guardedRun 悬置）
+// 不再对外报「运行中」，防止前端每次打开该会话都进入「加载中 → 已结束」假运行窗口。仅影响报告口径，不强行中止 core 循环。
+const RUN_ZOMBIE_IDLE_MS = 10 * 60 * 1000;
+
+/** #107：planner 安全词表（safe/caution/danger，另有遗留 moderate）→ DB CHECK 词表（safe/risky/dangerous）。
+ * agent-loop 运行路径已做 moderate→risky 归一；落库前不归一会导致单步违规令整批 steps 事务回滚（36 步全灭、计划空挂 running）。 */
+function normalizePlanSafety(level: unknown): "safe" | "risky" | "dangerous" {
+  const v = String(level || "").toLowerCase();
+  if (v === "danger" || v === "dangerous" || v === "high") return "dangerous";
+  if (v === "caution" || v === "moderate" || v === "medium" || v === "risky") return "risky";
+  return "safe";
 }
+
+/** context_info 事件的元数据（来自 core ContextComposer.compose().metadata）。 */
 
 /**
  * 将 core 的 context_info 元数据映射为前端用量面板的 token 分类（P2-7）。
@@ -129,6 +149,9 @@ export function mapContextUsage(meta: ContextInfoMeta) {
     totalTokens: tb.total || 0,
     retrievedTurns: (meta.turnsRetrieved?.length) || 0,
     topics: meta.topicsReferenced || [],
+    // #58:实测用量与校准状态透传（undefined 时 JSON 序列化自动省略，前端按估算口径兜底）
+    measured: meta.measured,
+    calibration: meta.calibration,
   };
 }
 
@@ -145,28 +168,9 @@ export function mapContextHint(meta: ContextInfoMeta) {
   };
 }
 
+/** 多模态附件（图片/视频/音频）在消息中的引用元数据，供历史回放渲染缩略图。 */
+
 /** 持久化到会话中的一条消息（含工具调用与结果），是 Agent 与对话历史的统一载体。 */
-export interface StoredMessage {
-  /** 消息唯一 ID */
-  id: string;
-  /** 角色：用户 / 助手 / 系统 / 工具 */
-  role: "user" | "assistant" | "system" | "tool";
-  /** 文本内容 */
-  content: string;
-  /** 助手消息附带的工具调用（OpenAI 格式） */
-  toolCalls?: { id: string; function: { name: string; arguments: string } }[];
-  /** 工具执行结果列表，按步骤关联 */
-  toolResults?: {
-    toolCallId?: string;
-    name: string;
-    result: { success: boolean; output?: string; error?: string };
-    stepId?: string;
-    stepTitle?: string;
-    stepIndex?: number;
-  }[];
-  /** 时间戳（毫秒） */
-  timestamp: number;
-}
 
 /**
  * 生成配置的缓存键：仅取会影响 Provider 实例的字段
@@ -194,6 +198,11 @@ function providerCacheKey(config: {
   return `${config.providerId}-${config.model}-${shortHash(config.apiKey)}-${shortHash(config.baseURL)}`;
 }
 
+/**
+ * 生成运行配置的稳定指纹键：拼接 providerId|model|baseURL|apiKey 哈希|执行模式，用于缓存/去重判定。
+ * @param config 运行配置（providerId / apiKey / model / baseURL / execution）
+ * @returns 配置指纹字符串
+ */
 function makeConfigKey(config: {
   providerId: string;
   apiKey: string;
@@ -266,37 +275,58 @@ function hasActionIntent(message: string | any[]): boolean {
  * 抽成具名类型：此前 runAgent / guardedRun / QueuedRun 三处各写一份内联字面量，
  * 新增字段极易漏改（本次 permissionPreset / supervision 就属于这类"透传断链"重灾区）。
  */
-export interface RunAgentConfig {
-  providerId: string;
-  apiKey: string;
-  model: string;
-  baseURL: string;
-  maxTurns: number;
-  toolTimeout: number;
-  maxContextTokens?: number;
-  projectPath?: string;
-  execution?: {
-    mode?: "auto" | "direct" | "plan";
-  };
-  /** §4.8.1 权限档位：autonomous / balanced / cautious / strict（默认 balanced） */
-  permissionPreset?: string;
-  /** §4.8 监督粒度：off / step / risky-only / full（默认 step） */
-  supervision?: string;
-  /** §4.8 各命令细项覆盖：命令名 → allow/deny/ask（覆盖档位裁决，硬底线不受影响） */
-  toolPermissions?: Record<string, "allow" | "deny" | "ask">;
-  /** 前端发送时生成的 assistant 消息 id（权威主键）：服务端落库复用，刷新回放时执行流 key 与消息 id 对齐 */
-  assistantId?: string;
-}
 
-/** RES-4：同会话在途时排队的待执行消息（串行执行，避免并发消息静默丢弃）。 */
-interface QueuedRun {
+/** RES-4：同会话在途时排队的待执行消息（按队列策略串行/优先级/丢弃/拒绝，避免并发消息静默丢弃）。 */
+/** §3.1 队列策略枚举：serial=FIFO / drop_oldest=满则丢最早 / priority=按优先级 / reject=满则拒绝。 */
+/** 每会话队列配置（策略 + 容量上限）。 */
+interface SessionQueueConfig {
+  policy: QueuePolicy;
+  maxQueue: number;
+}
+/** 队列中的元素（在 RES-4 的 QueuedRun 基础上补 priority / enqueuedAt，支撑优先级出队与 L1 去重）。 */
+interface QueueItem {
   message: string | { type: string; text?: string; image_url?: { url: string } }[];
   config: RunAgentConfig;
+  /** 优先级（数值越大越先出队）；默认 0 */
+  priority: number;
+  /** 入队时间戳（同优先级按先入先出） */
+  enqueuedAt: number;
+}
+
+/**
+ * #117：回退到对话 Provider 时各渠道的默认 embedding 模型。
+ * 此前回退分支盲用 text-embedding-3-small，在 qwen/dashscope 渠道必然 404（静默失败）→ 召回恒 0。
+ */
+const FALLBACK_EMBED_MODEL: Record<string, string> = {
+  qwen: "text-embedding-v3",
+  zhipu: "embedding-3",
+  openai: "text-embedding-3-small",
+  _default: "text-embedding-3-small",
+};
+/** #120：各默认向量模型的输出维度（随渠道自动同步时使用）。 */
+const FALLBACK_EMBED_DIM: Record<string, number> = {
+  "text-embedding-v3": 1024,
+  "embedding-3": 2048,
+  "text-embedding-3-small": 1536,
+};
+/**
+ * #121-e：判断是否为「可作为真实凭据使用」的 Key——非空且非掩码（掩码格式 "***"/"****xxxx"，
+ * 与 routes/config 的 isMaskedKey 同口径）。历史写盘事故可能把掩码固化进磁盘，
+ * 自动配置/回退判定必须把掩码视为「无 Key」，否则假 Key 会阻断自动配置并静默 401。
+ */
+function isRealEmbedKey(k: unknown): boolean {
+  const v = String(k || "").trim();
+  if (!v) return false;
+  if (v === "***" || v === "ollama") return false;
+  if (v.startsWith("****")) return false;
+  return true;
 }
 
 export class AgentService extends EventEmitter {
   /** 当前正在运行（活跃）的 Agent 实例，按 sessionId 索引。 */
   private activeAgents = new Map<string, any>();
+  /** P1-3：正处于「取消中」的会话集合；cancelAgent 保留 runPromises 以避免旧 run 未落定时被误判为无在途。 */
+  private cancellingSessions_ = new Set<string>();
   /** Provider 实例缓存，按 providerCacheKey 索引(含 apiKey/baseURL,§18.6.2 H2)，避免重复创建与凭据串台。 */
   private providerCache = new Map<string, any>();
   /** Agent 注册表（§3.1）：按目录（projectPath）索引 AgentLoop，一个目录一个 agent、跨任务复用。 */
@@ -307,10 +337,17 @@ export class AgentService extends EventEmitter {
   private sessionAgentMap = new Map<string, any>();
   /** 每个会话正在进行的 runAgent Promise(§18.6.3 H3 在途守卫,避免 WS 抖动重发导致双开)。 */
   private runPromises = new Map<string, Promise<void>>();
-  /** RES-4：同会话在途时的消息队列，当前任务结束后依次串行执行。 */
-  private messageQueue = new Map<string, QueuedRun[]>();
+  /** #115-6：各会话在途 run 最近一次事件活动时间——僵尸判定按「无事件时长」而非总时长：
+   * 长跑但事件不断（含心跳）= 活的；静默超阈值（LLM 流挂死等）= 僵尸。避免误杀合法超长回合（实测存在 31min+）。 */
+  private runLastActivityAt = new Map<string, number>();
+  /** RES-4：同会话在途时的消息队列，按队列策略（serial/priority/drop_oldest/reject）续跑。 */
+  private messageQueue = new Map<string, QueueItem[]>();
   /** RES-4：当前在途请求的用户消息，用于重连复用时去重（相同消息直接复用而非重复执行）。 */
   private currentMessage = new Map<string, string | { type: string; text?: string; image_url?: { url: string } }[]>();
+  /** §3.1 队列策略：每会话生效的队列配置（策略 + 容量上限），默认 serial / 10。 */
+  private queueConfigs = new Map<string, SessionQueueConfig>();
+  /** §3.1 L1 去重：每会话排队中消息的 JSON 指纹集合（与 messageQueue 同步维护，避免重复入队）。 */
+  private queuedKeys = new Map<string, Set<string>>();
   /** 每个会话最近一次使用的配置键，用于判断是否需要重建 Agent。 */
   private sessionConfigKeys = new Map<string, string>();
   /** 每个会话的对话线程管理器（记忆/上下文用）。 */
@@ -321,10 +358,20 @@ export class AgentService extends EventEmitter {
   private ragService: any = null;
   /** 全局 Embedding Provider，用于 RAG 向量化。 */
   private embeddingProvider: any = null;
+  /** #77 Phase3：embedder 连通性探测结果（connected/degraded/error/unconfigured） */
+  private embeddingStatus: any = { configured: false, status: "unconfigured" };
+  /** #77 Phase3：构造 provider 时解析出的 Embedding 元信息，供探测/状态展示复用 */
+  private embeddingMeta: any = null;
+  /** #77 Phase4：当前工作区路径（索引用） */
+  private workspacePath: string = "/workspace";
   /** 是否已初始化（RAG 等只初始化一次）。 */
   private initialized_ = false;
+  /** P1-4：初始化在飞 promise 按「工作区」分桶（单飞锁），避免并发多工作区互相抢占/重建全局 ragService 导致索引串味。 */
+  private initPromises_: Map<string, Promise<void>> = new Map();
+  /** P1-4：每个工作区独立的 ragService 实例（原全局单例改为多实例，按工作区分桶）。 */
+  private ragServices_: Map<string, any> = new Map();
   /** 挂起的中断元数据（mask 等），用于 resolve 时按凭证脱敏落库（§4.1.4 / §6）。 */
-  private pendingInterruptMeta = new Map<string, { mask: boolean; planId?: string; stepId?: string; kind: string; title?: string; message?: string; options?: Array<{ id: string; label: string }> }>();
+  private pendingInterruptMeta = new Map<string, { mask: boolean; planId?: string; stepId?: string; kind: string; title?: string; message?: string; options?: Array<{ id: string; label: string }>; questions?: any[]; total?: number }>();
   /** 会话管理器（延迟从 core 取得）。 */
   private sessionManager: any = null;
   /** 每个会话的任务步骤状态缓存：sessionId -> (stepId -> 状态/详情/结果)。 */
@@ -382,7 +429,7 @@ export class AgentService extends EventEmitter {
       const older = raw.slice(0, raw.length - KEEP);
 
       // 选定 Provider：优先匹配本会话模型所属 provider，否则取当前激活 provider
-      const config = configStore.loadConfig();
+      const config = loadConfig();
       const providers = (config && config.providers) || [];
       const fallbackProv =
         providers.find((pp: any) => pp.id === config.activeProvider) || providers[0];
@@ -438,14 +485,21 @@ export class AgentService extends EventEmitter {
     const mgr = this.getSessionMgr();
     if (mgr) {
       const raw = mgr.loadSession(sessionId);
-      return raw.map((m: any) => ({
-        id: m.id || crypto.randomUUID(),
-        role: m.role as StoredMessage['role'],
-        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''),
-        toolCalls: m.tool_calls || undefined,
-        toolResults: m.toolResults || undefined,
-        timestamp: m.timestamp || Date.now(),
-      }));
+      return raw.map((m: any) => {
+        const atts = mgr.getAttachments(sessionId, m.id) as any[] | undefined;
+        const attachments = atts && atts.length
+          ? atts.map((a: any) => ({ id: a.id, kind: a.kind, mime: a.mime, ext: a.ext, url: `/api/chat/attachment/${a.id}` }))
+          : undefined;
+        return {
+          id: m.id || crypto.randomUUID(),
+          role: m.role as StoredMessage['role'],
+          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''),
+          toolCalls: m.tool_calls || undefined,
+          toolResults: m.toolResults || undefined,
+          attachments,
+          timestamp: m.timestamp || Date.now(),
+        };
+      });
     }
     return [];
   }
@@ -541,45 +595,248 @@ export class AgentService extends EventEmitter {
    * @param workspacePath 工作区路径，缺省 "/workspace"
    */
   async initialize(workspacePath?: string) {
-    if (this.initialized_) return;
-    await loadCore();
-    if (RagService && OpenAIEmbeddingProvider) {
+    // #4 修复：工作区感知初始化。未传或仍是占位 /workspace 时沿用已初始化的工作区
+    // （guardedRun 会传入真实 projectPath）；传入的真实工作区与当前不一致时重建 RAG
+    // （向量库按目录隔离在 <workspace>/.aitool/rag），避免多项目/切换目录后索引落错目录。
+    const ws = workspacePath && workspacePath !== "/workspace" ? workspacePath : this.workspacePath;
+    // #121-d：语义召回总开关（设置→语义检索「语义召回」）——放在单飞锁之前动态判断：
+    // 关闭时直接返回（不缓存 init promise、不置 initialized_），因此「关→开」在进程内
+    // 下一次 initialize 调用（下一条消息触发）即重新走完整初始化，无需重启；
+    // 「开→关」同样立即停用（不再新建/复用 ragService，语义检索降级为空）。
+    // undefined 视为开启（兼容旧配置）。
+    try {
+      if ((loadConfig() as any)?.embedding?.enabled === false) return;
+    } catch { /* 配置读取失败按开启处理，走原初始化降级链路 */ }
+    // P1-4：把「单飞锁」改为按工作区分桶。AgentService 单例下，不同会话可能对应不同工作区，
+    // 原全局 initPromise_ 会让后到的工作区复用先到者的初始化（全局 ragService 被反复重建/串味），
+    // 并发多工作区时彼此用错索引。改为 `initPromises_`(Map<ws, Promise>) + `ragServices_`(Map<ws, RagService>)。
+    const existing = this.initPromises_.get(ws);
+    if (existing) {
+      await existing;
+    }
+    // 该工作区已拥有独立 ragService → 直接复用，并把全局别名指向它（供未传 ws 的同步调用兜底）
+    if (this.ragServices_.has(ws)) {
+      this.ragService = this.ragServices_.get(ws);
+      this.workspacePath = ws;
+      return;
+    }
+    const run = async () => {
+      if (this.ragServices_.has(ws)) {
+        this.ragService = this.ragServices_.get(ws);
+        this.workspacePath = ws;
+        return;
+      }
+      this.workspacePath = ws;
+      await loadCore();
+      if (RagService && (OpenAIEmbeddingProvider || OllamaEmbeddingProvider)) {
       try {
         let embBaseURL = "https://api.deepseek.com/v1";
         let embApiKey = "";
         let embProviderName = "";
-        if (configStore) {
-          try {
-            const cfg = await configStore.load();
-            if (cfg?.providers && cfg?.activeProvider) {
-              const activeProvider = cfg.providers.find((p: any) => p.id === cfg.activeProvider) || cfg.providers[0];
-              if (activeProvider) {
-                embBaseURL = activeProvider.baseURL || embBaseURL;
-                embApiKey = activeProvider.apiKey || "";
-                embProviderName = cfg.activeProvider;
+        let embModel: string | undefined = undefined;
+        let embCfg: any = null;
+        // #99：统一使用 web 配置（routes/config 的 loadConfig，数组格式 + 明文落盘），
+        // 不再依赖 core.configStore（Record 格式 + 加密，结构与本服务不兼容且无 loadConfig）。
+        try {
+          const cfg = loadConfig();
+          embCfg = (cfg as any)?.embedding;
+          // #119：自动配置——专用 embedding 缺 Key 且对话厂商已配 Key（且该渠道有已知向量模型）时，
+          // 由服务端直接复制并落库。明文仅在服务端流转（前端只见「已配置」），与厂商页「输入后不展示」同一模式；
+          // 仅在未配置状态触发一次，并写入 autoFrom 来源快照（供 #120 自动同步判定）。
+          if (!(embCfg && isRealEmbedKey(embCfg.apiKey))) {
+            const activeProvider = (cfg?.providers || []).find((pp: any) => pp.id === cfg?.activeProvider);
+            if (activeProvider && isRealEmbedKey(activeProvider.apiKey) && FALLBACK_EMBED_MODEL[cfg.activeProvider]) {
+              const wantBaseURL = String(activeProvider.baseURL || "").replace(/\/v1\/?$/, "");
+              const wantModel = FALLBACK_EMBED_MODEL[cfg.activeProvider];
+              cfg.embedding = {
+                ...(embCfg || {}),
+                enabled: true,
+                baseURL: wantBaseURL,
+                apiKey: activeProvider.apiKey,
+                model: wantModel,
+                dimension: FALLBACK_EMBED_DIM[wantModel] || (embCfg?.dimension || 1536),
+                autoConfigured: true,
+                autoFrom: { provider: cfg.activeProvider, baseURL: wantBaseURL, apiKey: activeProvider.apiKey, model: wantModel },
+              };
+              embCfg = cfg.embedding;
+              try {
+                saveConfig(cfg);
+                logger.info("agent", `语义检索已自动配置（来源：对话厂商 ${cfg.activeProvider}，模型 ${wantModel}，维度 ${cfg.embedding.dimension}）`);
+              } catch (err) {
+                logger.warn("agent", "语义检索自动配置落盘失败（本次运行仍以临时回退凭据工作）", err);
               }
             }
-          } catch { /* use defaults */ }
+          }
+          // #120：自动同步——autoConfigured 的配置随「对话厂商切换 / Key 轮换」自动更新；
+          // 用户手动改过（字段 ≠ autoFrom 快照）则完全尊重手改，不再同步。
+          // 渠道无已知向量模型（如 deepseek）时跳过同步，保留原渠道凭据继续工作。
+          if (embCfg && embCfg.autoFrom) {
+            const af = embCfg.autoFrom;
+            const activeProvider = (cfg?.providers || []).find((pp: any) => pp.id === cfg?.activeProvider);
+            const wantBaseURL = String(activeProvider?.baseURL || "").replace(/\/v1\/?$/, "");
+            const wantApiKey = activeProvider?.apiKey || "";
+            const wantModel = FALLBACK_EMBED_MODEL[cfg?.activeProvider] || FALLBACK_EMBED_MODEL._default;
+            const sourceChanged = af.provider !== cfg?.activeProvider || af.baseURL !== wantBaseURL || af.apiKey !== wantApiKey;
+            const userTouched = embCfg.baseURL !== af.baseURL || embCfg.apiKey !== af.apiKey || embCfg.model !== af.model;
+            if (sourceChanged && !userTouched && isRealEmbedKey(wantApiKey) && FALLBACK_EMBED_MODEL[cfg?.activeProvider]) {
+              embCfg.baseURL = wantBaseURL;
+              embCfg.apiKey = wantApiKey;
+              embCfg.model = wantModel;
+              embCfg.dimension = FALLBACK_EMBED_DIM[wantModel] || embCfg.dimension || 1536;
+              embCfg.autoFrom = { provider: cfg.activeProvider, baseURL: wantBaseURL, apiKey: wantApiKey, model: wantModel };
+              try {
+                saveConfig(cfg);
+                logger.info("agent", `语义检索配置已随对话厂商自动同步（${cfg.activeProvider} / ${wantModel}）`);
+              } catch (err) {
+                logger.warn("agent", "语义检索自动同步落盘失败", err);
+              }
+            }
+          }
+          // #72：优先使用独立的「语义检索」Embedding 配置（与对话模型解耦）
+          // #117：专用 embedding 配置「可用」门槛 = enabled + baseURL + （有 key 或本地 ollama）；
+          // 缺 key 时视为未配置 → 走对话 Provider 回退（否则空 key 必失败且静默）。
+          const dedicatedUsable = !!(embCfg && embCfg.enabled && embCfg.baseURL && String(embCfg.baseURL).trim()
+            && (embCfg.provider === "ollama" || isRealEmbedKey(embCfg.apiKey)));
+          if (dedicatedUsable) {
+            embBaseURL = String(embCfg.baseURL).replace(/\/+$/, "");
+            embApiKey = embCfg.apiKey || "";
+            embProviderName = embCfg.provider || "openai";
+          } else if (cfg?.providers && cfg?.activeProvider) {
+            const activeProvider = cfg.providers.find((p: any) => p.id === cfg.activeProvider) || cfg.providers[0];
+            if (activeProvider) {
+              // 对话 provider 的 baseURL 通常带 /v1，需剥除以免拼成 /v1/v1/embeddings（智谱走专属 /embeddings 不受影响）
+              embBaseURL = String(activeProvider.baseURL || embBaseURL).replace(/\/v1\/?$/, "") || embBaseURL;
+              embApiKey = activeProvider.apiKey || "";
+              embProviderName = cfg.activeProvider;
+              // #117：回退时 embedding 模型必须随 Provider 匹配——此前盲用 text-embedding-3-small，
+              // 在 qwen/dashscope 渠道必然 404 → indexTurnMemory 静默失败 → 每轮都不入库 → 召回恒 0。
+              embModel = FALLBACK_EMBED_MODEL[cfg.activeProvider] || FALLBACK_EMBED_MODEL._default;
+            }
+          }
+        } catch { /* use defaults */ }
+        // #77 Phase1：按语义检索配置的 provider 选择向量化器；ollama 走本地 /api/embed
+        const useOllama = !!embCfg && embCfg.enabled && embCfg.provider === "ollama";
+        if (useOllama && OllamaEmbeddingProvider) {
+          // #10 修复：未显式配置维度时传 0（而非默认768），交由 RagService 在建集合前
+          // 用一次探测 embed 拿到真实向量维度；避免「默认768建集合 + 真实模型维度不符」报错
+          const ollamaDim = embCfg.dimension && embCfg.dimension > 0 ? embCfg.dimension : 0;
+          this.embeddingProvider = new OllamaEmbeddingProvider(
+            embBaseURL,
+            embCfg.model || "nomic-embed-text",
+            embApiKey,
+            ollamaDim,
+          );
+        } else if (OpenAIEmbeddingProvider) {
+          // G1 修复：透传配置中的 model 与 dimension（此前 model 恒为 undefined，custom 维度恒为 1536）
+          this.embeddingProvider = new OpenAIEmbeddingProvider(
+            embBaseURL,
+            embApiKey,
+            embModel || embCfg?.model,
+            embProviderName,
+            embCfg?.dimension,
+          );
         }
-        this.embeddingProvider = new OpenAIEmbeddingProvider(
-          embBaseURL,
-          embApiKey,
-          undefined,
-          embProviderName,
-        );
         this.ragService = new RagService({
-          workspacePath: workspacePath || "/workspace",
+          workspacePath: this.workspacePath,
           embeddingProvider: this.embeddingProvider,
         });
         await this.ragService.initialize();
+        // #77 Phase3：记录 Embedding 元信息并探测 embedder 连通性（结果供 /api/rag/status 与设置页展示）
+        this.embeddingMeta = {
+          provider: embProviderName,
+          model: embCfg?.model,
+          // #10 修复：取探测后的真实维度（RagService.initialize 已先探测），回退到配置值
+          dimension: this.embeddingProvider.dimension || embCfg?.dimension,
+          baseURL: embBaseURL,
+        };
+        await this.probeEmbedder();
         // 问题9/§4.9：把 ragService 注入全局 MainAgent 单例，供 WorkspaceAgent 通过 mainAgent 查询/记录用户画像
         try {
           const { mainAgent } = await import("@ai-tool/core");
           mainAgent.setRagService(this.ragService);
         } catch { /* best-effort */ }
-      } catch { /* RAG init failure is non-fatal */ }
+        // P1-4：把本工作区 ragService 收入按工作区分桶的 Map（原全局单例改为多实例）
+        this.ragServices_.set(ws, this.ragService);
+      } catch (err) {
+        // #117：失败不再完全静默——语义召回不可用是用户可感知的能力缺失，至少留一条可发现的日志
+        logger.warn("agent", "RAG/Embedding 初始化失败，语义召回将不可用（设置→语义检索可配置）", err);
+      }
     }
-    this.initialized_ = true;
+      this.initialized_ = true;
+    };
+    const p = run();
+    this.initPromises_.set(ws, p);
+    try {
+      await p;
+    } finally {
+      this.initPromises_.delete(ws);
+    }
+  }
+
+  // #77 Phase3：embedder 连通性探测与状态查询（public：设置页「测试连接」可重新触发）
+  async probeEmbedder(): Promise<void> {
+    this.embeddingProbed = true;
+    if (!this.embeddingProvider) {
+      this.embeddingStatus = { configured: false, status: "unconfigured" };
+      return;
+    }
+    const meta = this.embeddingMeta || {};
+    try {
+      await this.embeddingProvider.embed(["__ping__"]);
+      this.embeddingStatus = {
+        configured: true,
+        status: "connected",
+        provider: meta.provider,
+        model: meta.model,
+        dimension: this.embeddingProvider.dimension,
+        reason: undefined,
+      };
+    } catch (err) {
+      this.embeddingStatus = {
+        configured: true,
+        status: "error",
+        provider: meta.provider,
+        model: meta.model,
+        dimension: this.embeddingProvider.dimension,
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** #77 Phase3：返回 RAG / embedder 当前状态，供 GET /api/rag/status 与设置页使用 */
+  /** #152：embedder 是否已探测过（GET /api/rag/status 据此自动探测） */
+  embeddingProbed = false;
+
+  getRagStatus(): any {
+    return {
+      configured: this.embeddingStatus.configured,
+      status: this.embeddingStatus.status,
+      provider: this.embeddingStatus.provider,
+      model: this.embeddingStatus.model,
+      dimension: this.embeddingStatus.dimension,
+      reason: this.embeddingStatus.reason,
+      hasRagService: !!this.ragService,
+    };
+  }
+
+  /** #77 Phase4：手动触发代码库索引（前端「重建/增量索引」按钮调用） */
+  async indexCodebase(incremental: boolean): Promise<any> {
+    if (!this.ragService) {
+      throw new Error("RAG 未初始化（请先在设置中启用语义检索并配置 Embedding）");
+    }
+    return this.ragService.indexDirectory(this.workspacePath, { forceReindex: !incremental });
+  }
+
+  /** #77 Phase5：返回全部向量集合（名称 + 文档数） */
+  async getRagCollections(): Promise<any[]> {
+    if (!this.ragService) return [];
+    return this.ragService.listCollections();
+  }
+
+  /** #77 Phase5：返回某集合的文档列表（用于向量库可视化） */
+  async getRagDocuments(name: string, limit = 50): Promise<any[]> {
+    if (!this.ragService) return [];
+    return this.ragService.listDocuments(name, limit);
   }
 
   /**
@@ -605,9 +862,17 @@ export class AgentService extends EventEmitter {
     return count;
   }
 
+/**
+ * 清理会话：先取消在途 Agent（触发中断、清空排队），再释放注册表缓存槽位（仅同目录无他用会话时），保证幂等无悬挂执行。
+ * @param sessionId 待清理的会话 ID
+ */
   clearSession(sessionId: string) {
-    // F2: 仅清理本会话的精确 agent 引用；只有当同一目录无其他会话在用时才释放注册表缓存槽位，
-    // 避免「删除一个会话却清掉整个目录 agent、殃及同目录其他会话」(原 release(projPath) 粒度过宽)。
+    // P1-5：第一步必须先取消在途 Agent——触发 guardedRun 中断、清空排队消息与 cancelling 标志，
+    // 避免「会话已删除但后台 run 仍在向后端写已删会话」的悬挂执行（跨会话串扰 / 内存泄漏）。
+    this.cancelAgent(sessionId);
+
+    // F2：清理本会话精确 agent 引用；仅当同目录无其他会话在用时释放注册表缓存槽位
+    // （cancelAgent 已处理 release，这里再删引用保证幂等，无副作用）。
     const projPath = this.sessionProjectMap.get(sessionId);
     this.sessionAgentMap.delete(sessionId);
     if (projPath && this.sessionsSharingProject(projPath, sessionId) === 0) {
@@ -617,6 +882,20 @@ export class AgentService extends EventEmitter {
     this.sessionConfigKeys.delete(sessionId);
     this.threadManagers.delete(sessionId);
     this.contextComposers.delete(sessionId);
+
+    // P1-5：清理其余会话级运行时状态，杜绝内存泄漏与跨会话状态串扰。
+    this.activeAgents.delete(sessionId);
+    this.runPromises.delete(sessionId);
+    this.currentMessage.delete(sessionId);
+    this.queuedKeys.delete(sessionId);
+    this.messageQueue.delete(sessionId);
+    this.cancellingSessions_.delete(sessionId);
+    this.sessionSteps.delete(sessionId);
+    this.sessionIntents.delete(sessionId);
+    this.sessionCurrentStep.delete(sessionId);
+    this.sessionStepTitles.delete(sessionId);
+    this.lastCostSnapshot.delete(sessionId);
+
     const mgr = this.getSessionMgr();
     if (mgr) {
       mgr.deleteSession(sessionId);
@@ -653,7 +932,12 @@ export class AgentService extends EventEmitter {
     try {
       const mgr = this.getSessionMgr();
       if (mgr && typeof mgr.resolveTaskInterrupt === 'function') {
-        mgr.resolveTaskInterrupt(interruptId, responseText);
+        // #183：返回 0 行说明这条中断已被超时/取消写成终态 —— 这是一次迟到响应，
+        // 不落库、只留日志，避免覆盖终态审计痕迹。
+        const changed = mgr.resolveTaskInterrupt(interruptId, responseText);
+        if (changed === 0) {
+          logger.warn("agent", `迟到响应：中断 ${interruptId} 已是终态，响应未落库（不覆盖自动关闭记录）`);
+        }
       }
     } catch { /* persistence is best-effort */ }
   }
@@ -699,8 +983,16 @@ export class AgentService extends EventEmitter {
       placeholder: event.placeholder,
       riskLevel: event.riskLevel,
       impact: event.impact,
+      // #61：结构化下发待执行工具名 / 脱敏入参 / 关键命令摘要，供授权卡展示「具体要执行什么」
+      toolName: event.toolName,
+      params: event.params,
+      commandPreview: event.commandPreview,
+      // #61 步骤级授权：无具体工具时下发步骤描述/预期产出/危险等级，供授权卡结构化展示
+      stepPreview: event.stepPreview,
       // §4.8.2 信任渐进：core 裁决的「本次是否可记住」必须透传，否则前端只能靠 riskLevel 猜
       allowRemember: event.allowRemember,
+      questions: event.questions,
+      total: event.total,
     } as WSMessage);
     // 记录元数据，供 resolve 时按 mask 脱敏落库
     this.pendingInterruptMeta.set(event.interruptId, {
@@ -720,6 +1012,8 @@ export class AgentService extends EventEmitter {
           planId: event.planId,
           stepId: event.stepId,
           type: event.kind,
+          questions: event.questions,
+          total: event.total,
           prompt: `${event.title || ''}${event.message ? `\n${event.message}` : ''}`.trim(),
           options: event.options,
           allowCustom: event.allowCustom,
@@ -757,9 +1051,21 @@ export class AgentService extends EventEmitter {
    * 切回会话时也能触发 resumeWS 重建 WS 订阅、实时刷新 UI。
    */
   isRunning(sessionId: string): boolean {
-    const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
-    if (!agent || typeof agent.isRunning !== 'function') return false;
-    return !!agent.isRunning();
+    // #100：权威信号 = 本会话是否有「在途 run Promise」。它覆盖整个 guardedRun
+    // （含「轮末 LLM 总结生成」阶段，此时 core 的 state.status 已不再是 thinking/acting，
+    //  但 run 尚未结束、runPromises 仍持有它）。
+    // 旧实现在此处二次以 agent.isRunning()（core 状态）为门 → 总结窗口内 /task-state 误报
+    // isRunning=false → 前端失联看门狗（2×3s）误判「后台连接已中断，任务已结束（未收到完成信号）」
+    // （用户反复遇到，尤其总结需 30~60s 时）。
+    // 故：有在途 run 或挂起 HITL → 一律「运行中」；两者皆无 → 空闲
+    //（僵尸 agent 状态不再误导前端——这本来是原注释要防的场景，靠 inFlight 判据即可覆盖）。
+    if (this.runPromises.has(sessionId)) {
+      const lastActivity = this.runLastActivityAt.get(sessionId) || 0;
+      if (Date.now() - lastActivity <= RUN_ZOMBIE_IDLE_MS) return true;
+      // 超过静默阈值仍悬置：视为僵尸运行态，不再对外报「运行中」（挂起的 HITL 中断仍如实上报）
+      return this.hasPendingInterrupt(sessionId);
+    }
+    return this.hasPendingInterrupt(sessionId);
   }
 
   /** 列出本会话全部「记住的授权」（§4.8.2 信任管理面板） */
@@ -836,7 +1142,9 @@ export class AgentService extends EventEmitter {
     const memoryRet = new MemoryRetriever(this.ragService);
 
     const composer = new ContextComposer(memoryRet, threadMgr, provider, {
-      maxContextTokens: maxContextTokens || 8192,
+      // #154 真修复：8192 兜底即空转元凶（38 工具定义占满预算）。缺省时与 core DEFAULT（32768）对齐；
+      // 正常路径由前端按模型有效窗口×90% 求出（contextBudget）后随每条消息下发。
+      maxContextTokens: maxContextTokens || 32768,
     });
     this.contextComposers.set(sessionId, composer);
 
@@ -883,28 +1191,66 @@ export class AgentService extends EventEmitter {
     // 策略：
     //  - 与当前在途消息相同（重连复用同一请求）→ 去重，直接复用在途 Promise，避免重复执行；
     //  - 不同的新消息（真实并发）→ 入队，当前任务结束后自动串行执行，不再静默丢失。
+    const priority = config.queuePriority ?? 0;
     const inFlight = this.runPromises.get(sessionId);
     if (inFlight) {
       if (this.isSameMessage(this.currentMessage.get(sessionId), message)) {
         return inFlight; // 重连去重
       }
-      const q = this.messageQueue.get(sessionId) || [];
-      q.push({ message, config });
-      this.messageQueue.set(sessionId, q);
-      return; // 不入队这条的 Promise，HTTP 立即返回；消息已留存，待当前任务结束续跑
+      // P1-3：cancelAgent 不再删除 runPromises，故「取消进行中」需等待旧 run 干净结束后再开新 run，
+      // 杜绝同一 agent 实例被两个 generator 并发驱动。等待期间若另有新 run 已抢先在途，则按正常在途入队。
+      if (this.cancellingSessions_.has(sessionId)) {
+        await inFlight.catch(() => {});
+        this.cancellingSessions_.delete(sessionId);
+        if (this.runPromises.has(sessionId)) {
+          // 极端并发：已有新 run 接管，按在途逻辑入队，避免同实例双驱
+          const res = this.enqueueMessage(sessionId, message, config, priority);
+          if (res.status === "rejected") {
+            const cap = this.getQueueConfig(sessionId).maxQueue;
+            this.emit("agentEvent", sessionId, {
+              type: "error",
+              message: `队列已满（reject 策略，上限 ${cap}），消息未入队，请等待当前任务结束或清空队列后重试`,
+            } as WSMessage);
+          }
+          this.emitQueueState(sessionId);
+          return Promise.resolve(); // P0-1：返回 resolved Promise，避免 .catch 作用于 undefined
+        }
+        // 否则落到下方开启新 run
+      } else {
+        // §3.1：在途 → 按会话队列策略入队（含 L1 去重 / 容量策略 / 拒绝）
+        const res = this.enqueueMessage(sessionId, message, config, priority);
+        if (res.status === "rejected") {
+          const cap = this.getQueueConfig(sessionId).maxQueue;
+          this.emit("agentEvent", sessionId, {
+            type: "error",
+            message: `队列已满（reject 策略，上限 ${cap}），消息未入队，请等待当前任务结束或清空队列后重试`,
+          } as WSMessage);
+        }
+        // 不论入队/去重/拒绝，均广播最新队列状态供前端刷新「排队中 N 条」徽标
+        this.emitQueueState(sessionId);
+        return Promise.resolve(); // P0-1：返回 resolved Promise，避免 /send 的 .catch 作用于 undefined
+      }
     }
     this.currentMessage.set(sessionId, message);
     const p = this.guardedRun(sessionId, message, config);
     this.runPromises.set(sessionId, p);
+    this.runLastActivityAt.set(sessionId, Date.now());
     p.finally(() => {
       if (this.runPromises.get(sessionId) === p) this.runPromises.delete(sessionId);
+      this.runLastActivityAt.delete(sessionId);
       this.currentMessage.delete(sessionId);
-      // RES-4：当前任务结束，若有排队消息则串行续跑（递归复用同一守卫逻辑）
-      const next = this.messageQueue.get(sessionId)?.shift();
+      // P1-3：旧 run 已真正结束，清除 cancelling 标志，避免标志长期滞留影响后续逻辑
+      this.cancellingSessions_.delete(sessionId);
+      // §3.1：当前任务结束，按策略出队「优先级最高、同优先级最早入队」的消息续跑
+      const next = this.dequeueHighest(sessionId);
       if (next) {
+        this.removeQueueKey(sessionId, next);
+        this.emitQueueState(sessionId);
         void this.runAgent(sessionId, next.message, next.config);
       } else {
         this.messageQueue.delete(sessionId);
+        this.queuedKeys.delete(sessionId);
+        this.emitQueueState(sessionId);
       }
     });
     return p;
@@ -917,6 +1263,135 @@ export class AgentService extends EventEmitter {
   ): boolean {
     if (!a) return false;
     return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // §3.1 队列策略 / 优先级 / L1 去重（Phase A 落地）
+  // ─────────────────────────────────────────────────────────────
+
+  /** 读取（或回退默认）某会话的队列配置：默认 serial 策略、容量上限 10。 */
+  private getQueueConfig(sessionId: string): SessionQueueConfig {
+    return this.queueConfigs.get(sessionId) || { policy: "serial", maxQueue: 10 };
+  }
+
+  /** 设置某会话队列策略与可选容量上限（chat.ts POST /queue-policy 调用）。 */
+  setQueuePolicy(sessionId: string, policy: QueuePolicy, maxQueue?: number): void {
+    const cur = this.getQueueConfig(sessionId);
+    this.queueConfigs.set(sessionId, { policy, maxQueue: maxQueue ?? cur.maxQueue });
+    this.emitQueueState(sessionId);
+  }
+
+  /** 读取某会话队列状态快照（chat.ts GET /task-state、POST /queue-policy 调用）。 */
+  getQueueState(sessionId: string): { depth: number; policy: QueuePolicy; maxQueue: number } {
+    const cfg = this.getQueueConfig(sessionId);
+    return { depth: this.messageQueue.get(sessionId)?.length || 0, policy: cfg.policy, maxQueue: cfg.maxQueue };
+  }
+
+  /** 清空某会话排队消息（chat.ts POST /clear-queue 调用）。 */
+  clearQueue(sessionId: string): void {
+    this.messageQueue.delete(sessionId);
+    this.queuedKeys.delete(sessionId);
+    this.emitQueueState(sessionId);
+  }
+
+  /** 广播队列状态事件（queue_state），前端据此渲染「排队中 N 条」徽标与策略。 */
+  private emitQueueState(sessionId: string): void {
+    const cfg = this.getQueueConfig(sessionId);
+    const depth = this.messageQueue.get(sessionId)?.length || 0;
+    this.emit("agentEvent", sessionId, {
+      type: "queue_state",
+      queueDepth: depth,
+      queuePolicy: cfg.policy,
+      message: depth > 0 ? `排队中 ${depth} 条（策略：${cfg.policy}）` : "",
+    } as WSMessage);
+  }
+
+  /**
+   * 入队一条消息，按会话策略处理（含 L1 去重 / 容量丢弃 / 拒绝），返回处理结果。
+   * - serial：FIFO，RES-4 核心语义「绝不静默丢弃用户消息」，容量满也不淘汰（仅受内存约束）；
+   * - drop_oldest：满则丢弃最早入队（与优先级无关）；
+   * - priority：满则丢弃优先级最低（同优先级取最早）；
+   * - reject：满则拒绝新消息（返回 rejected，由调用方通知用户）。
+   */
+  private enqueueMessage(
+    sessionId: string,
+    message: string | { type: string; text?: string; image_url?: { url: string } }[],
+    config: RunAgentConfig,
+    priority: number,
+  ): { status: "enqueued" | "duplicate" | "rejected" } {
+    const key = JSON.stringify(message);
+    const cfg = this.getQueueConfig(sessionId);
+    const q = this.messageQueue.get(sessionId) || [];
+    // L1 去重：排队中已存在相同消息指纹 → 不重复入队（避免取消/重连导致的重复触发）
+    const keys = this.queuedKeys.get(sessionId) || new Set<string>();
+    if (keys.has(key)) return { status: "duplicate" };
+
+    const item: QueueItem = { message, config, priority, enqueuedAt: Date.now() };
+
+    if (cfg.policy === "reject") {
+      if (q.length >= cfg.maxQueue) return { status: "rejected" };
+      q.push(item);
+    } else if (cfg.policy === "drop_oldest") {
+      q.push(item);
+      if (q.length > cfg.maxQueue) {
+        const dropped = q.shift()!; // 丢弃最早入队（与优先级无关）
+        this.removeQueueKey(sessionId, dropped);
+      }
+    } else if (cfg.policy === "priority") {
+      q.push(item);
+      if (q.length > cfg.maxQueue) {
+        const idx = this.lowestPriorityIndex(q);
+        const dropped = q.splice(idx, 1)[0]; // 丢弃优先级最低（同优先级取最早）
+        this.removeQueueKey(sessionId, dropped);
+      }
+    } else {
+      // serial（默认 FIFO）：绝不静默丢弃用户消息
+      q.push(item);
+    }
+
+    keys.add(key);
+    this.queuedKeys.set(sessionId, keys);
+    this.messageQueue.set(sessionId, q);
+    return { status: "enqueued" };
+  }
+
+  /** 取出「优先级最高、同优先级最早入队」的消息并移出队列（当前任务结束后续跑用）。 */
+  private dequeueHighest(sessionId: string): QueueItem | undefined {
+    const q = this.messageQueue.get(sessionId);
+    if (!q || q.length === 0) return undefined;
+    let bestIdx = 0;
+    for (let i = 1; i < q.length; i++) {
+      const b = q[bestIdx];
+      const c = q[i];
+      if (c.priority > b.priority || (c.priority === b.priority && c.enqueuedAt < b.enqueuedAt)) {
+        bestIdx = i;
+      }
+    }
+    const [item] = q.splice(bestIdx, 1);
+    this.messageQueue.set(sessionId, q);
+    return item;
+  }
+
+  /** 在排队指纹集合里剔除某条消息（出队 / 容量淘汰时调用）。 */
+  private removeQueueKey(sessionId: string, item: QueueItem): void {
+    const keys = this.queuedKeys.get(sessionId);
+    if (!keys) return;
+    keys.delete(JSON.stringify(item.message));
+    if (keys.size === 0) this.queuedKeys.delete(sessionId);
+    else this.queuedKeys.set(sessionId, keys);
+  }
+
+  /** 取队列中「优先级最低（同优先级最早入队）」的下标，供 priority 策略溢出淘汰使用。 */
+  private lowestPriorityIndex(q: QueueItem[]): number {
+    let idx = 0;
+    for (let i = 1; i < q.length; i++) {
+      const b = q[idx];
+      const c = q[i];
+      if (c.priority < b.priority || (c.priority === b.priority && c.enqueuedAt > b.enqueuedAt)) {
+        idx = i;
+      }
+    }
+    return idx;
   }
 
   /**
@@ -937,9 +1412,16 @@ export class AgentService extends EventEmitter {
       const history: any[] = [];
       for (const m of rawMessages) {
         if (m.role === 'system') continue;
+        const text = typeof m.content === 'string' ? m.content : '';
+        // #41：丢弃「空助手消息」。历史里存在大量 content 为空的 assistant 占位记录
+        // （工具调用被中断 / 轮次异常结束），把它们喂给模型会形成 "assistant: '' 后接
+        // 用户旧提问" 的畸形序列，诱导模型顺着旧话题续写（本轮问"当前目录有什么"却答历史项目）。
+        if (m.role === 'assistant' && !text.trim() && !(m.tool_calls && m.tool_calls.length)) {
+          continue;
+        }
         const msg: any = {
           role: m.role,
-          content: typeof m.content === 'string' ? m.content : m.content,
+          content: text,
         };
         if (m.tool_calls) msg.tool_calls = m.tool_calls;
         history.push(msg);
@@ -960,11 +1442,34 @@ export class AgentService extends EventEmitter {
       while (history.length > 0 && history[history.length - 1].role === 'user') {
         history.pop();
       }
-      if (history.length > 0) {
-        loop.loadHistory(history);
+      // #41：历史条数上限（防止陈旧内容淹没 + trimMessages 连锁错乱）。
+      // #116 修复：「取末尾 N 条 → 跳过开头 tool」的旧截断在**长工具回合**下会整窗全 tool——
+      // 实测（2026-10-11 ashjvf 会话 188 条、末轮 30+ 次工具调用）：末 24 条全为 tool 结果，
+      // skip-leading 后 finalHistory=0 → loadHistory 未调用 → 会话记忆完全丢失
+      //（Agent 自述「没有之前的对话记忆」+ 检索召回 0）。
+      // 改为「锚定最近一条 user 消息」的窗口：从候选起点向前回退到 tool 之前的父 assistant、
+      // 再吞到最近的 user（含），保证窗口以用户提问为锚、tool 消息永不孤儿；总长上限 88 条。
+      const MAX_HISTORY = 24;
+      let start = Math.max(0, history.length - MAX_HISTORY);
+      // 起点若为 tool → 向前跳到非 tool（其父 assistant / 更早的 user），避免孤儿 tool 消息
+      while (start > 0 && history[start].role === 'tool') {
+        start--;
+      }
+      // 再回退到最近的 user 消息（含）作为窗口锚点——保证窗口以「用户提问」开头；回退上限 64 条
+      let anchor = start;
+      while (anchor > 0 && history[anchor].role !== 'user' && start - anchor < 64) {
+        anchor--;
+      }
+      // 上限截断若又落在 tool 上，继续向前补父 assistant（最多再回 12 条）
+      while (anchor > 0 && history[anchor].role === 'tool') {
+        anchor--;
+      }
+      const finalHistory = history.slice(anchor);
+      if (finalHistory.length > 0) {
+        loop.loadHistory(finalHistory);
       }
     } catch (err) {
-      console.error(`[AgentService] 加载会话 ${sid} 历史消息失败:`, err);
+      logger.error("agent", `加载会话 ${sid} 历史消息失败`, err);
     }
   }
 
@@ -973,7 +1478,14 @@ export class AgentService extends EventEmitter {
     message: string | { type: string; text?: string; image_url?: { url: string } }[],
     config: RunAgentConfig
   ): Promise<void> {
+    logger.info("agent", `会话 ${sessionId} 启动 Agent 运行 (provider=${config?.providerId})`);
     await loadCore();
+    // #56 修复：确保 RAG/Embedding 已初始化。此前 initialize() 仅由语义搜索
+    // (semanticSearchMessages) 触发，正常对话链路从不调用 → ragService 恒 null
+    // → getOrCreateContextComposer 恒返回 null → AgentLoop 无 contextComposer，
+    // 既不装配上下文也不发 context_info，前端上下文条恒 0。幂等且失败安全
+    // （initialize 内部 catch 降级，不阻断主流程）。
+    // 注：真实工作区在下方 projectPath/workspacePath 计算后再传入（#4 修复 RAG 错目录）。
 
     // 两层目录模型（§2.4 v2.1）工作区解析优先级：
     //   session.workspaceDir（任务隔离子目录，层2）> session.projectPath（agent 绑定层，层1）
@@ -986,6 +1498,15 @@ export class AgentService extends EventEmitter {
      *  不再隔离到任务子目录(层2 workspaceDir)。任务子目录仅作逻辑分组记录，不作为 file/bash/search 的 cwd。 */
     const projectPath = sessionProjectPath || config.projectPath?.trim() || "/workspace";
     const workspacePath = projectPath;
+    // #4 修复：用真实 projectPath 初始化 RAG/Embedding（此前 initialize() 无参调用 → workspacePath 恒 /workspace → 索引/检索落错目录）
+    await this.initialize(workspacePath);
+    // P1-4：强制本会话使用「其工作区」的 ragService（按工作区分桶），避免并发多工作区串味；
+    // 并把全局 MainAgent 的 ragService 指向本工作区实例（用户画像索引等依赖它）。
+    this.ragService = this.ragServices_.get(workspacePath) ?? null;
+    try {
+      const { mainAgent } = await import("@ai-tool/core");
+      mainAgent.setRagService(this.ragService);
+    } catch { /* best-effort */ }
 
     // 【#27 缺 API Key 早返回】
     // 没有 Key 时若继续，代码会用 "placeholder" 兜底创建 Provider，导致一连串莫名 401，
@@ -999,6 +1520,7 @@ export class AgentService extends EventEmitter {
         content: tip,
         timestamp: Date.now(),
       });
+      logger.warn("agent", `会话 ${sessionId} 缺少 API Key，已中断运行`);
       return;
     }
 
@@ -1043,9 +1565,15 @@ export class AgentService extends EventEmitter {
             provider,
             toolRegistry: registry,
             model: config.model,
-            maxTurns: config.maxTurns || 30,
+            // #187：0 = 不限制轮次，必须用 `??` 保留（`||` 会把 0 吞成 30）
+            maxTurns: config.maxTurns ?? 30,
             toolTimeout: (config.toolTimeout || 120) * 1000,
+            // #163：HITL 中断超时策略注入（typeof 判定保留 0=永不超时这一合法值）
+            interruptTimeoutMs:
+              typeof config.interruptTimeoutMs === "number" ? config.interruptTimeoutMs : undefined,
+            interruptTimeoutAction: config.interruptTimeoutAction,
             maxContextTokens: config.maxContextTokens,
+            summaryMaxTokens: config.summaryMaxTokens,
             // cwd 落在选中的目录 projectPath（层1）；所有 file/bash/search 工具 cwd 随之整体迁移，与文件树根一致
             workspacePath,
             contextComposer: composer,
@@ -1074,7 +1602,7 @@ export class AgentService extends EventEmitter {
     try {
       agent.setPermissionPolicy?.(config.permissionPreset, config.supervision, (config.toolPermissions as any) || {});
     } catch (err) {
-      console.error(`[AgentService] 同步权限策略失败:`, err);
+      logger.error("agent", "同步权限策略失败", err);
     }
 
     // F1: 记录本会话精确 agent 实例，供 isRunning/hasPendingInterrupt/replayPendingInterrupt 精确命中
@@ -1091,6 +1619,23 @@ export class AgentService extends EventEmitter {
       this.loadSessionHistoryInto(agent, sessionId);
     }
 
+    // 【#154 真修复·配置热更新】maxTurns / maxContextTokens 不参与 makeConfigKey（改它们不应重建 agent、
+    // 丢掉已建立的对话上下文），但目录级常驻 agent 此前会永远沿用创建时的旧值——用户把「最大对话轮次」
+    // 改成 3000 完全不生效就是这里。改为每次运行前热同步到实例（core 提供 setMaxTurns/setMaxContextTokens）。
+    try {
+      // #187：`??` 而非 `||`——0 = 不限制轮次是合法配置
+      agent.setMaxTurns?.(config.maxTurns ?? 30);
+      agent.setMaxContextTokens?.(config.maxContextTokens || 32768);
+      agent.setSummaryMaxTokens?.(config.summaryMaxTokens ?? 8192);
+      // #163：中断超时策略同样热更新（不参与 makeConfigKey，改设置不该重建 agent）
+      agent.setInterruptTimeout?.(
+        typeof config.interruptTimeoutMs === "number" ? config.interruptTimeoutMs : 600000,
+        config.interruptTimeoutAction || "decline",
+      );
+    } catch (err) {
+      logger.error("agent", "热更新 agent 运行配置（maxTurns/maxContextTokens）失败", err);
+    }
+
     // F3（完成预留字段）：为「目录级 agent」分配稳定 agentId（按目录派生，跨任务/重启一致），
     // 仅当会话尚未绑定时持久化到 SessionMeta.agent_id/agent_type（§3.1 目录 agent 身份）。
     if (mgr && !meta?.agentId) {
@@ -1098,7 +1643,7 @@ export class AgentService extends EventEmitter {
       try {
         mgr.updateAgentBinding(sessionId, stableAgentId, 'default');
       } catch (err) {
-        console.error(`[AgentService] 绑定目录 agent ${stableAgentId} 失败:`, err);
+        logger.error("agent", `绑定目录 agent ${stableAgentId} 失败`, err);
       }
     }
 
@@ -1106,12 +1651,25 @@ export class AgentService extends EventEmitter {
     const provider = this.providerCache.get(cacheKey);
 
     const messageText = typeof message === 'string' ? message : message.find((b: any) => b.type === 'text')?.text || '';
+    const userMsgId = crypto.randomUUID();
     this.addMessage(sessionId, {
-      id: crypto.randomUUID(),
+      id: userMsgId,
       role: "user",
       content: messageText,
       timestamp: Date.now(),
     });
+    // #60:关键操作日志——收到用户消息
+    logger.info("agent", `[消息] 会话 ${sessionId} 收到用户消息（${messageText.length} 字）`);
+    // §多模态持久化：把前端上传后回传的附件 id 回链到刚落库的用户消息
+    const pendingAtts = (config as any).attachments as AttachmentMeta[] | undefined;
+    if (pendingAtts && pendingAtts.length) {
+      try {
+        const mgr = this.getSessionMgr();
+        mgr?.linkAttachmentsToMessage?.(sessionId, userMsgId, pendingAtts.map((a) => a.id));
+      } catch (err) {
+        logger.error("agent", `回链附件失败 sessionId=${sessionId}`, err);
+      }
+    }
 
     // 复用前端下发的 assistantId 作为权威主键：前端执行流落库与刷新回读用同一把钥匙，根治「刷新后执行过程不展示」
     const assistantId = config.assistantId || crypto.randomUUID();
@@ -1193,17 +1751,29 @@ export class AgentService extends EventEmitter {
         // 维度1（是否算「任务」/ 需落地执行）：LLM 为主——需规划或有操作即算任务；
         // hasActionIntent 关键词**仅作 LLM 缺字段时的兜底**，只影响下方「简单任务」徽标，不再能否决规划。
         shouldExecute = needsPlan || ops.length > 0 || hasActionIntent(message);
+        // #60:关键操作日志——意图判定结果（LLM 唯一权威 + 执行模式覆盖后）
+        logger.info(
+          "agent",
+          `[意图] 会话 ${sessionId} needsPlan=${needsPlan}（execMode=${config.execution?.mode || "auto"}，operations=${ops.length}）`,
+        );
 
         if (needsPlan) {
           // 问题1/§4.1：第二次 LLM 调用（拆解步骤）前下发进度占位
           this.emit("agentEvent", sessionId, { type: "progress", phase: "plan", message: "⏳ 正在规划执行步骤…" } as WSMessage);
           const planner = new TaskPlanner(provider);
           try {
-            rawPlan = await planner.plan(intent);
+            // #167：规划期间把已闭合的顶层步骤实时推给前端（plan_preview），
+            // 任务面板因此能在模型生成几十步的几分钟里逐步长出清单，而非空面板。
+            rawPlan = await planner.plan(intent, (steps: { index: number; description: string; expectedOutcome?: string }[]) => {
+              this.emit("agentEvent", sessionId, {
+                type: "plan_preview",
+                planPreview: steps,
+              } as WSMessage);
+            });
           } catch (planErr) {
             // #30-2：规划失败**不再静默吞掉**。否则用户看到「复杂任务一步结束、任务拆分面板空白」却无从解释。
             // 记录错误并透出一条 warn 到对话区（LogPanel 可见），随后照常退回直接执行（不阻断本轮）。
-            console.error("[AgentService] 任务规划失败（LLM 未返回可用计划），本轮退回直接执行:", planErr);
+            logger.error("agent", "任务规划失败（LLM 未返回可用计划），本轮退回直接执行", planErr);
             this.emit("agentEvent", sessionId, {
               type: "server_log",
               level: "warn",
@@ -1220,7 +1790,8 @@ export class AgentService extends EventEmitter {
                 id: s.id,
                 index: s.index,
                 description: s.description,
-                expectedOutcome: s.description,
+                // #138c：planner 提示词已要求输出 expectedOutcome（预期产出），与 description 语义区分
+                expectedOutcome: s.expectedOutcome || s.description,
                 safety: toPlanSafety(s.safety?.level),
                 complexity: toPlanComplexity(s.complexity),
                 dependencies: (s.dependencies || []).map((d: number) => {
@@ -1232,6 +1803,9 @@ export class AgentService extends EventEmitter {
                 parentStepId: s.parentStepId ?? undefined, // P1-2 嵌套
                 depth: s.depth ?? 0,
                 path: s.path ?? '',
+                // 功能 D：规划器标记的可委派步骤 → executePlan 走子代理分支
+                delegateable: s.delegateable === true,
+                subagentAsync: s.subagentAsync !== false,
               })),
             };
             useExecutePlan = true;
@@ -1257,7 +1831,7 @@ export class AgentService extends EventEmitter {
                   title: s.description,
                   description: s.description,
                   status: 'pending',
-                  safety: (s.safety?.level || 'safe'),
+                  safety: normalizePlanSafety(s.safety?.level),
                   complexity: (s.complexity && s.complexity <= 3 ? 'simple' : s.complexity <= 7 ? 'moderate' : 'complex'),
                   dependencies: (s.dependencies || []).map((d: number) => `step-${d}`),
                   parentStepId: s.parentStepId ?? undefined, // P1-2 嵌套
@@ -1266,12 +1840,12 @@ export class AgentService extends EventEmitter {
                 })));
               }
             } catch (e) {
-              console.error('[AgentService] 保存计划到数据库失败:', e);
+              logger.error("agent", "保存计划到数据库失败", e);
             }
           } else {
             // #35：LLM 判为需要拆解、但规划器未产出任何步骤（空列表）→ 不建 plan，
             // 前端「任务拆分」面板也不会出现。此处显式留痕，避免「面板空白」无迹可查。
-            console.warn('[AgentService] 规划器返回空步骤列表，本轮不建计划（退回直接执行）');
+            logger.warn("agent", "规划器返回空步骤列表，本轮不建计划（退回直接执行）");
             this.emit("agentEvent", sessionId, {
               type: "server_log",
               level: "warn",
@@ -1279,6 +1853,11 @@ export class AgentService extends EventEmitter {
                 "规划未产出步骤（模型返回空列表），本轮改为直接执行；若确需拆解，请补充更明确的目标或改用「先计划」模式。",
             } as WSMessage);
           }
+        }
+        // #167：规划未产出可用计划（抛错，或返回空步骤）时清空预览 ——
+        // 否则右栏会一直停在「任务拆解中 · 已生成 N 步…」，而本轮实际已退回直接执行。
+        if (!plan) {
+          this.emit("agentEvent", sessionId, { type: "plan_preview", planPreview: [] } as WSMessage);
         }
         // ⚠️ 2026-09-17 修复：本段（规划推理 thinking + 落库 + 画像）原本位于 `if (shouldExecute && needsPlan)` **之外**。
         // 简单任务（needsPlan=false）路径下 rawPlan 恒为 null → `rawPlan.reasoning` 抛空指针 → 被外层
@@ -1308,7 +1887,7 @@ export class AgentService extends EventEmitter {
           const mgr = this.getSessionMgr();
           if (mgr) mgr.saveUserProfileEntry({ kind: 'planner_thinking', text: plannerThinking, sessionId });
         } catch (err) {
-          console.error("[AgentService] saveUserProfileEntry (planner_thinking, structured) failed:", err);
+          logger.error("agent", "saveUserProfileEntry (planner_thinking, structured) failed", err);
         }
         if (plannerThinking && this.ragService) {
           this.ragService.indexUserProfile([{
@@ -1326,7 +1905,7 @@ export class AgentService extends EventEmitter {
       } catch (planningErr) {
         // #30-2：规划块内任何未预期异常都留痕（原先 `catch { /* optional */ }` 静默吞），
         // 避免「复杂任务未被拆解 / 简单任务无徽标」这类退化无迹可查。此处不阻断本轮，照常退回直接执行。
-        console.error("[AgentService] 意图/规划流程异常，本轮退回直接执行:", planningErr);
+        logger.error("agent", "意图/规划流程异常，本轮退回直接执行", planningErr);
       }
       finally {
         // 问题1/§4.1：规划结束（无论成败）停止心跳
@@ -1338,15 +1917,20 @@ export class AgentService extends EventEmitter {
     // roundOutcome 记录终态，供 summarizeRound 如实措辞（取消/中断不谎报"已完成"）。
     let roundOutcome: "done" | "cancelled" | "error" = "done";
     let roundSummarySent = false;
+    // #55：core.run() 会 yield done；executePlan() 正常完成在 task_done 后直接结束（不发 done）。
+    // 记录 core 是否已发过 done，finally 里据此补发，保证前端每轮必收到一次 done 作为统一收尾信号
+    // （且必在轮末总结发出之后），前端才置 isRunning=false 并排空队列。
+    let coreDoneSeen = false;
     const emitRoundSummaryOnce = async (): Promise<void> => {
       if (roundSummarySent) return;
       roundSummarySent = true;
       try {
-        // 超时保护：总结是一次 LLM 调用，不能让它无限拖住 WS 收尾（#31）。
-        await Promise.race([
-          this.emitRoundSummary(sessionId, agent, assistantMsg.id, roundOutcome),
-          new Promise((resolve) => setTimeout(resolve, 8000)),
-        ]);
+        // #55 时序修复：超时保护只应包住「LLM 调用本身」(见 emitRoundSummary 内部)，
+        // 这里**绝不**再套 8s Promise.race——否则 Promise.race 抢先 resolve 后本函数即返回，
+        // 调用方随即发出 done，而 round_summary 完成体还在后头 → 前端在总结未就位时就把队列排空
+        // （用户反馈「总结没结束队列里的消息就发出去了」）。emitRoundSummary 自身已保证「必发
+        // round_summary 完成体（超时兜底）」，故此处直接 await 即可，done 必然在 summary 之后到达。
+        await this.emitRoundSummary(sessionId, agent, assistantMsg.id, roundOutcome);
       } catch {
         /* 总结生成失败非致命，前端回退本地汇总 */
       }
@@ -1366,14 +1950,27 @@ export class AgentService extends EventEmitter {
               type: "context_hint",
               hint: mapContextHint(meta),
             } as WSMessage);
-            // P2-7 上下文用量：把 token 拆解透传给前端用量面板
-            this.emit("agentEvent", sessionId, {
-              type: "context_usage",
-              usage: mapContextUsage(meta),
-            } as WSMessage);
+            {
+              // P2-7 上下文用量：把 token 拆解透传给前端用量面板；
+              // #上下文持久化：同时把最近一次快照落库（best-effort），供 /task-state 在打开会话时回放，
+              // 修复「切回已完成会话上下文显示 0 / 窗口上限」。
+              const usageSnapshot = mapContextUsage(meta);
+              this.emit("agentEvent", sessionId, {
+                type: "context_usage",
+                usage: usageSnapshot,
+              } as WSMessage);
+              try {
+                this.getSessionMgr()?.saveContextUsage?.(sessionId, usageSnapshot);
+              } catch { /* 落库失败不影响推送 */ }
+            }
             continue;
           }
-          if ((event as any).type === "done" && (event as any).cancelled) roundOutcome = "cancelled";
+          if ((event as any).type === "done") {
+            coreDoneSeen = true;
+            if ((event as any).cancelled) roundOutcome = "cancelled";
+            // #8 对称修复：计划模式同样在 done 之前发出轮末总结，避免 finally 兜底晚于 done 被前端关 WS 丢弃（总结卡永驻「生成中」）
+            await emitRoundSummaryOnce();
+          }
           await this.processAgentEvent(sessionId, event, assistantMsg);
         }
       } else {
@@ -1386,14 +1983,23 @@ export class AgentService extends EventEmitter {
               type: "context_hint",
               hint: mapContextHint(meta),
             } as WSMessage);
-            // P2-7 上下文用量：把 token 拆解透传给前端用量面板
-            this.emit("agentEvent", sessionId, {
-              type: "context_usage",
-              usage: mapContextUsage(meta),
-            } as WSMessage);
+            {
+              // P2-7 上下文用量：把 token 拆解透传给前端用量面板；
+              // #上下文持久化：同时把最近一次快照落库（best-effort），供 /task-state 在打开会话时回放，
+              // 修复「切回已完成会话上下文显示 0 / 窗口上限」。
+              const usageSnapshot = mapContextUsage(meta);
+              this.emit("agentEvent", sessionId, {
+                type: "context_usage",
+                usage: usageSnapshot,
+              } as WSMessage);
+              try {
+                this.getSessionMgr()?.saveContextUsage?.(sessionId, usageSnapshot);
+              } catch { /* 落库失败不影响推送 */ }
+            }
             continue;
           }
           if ((event as any).type === "done") {
+            coreDoneSeen = true;
             if ((event as any).cancelled) roundOutcome = "cancelled";
             // #26/#31 排序修复：前端一收到 done 就关闭 WS，故「简单任务」徽标与「本轮总结」一律在 done
             // **之前**发出；**取消时也发总结**（#31 结果报告须覆盖取消），并在总结里标注终态。
@@ -1408,19 +2014,39 @@ export class AgentService extends EventEmitter {
     } catch (runErr) {
       // #31-③-1：执行**异常中断**也必须产出「结果报告」，否则用户只看到报错、没有任何收尾概览。
       roundOutcome = "error";
-      console.error("[AgentService] 本轮执行异常，仍将生成结果报告:", runErr);
+      logger.error("agent", "本轮执行异常，仍将生成结果报告", runErr);
       await emitRoundSummaryOnce();
       throw runErr;
     } finally {
+      // 运行收尾日志：无论正常/异常/取消，统一在此记录，便于排查「后台出错」现场
+      logger.info("agent", `会话 ${sessionId} 运行结束（终态=${roundOutcome}）`);
       // 计划路径兜底：经典路径已在 done 前发出（见上），once 守卫保证不重复、不晚发丢包。
       try {
         await emitRoundSummaryOnce();
       } catch {
         /* 非致命 */
       }
+      // #55：executePlan 正常完成时 core 在 task_done 后直接结束、不发 done → 前端此前只能靠
+      // task_done 提前收尾（isRunning=false + 关 WS），导致轮末总结（最长 8s）生成期间队列被排空、
+      // round_summary 完成体发到已关闭的旧连接上丢失（总结卡骨架永驻「生成中」）。
+      // 统一在总结发出之后补发 done 作为每轮收尾信号（core 已发过则不重复）：
+      // 前端收到 done 才置 isRunning=false 并排空队列——那时总结已就位、WS 仍开着（完成体必达）。
+      if (!coreDoneSeen) {
+        this.emit("agentEvent", sessionId, {
+          type: "done",
+          cancelled: roundOutcome === "cancelled",
+        } as WSMessage);
+      }
       const mgr = this.getSessionMgr();
       if (mgr) {
-        mgr.updateMessage(sessionId, assistantMsg.id, assistantMsg.content, assistantMsg.toolResults);
+        // #42-4：连 tool_calls 一并回写（旧签名只写 content/tool_results，tool_calls 永失）
+        mgr.updateMessage(
+          sessionId,
+          assistantMsg.id,
+          assistantMsg.content,
+          assistantMsg.toolResults,
+          assistantMsg.toolCalls,
+        );
       }
       this.activeAgents.delete(sessionId);
     }
@@ -1444,6 +2070,10 @@ export class AgentService extends EventEmitter {
    * @returns 已注册全部工具的 ToolRegistry
    */
   private async buildToolRegistry(): Promise<any> {
+    // #144：先确保 core 符号已懒加载——此前「能力」页在未选对话时查询，loadCore 尚未执行、
+    // ToolRegistry 仍为 null，new ToolRegistry() 抛错被 catch 吞掉返回空数组（「暂无工具信息」）。
+    // 工具能力是 Agent 固有属性（12 族静态注册），不应依赖会话初始化时序；loadCore 幂等。
+    await loadCore();
     const registry = new ToolRegistry();
     // 注册基础工具
     const { createFileTools, createSearchTools, createGitTools, createWebTools } = await import("@ai-tool/core");
@@ -1478,6 +2108,11 @@ export class AgentService extends EventEmitter {
     const sm = this.getSessionMgr();
     if (sm) {
       registry.register(createPreferenceTool(sm));
+    }
+    // #157：历史对话检索工具（远期历史按需检索，闭包持有 SessionManager）
+    if (sm) {
+      const { createHistoryTool } = await import("@ai-tool/core");
+      registry.registerAll(createHistoryTool(sm));
     }
     return registry;
   }
@@ -1517,17 +2152,97 @@ export class AgentService extends EventEmitter {
   ): Promise<void> {
     if (!agent || typeof agent.summarizeRound !== "function") return;
     const round = typeof agent.currentRound === "function" ? agent.currentRound() : 1;
+    // #70（B+A 条件式总结）：纯问答轮（0 工具）core 不调 LLM 归纳，summarizeRound 会**近似同步**
+    // 返回直答结果报告；此时若仍先发 pending 骨架，前端会闪一下「正在生成本轮总结…」再被立刻覆盖
+    // （观感突兀）。故先用 core 同一判据探一次：需要 LLM 才发骨架，不需要就直接发实体。
+    // typeof 守卫：core dist 未重建时该方法缺失 → 退回旧行为（总是发骨架），不会抛错。
+    const needsLlm =
+      typeof agent.needsLlmSummary === "function" ? agent.needsLlmSummary() : true;
+    // #75：纯问答轮（0 工具）core 的 buildDirectAnswerSummary 已返回 null（不产卡），
+    // 但此处若仍 emit round_summary，前端会收到一个空实体 → 照样冒出一张空卡（缺口 A）。
+    // 故纯问答轮**彻底不发** round_summary（pending 与实体都不发），答案即 agent 正文。
+    // typeof 守卫：core dist 未重建时 needsLlmSummary 缺失 → needsLlm=true 退回旧行为，安全。
+    if (!needsLlm) return;
+    // #41-问题1：summary 是一次 LLM 调用、产出为 JSON 对象，无法增量渲染；若只在生成完才发，
+    // 前端会从「执行流结束」直接跳到「总结卡」，观感上就是「凭空蹦出来」。
+    // 故先发一个 pending 骨架事件占位，让前端即时渲染「正在生成本轮总结…」，生成完再用实体覆盖。
+    if (needsLlm) {
+      this.emit("agentEvent", sessionId, {
+        type: "round_summary",
+        messageId: assistantId,
+        round,
+        pending: true,
+      } as WSMessage);
+    }
     // #31：把终态透传给 core，让总结如实措辞（取消/中断不谎报"已完成"）
-    const summary = await agent.summarizeRound(round, outcome);
+    // #55 时序修复（关键）：超时保护**只包住 LLM 调用**，绝不包住「发送 summary 事件」。
+    // 旧实现把整个 emitRoundSummary 放进 Promise.race(8000)，一旦总结生成超过 8s，定时器抢先
+    // resolve，使 done 在 round_summary 完成体之前到达；前端据此置 isRunning=false 排空队列，
+    // 表现为「上一轮还在生成中、下一轮已开始」（用户截图反馈）。
+    // 现改为：LLM 调用超时仅返回 null，仍由下方统一发出 round_summary 完成体（兜底内容），
+    // 保证 done 永远在 round_summary 之后到达；前端 composeFinalSummary 会以 agent 实际正文
+    // 覆盖 overview，故兜底留空 overview 也安全。
+    // #99（用户设计）：轮末 LLM 总结「宁可等久、绝不因慢而丢弃」。
+    // 不再用 14s 短时限把「慢」当失败——summarizeRound 内部已 await 完整流式响应，
+    // 只有在「真正的网络/API/解析异常」时才会回落 buildLocalRoundSummary（其内部 catch）。
+    // 仅保留一个很宽的天花板（视为连接挂死→按异常兜底），正常慢请求会完整返回真实归纳。
+    // 须 < 前端 TASK_DONE_FALLBACK_MS(120000)，确保服务端 done 始终先于前端兜底定时器到达（保持 #55 时序）。
+    const SUMMARY_MAX_WAIT_MS = 90000;
+    logger.info("agent", `[轮末总结] 开始为 round ${round} 生成结果报告（过程轮，调 LLM 归纳）`);
+    let summary: any = null;
+    try {
+      summary = await Promise.race([
+        agent.summarizeRound(round, outcome, (delta: string) => {
+          // #105：流式打字机——把 LLM 边生成边抽出的 overview 增量片段实时下发给前端
+          if (delta) {
+            this.emit("agentEvent", sessionId, {
+              type: "round_summary_delta",
+              messageId: assistantId,
+              delta,
+            } as WSMessage);
+          }
+        }),
+        new Promise((resolve) => setTimeout(() => resolve(null), SUMMARY_MAX_WAIT_MS)),
+      ]);
+    } catch (err) {
+      logger.error("agent", `[轮末总结] round ${round} summarizeRound 抛异常，转本地兜底`, err);
+      summary = null;
+    }
+    if (!summary) {
+      logger.warn("agent", `[轮末总结] round ${round} 未产出真实归纳（超时或 LLM 异常），已用本地兜底卡`);
+    } else {
+      logger.info("agent", `[轮末总结] round ${round} 真实归纳已生成（overview 长度 ${String((summary.overview || "").length)}）`);
+    }
+    // #94：LLM 超时/异常导致 summarizeRound 返回 null 时，用 core 真实 roundToolStats 重建统计，
+    // 避免落库空卡（stats.total=0）使「本轮执行」卡片恒显 0 次（用户反馈）。
+    // computeRoundStats / buildLocalRoundSummary 是 core 私有方法，经 (agent as any) 在运行时访问；
+    // 二者均随现有 dist 发布，无需重建 core。typeof 守卫保证安全降级。
+    let finalSummary: any = summary;
+    if (!finalSummary && typeof (agent as any).buildLocalRoundSummary === "function") {
+      const uq = (agent as any).currentUserQuestion || (agent as any).lastUserMessage || "";
+      finalSummary = (agent as any).buildLocalRoundSummary(uq, outcome);
+    }
+    if (!finalSummary && typeof (agent as any).computeRoundStats === "function") {
+      finalSummary = { overview: "", stats: (agent as any).computeRoundStats(), sections: [], outcome };
+    }
+    if (!finalSummary) {
+      finalSummary = { overview: "", stats: { total: 0, done: 0, failed: 0, skipped: 0 }, sections: [], outcome };
+    }
     this.emit("agentEvent", sessionId, {
       type: "round_summary",
       messageId: assistantId,
       round,
-      summary,
+      summary: finalSummary,
     } as WSMessage);
   }
 
   private async processAgentEvent(sessionId: string, event: any, assistantMsg: StoredMessage): Promise<void> {
+    // #115-6：每个事件即一次活动打点（含心跳/工具/文本/trace 等）——僵尸判定依据
+    this.runLastActivityAt.set(sessionId, Date.now());
+    // #60:关键操作日志——core 上报的运行错误（warn 级；事件本身仍走后续通用转发）
+    if (event.type === "error") {
+      logger.warn("agent", `[错误] 会话 ${sessionId}：${event.message || event.content || "未知错误"}`);
+    }
     const wsMsg: WSMessage = {
       type: event.type as WSMessage["type"],
       content: event.content,
@@ -1543,6 +2258,37 @@ export class AgentService extends EventEmitter {
     };
 
     // 能力 B：Agent 循环轨迹 — 落库 agent_trace 并转发给前端（独立分支，避免被末尾通用 wsMsg 丢弃 entry）。
+    if (event.type === "ask_resolved") {
+      logger.info("agent", `[授权] 会话 ${sessionId} 中断已恢复 interruptId=${event.interruptId}`);
+      this.emit("agentEvent", sessionId, {
+        type: "ask_resolved",
+        interruptId: event.interruptId,
+        items: event.items,
+      } as WSMessage);
+      return;
+    }
+    // #57 超时/断线自动拒绝广播：透传给前端关闭中断卡，避免卡片永驻、点击无效
+    if (event.type === "interrupt_closed") {
+      logger.info("agent", `[授权] 会话 ${sessionId} 中断自动关闭（超时/拒绝）interruptId=${event.interruptId}`);
+      // #163 附带修复：超时/断线自动关闭时也要把 task_interrupts 落终态。
+      // 旧实现只在用户真实响应时 resolveTaskInterrupt，超时路径不落库 → 该条永远停在 pending，
+      // 中断记录与计划实际状态长期不一致（回放/排障会被误导）。
+      try {
+        const mgr = this.getSessionMgr();
+        if (mgr && typeof mgr.resolveTaskInterrupt === "function") {
+          mgr.resolveTaskInterrupt(event.interruptId, `自动关闭: ${event.message || "等待响应超时"}`);
+        }
+      } catch (err) {
+        logger.warn("agent", `中断落终态失败 interruptId=${event.interruptId}`, err);
+      }
+      this.emit("agentEvent", sessionId, {
+        type: "interrupt_closed",
+        interruptId: event.interruptId,
+        message: event.message,
+        auto: event.auto,
+      } as WSMessage);
+      return;
+    }
     if (event.type === "trace") {
       try {
         const mgr = this.getSessionMgr();
@@ -1556,10 +2302,39 @@ export class AgentService extends EventEmitter {
       return;
     }
 
+    // 功能 D：子代理状态透传（主代理委派子任务后下发给前端的进度卡片，不阻断主对话流）。
+    // 必须在末尾通用 wsMsg 之前显式处理：通用 wsMsg 不携带 taskId/label/status/result，会丢字段导致前端卡片无法渲染。
+    if (event.type === "subagent_status") {
+      this.emit("agentEvent", sessionId, {
+        type: "subagent_status",
+        taskId: event.taskId,
+        status: event.status,
+        label: event.label,
+        stepId: event.stepId,
+        planId: event.planId,
+        result: event.result,
+      } as WSMessage);
+      return;
+    }
+
     if (event.type === "text") {
       assistantMsg.content += event.content || "";
     } else if (event.type === "tool_end") {
       if (!assistantMsg.toolResults) assistantMsg.toolResults = [];
+      // #42-4：同步累积 tool_calls。此前只记 toolResults，导致落库后 assistant 消息
+      // 的 tool_calls 恒为空，而 tool_results 有值 → 重开会话还原出的 tool 消息成为孤儿
+      // （OpenAI 协议要求 tool 消息必须紧跟其 parent 的 assistant.tool_calls）。
+      // 这里按 tool_end 事件携带的 toolCallId/toolName 重建最小可用的 toolCalls 条目。
+      if (!assistantMsg.toolCalls) assistantMsg.toolCalls = [];
+      if (event.toolCallId && !assistantMsg.toolCalls.some((t) => t.id === event.toolCallId)) {
+        assistantMsg.toolCalls.push({
+          id: event.toolCallId,
+          function: {
+            name: event.toolName || "",
+            arguments: JSON.stringify(event.params || {}),
+          },
+        });
+      }
       const currentStep = this.sessionCurrentStep.get(sessionId);
       const result = event.result;
       const success = result?.success !== false;
@@ -1568,14 +2343,24 @@ export class AgentService extends EventEmitter {
         : typeof result === "string"
           ? result
           : JSON.stringify(result);
+      // #60:关键操作日志——工具执行结果（名称+成败；失败附错误摘要）
+      logger.info(
+        "agent",
+        success
+          ? `[工具] 会话 ${sessionId} ${event.toolName || "?"} 执行成功`
+          : `[工具] 会话 ${sessionId} ${event.toolName || "?"} 执行失败：${String(output).slice(0, 120)}`,
+      );
       const errorText = typeof result?.error === "string" ? result.error : undefined;
       assistantMsg.toolResults.push({
         toolCallId: event.toolCallId,
         name: event.toolName || "",
+        // #17 修复：此前成功时丢弃 error、失败时把 output 置空 → 回放/落库失真。
+        // 改为始终保留 output，并单独存 error，同时把原始 result 的其余字段一并携带，避免丢字段。
         result: {
+          ...(result && typeof result === "object" && !Array.isArray(result) ? result : {}),
           success,
-          output: success ? output : undefined,
-          error: success ? undefined : (errorText || output),
+          output,
+          error: success ? undefined : (errorText || undefined),
         },
         stepId: currentStep?.stepId,
         stepTitle: currentStep?.stepTitle,
@@ -1583,29 +2368,21 @@ export class AgentService extends EventEmitter {
       });
       try {
         const mgr = this.getSessionMgr();
-        if (mgr && currentStep?.stepId && currentStep?.planId) {
+        if (mgr) {
           const persistedToolCallId = event.toolCallId || crypto.randomUUID();
-          mgr.batchInsertToolCalls([{
+          mgr.recordToolCall({
             id: persistedToolCallId,
-            stepId: currentStep.stepId,
-            planId: currentStep.planId,
+            sessionId,
+            messageId: null,
+            stepId: currentStep?.stepId ?? null,
+            planId: currentStep?.planId ?? null,
+            turn: null,
             toolName: event.toolName || "",
             requestJson: JSON.stringify(event.params || {}),
             responseJson: JSON.stringify(event.result || {}),
             status: success ? "success" : "error",
+            errorText: success ? null : (errorText || null),
             durationMs: 0,
-          }]);
-
-          const existingStep = mgr.getTaskSteps(currentStep.planId).find((s: any) => s.id === currentStep.stepId);
-          const existingCalls = existingStep?.tool_calls_json ? JSON.parse(existingStep.tool_calls_json) : [];
-          existingCalls.push({
-            toolName: event.toolName || "",
-            request: event.params || {},
-            response: event.result || {},
-            createdAt: new Date().toISOString(),
-          });
-          mgr.updateTaskStep(currentStep.stepId, {
-            toolCallsJson: JSON.stringify(existingCalls),
           });
         }
       } catch { /* persistence is best-effort */ }
@@ -1620,6 +2397,7 @@ export class AgentService extends EventEmitter {
         }
         this.sessionStepTitles.set(sessionId, titles);
       }
+      logger.info("agent", `[规划] 会话 ${sessionId} 计划已生成 planId=${event.planId} 共 ${event.steps?.length ?? 0} 步`);
       this.emit("agentEvent", sessionId, {
         type: "task_plan",
         planId: event.planId,
@@ -1647,6 +2425,7 @@ export class AgentService extends EventEmitter {
       this.emit("agentEvent", sessionId, {
         type: "text",
         content: planSummary,
+        final: true,
       } as WSMessage);
 
       return;
@@ -1666,6 +2445,7 @@ export class AgentService extends EventEmitter {
           this.sessionStepTitles.set(sessionId, titles);
         }
       }
+      logger.info("agent", `[规划] 会话 ${sessionId} 计划再拆分（${event.steps?.length ?? 0} 步）reason=${event.reason || "未说明"}`);
       this.emit("agentEvent", sessionId, {
         type: "plan_resplit",
         planId: event.planId,
@@ -1686,6 +2466,11 @@ export class AgentService extends EventEmitter {
         detail: event.detail,
         result: event.result,
       });
+      // #60:关键操作日志——步骤状态流转
+      logger.info(
+        "agent",
+        `[步骤] 会话 ${sessionId} #${(event.stepIndex ?? 0) + 1} ${event.status}${event.detail ? "：" + String(event.detail).slice(0, 60) : ""}`,
+      );
 
         if (event.status === 'running') {
           const titles = this.sessionStepTitles.get(sessionId);
@@ -1729,6 +2514,7 @@ export class AgentService extends EventEmitter {
     }
 
     if (event.type === "task_pause") {
+      logger.warn("agent", `[暂停] 会话 ${sessionId} 任务暂停 reason=${event.reason || event.message || "未知"}`);
       this.emit("agentEvent", sessionId, {
         type: "task_pause",
         planId: event.planId,
@@ -1741,6 +2527,7 @@ export class AgentService extends EventEmitter {
       this.emit("agentEvent", sessionId, {
         type: "text",
         content: `任务暂停: ${event.message || event.reason || "等待处理"}`,
+        final: true,
       } as WSMessage);
 
       return;
@@ -1749,11 +2536,15 @@ export class AgentService extends EventEmitter {
     // 统一中断-恢复（HITL，决策①，§4.6）：转发 interrupt 给前端 InterruptCard，
     // 并落 task_interrupts(pending) 供回放/审计（resolve 时再更新为 resolved）。
     if (event.type === "interrupt") {
+      // #60:关键操作日志——HITL 授权挂起（类型+标题截断）
+      const itTitle = String(event.title || event.message || "").slice(0, 40);
+      logger.info("agent", `[授权] 会话 ${sessionId} 等待用户确认 kind=${event.kind || "?"}：${itTitle}`);
       this.emitInterruptToClient(sessionId, event);
       return;
     }
 
     if (event.type === "task_done") {
+      logger.info("agent", `[计划] 会话 ${sessionId} 计划执行完成 planId=${event.planId} status=${event.status || "done"}`);
       // G4 结构化总结（§4.1.3）：先 await Evaluator 再组装 TaskSummary，替代旧「先 emit 后丢弃评估」逻辑
       const stepsMap = this.sessionSteps.get(sessionId);
       const intent = this.sessionIntents.get(sessionId);
@@ -1826,6 +2617,7 @@ export class AgentService extends EventEmitter {
       this.emit("agentEvent", sessionId, {
         type: "text",
         content: `\n\u2063SUMMARY\u2063\n${summary.overview}`,
+        final: true,
       } as WSMessage);
 
       this.emit("agentEvent", sessionId, {
@@ -1895,6 +2687,7 @@ export class AgentService extends EventEmitter {
       wsMsg.inputTokens = event.inputTokens;
       wsMsg.outputTokens = event.outputTokens;
       wsMsg.estimatedCostUsd = event.estimatedCostUsd;
+      wsMsg.tokensSource = event.tokensSource; // #58:token 口径标注透传
       // P0 用量统计：按相邻增量持久化到 usage_stats（后端累加），供 /api/stats 聚合。
       // AgentLoop 已改为「每次运行重置累计」，故同一运行内 cost_update 单调增；跨运行首条会归零，
       // 此时 delta 为负 → 跳过并刷新基线，避免把上一运行的累计重复计入本会话。
@@ -1966,10 +2759,13 @@ export class AgentService extends EventEmitter {
       this.agentRegistry.release(projPath);
     }
     this.contextComposers.delete(sessionId);
-    // 清除在途 Promise,确保下次 runAgent 能新建实例
-    this.runPromises.delete(sessionId);
+    // P1-3：不再删除 runPromises——删除会令下一 runAgent 误判「无在途」而并发驱动同一 AgentLoop 实例（双跑）。
+    // 清理改由 guardedRun 的 p.finally() 在旧 run 真正结束后统一进行；此处仅置 cancelling 标志，
+    // 让新到达的 runAgent 在途分支 await 旧 run 干净结束后再开新 run，彻底杜绝双驱。
+    this.cancellingSessions_.add(sessionId);
     // RES-4：取消时一并清空排队消息与在途消息记录，避免取消后仍续跑
     this.messageQueue.delete(sessionId);
+    this.queuedKeys.delete(sessionId);
     this.currentMessage.delete(sessionId);
   }
 
@@ -1980,7 +2776,32 @@ export class AgentService extends EventEmitter {
   async rerunTool(sessionId: string, toolName: string, params: Record<string, unknown>): Promise<void> {
     const agent: any = this.activeAgents.get(sessionId);
     if (!agent || typeof agent.runSingleTool !== "function") {
-      this.emit("agentEvent", sessionId, { type: "error", content: "当前没有可重跑的运行实例" } as WSMessage);
+      this.emit("agentEvent", sessionId, {
+        type: "error",
+        content: "当前没有可重跑的运行实例",
+        message: "当前没有可重跑的运行实例",
+      } as WSMessage);
+      return;
+    }
+    // #182：有挂起的中断卡片时禁止重跑。中断卡的语义是「流程停在这里等你的结果」，
+    // 允许重跑等于让同一次运行被两条路径同时驱动：卡片还挂着、下面步骤却已经动了文件。
+    if (typeof agent.hasPendingInterrupt === "function" && agent.hasPendingInterrupt()) {
+      this.emit("agentEvent", sessionId, {
+        type: "error",
+        content: "当前有等待你响应的授权/追问卡片，请先完成它再重跑该步骤",
+        // 前端 error 分支读 message（content 会被忽略）→ 两处都带，保证提示能显示出来
+        message: "当前有等待你响应的授权/追问卡片，请先完成它再重跑该步骤",
+      } as WSMessage);
+      return;
+    }
+    // #188：本轮仍在执行时禁止重跑 —— 重跑与主循环会共用文件改动缓冲/工具中断控制器，
+    // 表现为「重跑的文件改动算到主循环头上」「点停止只杀掉其中一条」。
+    if (typeof agent.isRunning === "function" && agent.isRunning()) {
+      this.emit("agentEvent", sessionId, {
+        type: "error",
+        content: "Agent 正在执行本轮任务，请等本轮结束后再重跑该步骤",
+        message: "Agent 正在执行本轮任务，请等本轮结束后再重跑该步骤",
+      } as WSMessage);
       return;
     }
     const transientMsg: any = { id: `rerun-${Date.now()}`, role: "assistant", content: "", toolResults: [] };
@@ -1989,10 +2810,12 @@ export class AgentService extends EventEmitter {
         await this.processAgentEvent(sessionId, event, transientMsg);
       }
     } catch (e: any) {
-      this.emit("agentEvent", sessionId, { type: "error", content: `重跑失败: ${e?.message || e}` } as WSMessage);
+      const msg = `重跑失败: ${e?.message || e}`;
+      this.emit("agentEvent", sessionId, { type: "error", content: msg, message: msg } as WSMessage);
     }
   }
 }
 
 /** 全局单例：所有路由/WS 共享同一个 AgentService 实例。 */
 export const agentService = new AgentService();
+
