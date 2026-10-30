@@ -1,3 +1,8 @@
+/**
+ * Permission policy。
+ *
+ * 导出符号：DEFAULT_PERMISSION_PRESET, DEFAULT_SUPERVISION, resolveToolGate, presetToAutoConfirm, normalizePermissionPreset, normalizeSupervision。
+ */
 import type { PermissionPreset, Supervision } from "../types";
 
 /**
@@ -13,9 +18,10 @@ import type { PermissionPreset, Supervision } from "../types";
  *  2. **信任渐进**（risky）：写文件 / 执行命令等，balanced 档首次确认，勾选「记住」后本会话放行；
  *  3. **直接放行**（safe）：读文件 / 搜索等查询操作，除 strict 档外不打扰。
  */
+import type { ToolRiskClass, ToolGateDecision, ToolOverride } from "./permission-policy-types";
+export type { ToolRiskClass, ToolGateDecision, ToolOverride } from "./permission-policy-types";
 
 /** 归一化后的工具风险级别（tool.riskLevel 的 'moderate' 已归一为 'risky'） */
-export type ToolRiskClass = "safe" | "risky" | "dangerous";
 
 /** 默认权限档位：均衡（写操作首次确认 + 信任渐进） */
 export const DEFAULT_PERMISSION_PRESET: PermissionPreset = "balanced";
@@ -24,17 +30,6 @@ export const DEFAULT_PERMISSION_PRESET: PermissionPreset = "balanced";
 export const DEFAULT_SUPERVISION: Supervision = "step";
 
 /** 单次工具门禁裁决结果 */
-export interface ToolGateDecision {
-  /** 是否需要向用户发起确认中断 */
-  needsConfirm: boolean;
-  /**
-   * 是否允许参与信任缓存（命中则跳过中断；授权且勾选「记住」则写入）。
-   * 硬底线与"显式加强监督"场景恒为 false，避免一次授权永久放行。
-   */
-  trustEligible: boolean;
-  /** 判定来源，便于日志排查与中断卡文案 */
-  reason: "hard-line" | "supervision" | "tool-approval" | "preset" | "auto-pass" | "tool-override";
-}
 
 /** 该档位是否接受「记住此授权」（仅"首次确认后放行"语义的档位为 true） */
 function presetAllowsTrust(preset: PermissionPreset): boolean {
@@ -62,7 +57,6 @@ function presetAllowsTrust(preset: PermissionPreset): boolean {
  * @returns 是否确认 + 是否可走信任缓存 + 判定来源
  */
 /** 单工具细项覆盖（"各命令细项开关"）：allow=放行 / deny=每次确认不可记 / ask=每次确认可记 */
-export type ToolOverride = "allow" | "deny" | "ask";
 
 export function resolveToolGate(params: {
   preset: PermissionPreset;
@@ -168,3 +162,4 @@ export function normalizeSupervision(value: unknown): Supervision {
     ? value
     : DEFAULT_SUPERVISION;
 }
+
