@@ -45,10 +45,20 @@
                 <artifactId>slf4j-api</artifactId>
                 <version>${slf4j.version}</version>
             </dependency>
+            <!-- Logback：classic 与 core 必须锁定为同一版本，且须对齐 Spring Boot 3.5.8 管理的 1.5.21。
+                 ① 二者不一致会拆包（classic 调 core 的 getDefaultConverterSupplierMap() 时 AbstractMethodError）；
+                 ② 版本过低则 Spring Boot 3.5.8 的 LogbackConfigurator 调 LoggerContext.getConfigurationLock()
+                    （1.5.12+ 才有）时 NoSuchMethodError。1.5.21 是 Boot 3.5.8 的受管版本，直接对齐最稳。
+                 根 POM 直接写的 DM 条目优先级高于子模块 import 的 spring-ai BOM，可压住其对 logback-core 的覆盖。 -->
             <dependency>
                 <groupId>ch.qos.logback</groupId>
                 <artifactId>logback-classic</artifactId>
-                <version>1.5.6</version>
+                <version>1.5.21</version>
+            </dependency>
+            <dependency>
+                <groupId>ch.qos.logback</groupId>
+                <artifactId>logback-core</artifactId>
+                <version>1.5.21</version>
             </dependency>
             <!-- 测试 -->
             <dependency>
