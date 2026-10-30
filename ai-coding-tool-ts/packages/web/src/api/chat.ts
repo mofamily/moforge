@@ -1,3 +1,8 @@
+/**
+ * Chat。
+ *
+ * 导出符号：chatApi, createChatWS。
+ */
 import type { WSMessage } from "../types";
 import type { ChatMessage } from "../types/chat";
 import { getAuthHeaders, getAuthQuery } from "./auth";
@@ -5,14 +10,8 @@ import { getAuthHeaders, getAuthQuery } from "./auth";
 /**
  * 发送聊天消息后服务器的即时响应（仅表示已受理，不等于生成完成）。
  */
-export interface ChatSendResponse {
-  /** 归属的会话 id */
-  sessionId: string;
-  /** 受理状态，固定为 "accepted" */
-  status: "accepted";
-  /** 服务端回执信息 */
-  message: string;
-}
+import type { ChatSendResponse, TaskStateSnapshot } from "./chat-types";
+export type { ChatSendResponse, TaskStateSnapshot } from "./chat-types";
 
 /**
  * 任务（计划）运行时状态的完整快照，由后端一次性下发。
@@ -20,85 +19,6 @@ export interface ChatSendResponse {
  * 包含当前计划、其下所有步骤以及每个步骤产生的工具调用明细，
  * 用于前端渲染任务面板与工具调用卡片。
  */
-export interface TaskStateSnapshot {
-  /** 当前计划；若无进行中的计划则为 null */
-  plan: {
-    /** 计划唯一标识 */
-    id: string;
-    /** 所属会话 id */
-    sessionId: string;
-    /** 计划整体状态（字符串透传后端） */
-    status: string;
-    /** 当前正在执行的步骤下标 */
-    currentStepIndex: number;
-    /** 步骤总数 */
-    stepsCount: number;
-    /** 开始时间（ISO 字符串，可选） */
-    startedAt?: string;
-    /** 完成时间（ISO 字符串，可选） */
-    completedAt?: string;
-  } | null;
-  /** 计划下的全部步骤列表 */
-  steps: Array<{
-    /** 步骤唯一标识 */
-    id: string;
-    /** 所属计划 id */
-    plan_id: string;
-    /** 步骤序号 */
-    step_index: number;
-    /** 步骤标题 */
-    title: string;
-    /** 步骤描述 */
-    description: string;
-    /** 步骤执行状态 */
-    status: "pending" | "running" | "completed" | "failed" | "skipped";
-    /** 安全等级：安全 / 有风险 / 危险 */
-    safety: "safe" | "risky" | "dangerous";
-    /** 复杂度：简单 / 适中 / 复杂 */
-    complexity: "simple" | "moderate" | "complex";
-    /** 依赖关系（JSON 字符串，需解析） */
-    dependencies_json: string;
-    /** 工具调用记录（JSON 字符串，需解析） */
-    tool_calls_json: string;
-    /** 结果摘要 */
-    result_summary: string;
-    /** 失败时的错误信息（可选） */
-    error_message?: string;
-    /** 父步骤 id（用于子任务嵌套，可选） */
-    parent_step_id?: string | null;
-    /** 嵌套深度（可选） */
-    depth?: number;
-    /** 关联文件路径（可选） */
-    path?: string;
-  }>;
-  /** 所有工具调用明细 */
-  toolCalls: Array<{
-    /** 工具调用唯一标识 */
-    id: string;
-    /** 所属步骤 id */
-    step_id: string;
-    /** 所属计划 id */
-    plan_id: string;
-    /** 工具名称（如 read_file、exec 等） */
-    tool_name: string;
-    /** 请求参数（JSON 字符串，需解析） */
-    request_json: string;
-    /** 响应结果（JSON 字符串，需解析） */
-    response_json: string;
-    /** 调用状态（字符串透传后端） */
-    status: string;
-    /** 耗时（毫秒，可选） */
-    duration_ms?: number;
-    /** 创建时间（ISO 字符串） */
-    created_at: string;
-  }>;
-  /** §S1/L1：后台 agent 是否有挂起（未解决）的 HITL 中断；直接模式（无 plan）中断也依赖此字段驱动卡片恢复 */
-  hasPendingInterrupt?: boolean;
-  /** §L7：后台 agent 是否处于主运行循环进行中（thinking/acting，含挂起中断态）；用于「无 plan、无挂起中断的纯运行态」切回时重建 WS 订阅实时刷新 UI */
-  isRunning?: boolean;
-  /** 简单任务标记：无 Plan 但已在本会话完成过一次助手回复（H5，§18.6.5） */
-  simpleTaskDone?: boolean;
-}
 
 /**
  * 聊天相关接口：拉取历史消息、拉取任务状态快照。
@@ -118,6 +38,30 @@ export const chatApi = {
       headers: { ...getAuthHeaders() },
     });
     if (!res.ok) throw new Error("Failed to load task state");
+    return res.json();
+  },
+  /** §3.1 设置某会话的服务端队列策略（serial / drop_oldest / priority / reject）与可选容量上限 */
+  setQueuePolicy: async (
+    sessionId: string,
+    policy: string,
+    maxQueue?: number,
+  ): Promise<{ ok: boolean; policy: string; maxQueue?: number; queueDepth?: number }> => {
+    const res = await fetch(`/api/chat/queue-policy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ sessionId, policy, maxQueue }),
+    });
+    if (!res.ok) throw new Error("设置队列策略失败");
+    return res.json();
+  },
+  /** §3.1 清空某会话的服务端排队消息（不中断在途任务） */
+  clearBackendQueue: async (sessionId: string): Promise<{ ok: boolean }> => {
+    const res = await fetch(`/api/chat/clear-queue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ sessionId }),
+    });
+    if (!res.ok) throw new Error("清空服务端队列失败");
     return res.json();
   },
 };
@@ -155,6 +99,9 @@ export function createChatWS(sessionId: string): {
   const RECONNECT_DELAY = 1500;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * 创建 whenReady Promise 及其 resolve/reject 句柄，供 connect 后由服务器 connected 消息 resolve。
+ */
   function makeReady() {
     wsReady = new Promise<void>((resolve, reject) => {
       resolveReady = resolve;
@@ -162,6 +109,9 @@ export function createChatWS(sessionId: string): {
     });
   }
 
+/**
+ * 建立 WebSocket 连接：new WebSocket 后注册 open/message/error/close 监听；收到 connected 标记就绪，意外断开时自动重连（最多 5 次）。
+ */
   function connect() {
     makeReady();
     const socket = new WebSocket(wsUrl);
@@ -214,14 +164,25 @@ export function createChatWS(sessionId: string): {
 
   connect();
 
+/**
+ * 订阅 WebSocket 消息事件（加入 handlers 集合）。
+ * @param handler 消息回调
+ */
   function onEvent(handler: (msg: WSMessage) => void) {
     handlers.add(handler);
   }
 
+/**
+ * 取消订阅 WebSocket 消息事件（从 handlers 集合移除）。
+ * @param handler 消息回调
+ */
   function offEvent(handler: (msg: WSMessage) => void) {
     handlers.delete(handler);
   }
 
+/**
+ * 向前端发送取消指令：连接可用时 ws.send({type:'cancel'})。
+ */
   function sendCancel() {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "cancel" }));
@@ -241,6 +202,9 @@ export function createChatWS(sessionId: string): {
     return false;
   }
 
+/**
+ * 主动关闭连接：标记 closedByUser、清除重连定时器并关闭底层 ws。
+ */
   function close() {
     closedByUser = true;
     if (reconnectTimer) {
@@ -262,3 +226,4 @@ export function createChatWS(sessionId: string): {
     close,
   };
 }
+
