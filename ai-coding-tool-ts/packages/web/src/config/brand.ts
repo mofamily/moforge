@@ -21,3 +21,13 @@ export const BRAND = {
   /** 标语 */
   slogan: "你的私人代码工坊",
 } as const;
+
+/**
+ * 文档站点（VitePress）本地开发地址。
+ *
+ * 由 `dev:web` 一并拉起（见 ai-coding-tool-ts/package.json 的 `dev:docs`，
+ * 固定 `--port 5173`）；若未随 dev:web 启动 docs，点击按钮将打不开——
+ * 请确认 docs 服务已在 http://localhost:5173 运行（或单独 `pnpm run dev:docs`）。
+ * 端口改动需同步本常量与 dev:docs 脚本。
+ */
+export const DOCS_URL = "http://localhost:5173";

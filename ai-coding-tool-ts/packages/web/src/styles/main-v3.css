@@ -101,3 +101,27 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
+
+/* #164 夜间模式 markdown 白底根治。
+   原因：github-markdown-css v5 的 .markdown-body 背景只由 @media (prefers-color-scheme: dark)
+   切换，而本应用深色是写 <html data-theme>（stores/settings.ts applyTheme），两套机制错位 →
+   浏览器偏好报 light 时，深色界面里嵌一块白底表格（聊天区执行流 / 总结卡 / 文件预览都受影响）。
+   这里按 data-theme 显式覆盖 v5 实际消费的变量名（--bgColor-* / --fgColor-* / --borderColor-*）。 */
+[data-theme="dark"] .markdown-body {
+  color-scheme: dark;
+  --bgColor-default: #16161e;
+  --bgColor-muted: #1f2335;
+  --bgColor-inset: #11111b;
+  --fgColor-default: #c0caf5;
+  --fgColor-muted: #9aa5ce;
+  --fgColor-link: #7aa2f7;
+  --fgColor-onEmphasis: #ffffff;
+  --borderColor-default: #2a2e42;
+  --borderColor-muted: #2a2e42;
+  --bgColor-neutralEmphasis: #2a2e42;
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
+}
+[data-theme="light"] .markdown-body {
+  color-scheme: light;
+}

@@ -4,6 +4,31 @@ import AutoImport from "unplugin-auto-import/vite";
 import Components from "unplugin-vue-components/vite";
 import { ElementPlusResolver } from "unplugin-vue-components/resolvers";
 import { resolve } from "path";
+import { readFile } from "node:fs/promises";
+
+/**
+ * monaco-editor 内部的 marked.js 等文件带 `//# sourceMappingURL=*.umd.js.map` 注释，
+ * 但对应 .map 文件在 npm 包里根本不存在。Vite 转换这些文件时会去读该 map → ENOENT，
+ * 报 "Failed to load source map"（被 logger.warn 吞掉，非致命、不影响运行，但会刷屏）。
+ * 注意：Vite 5.4 的 server.sourcemapIgnoreList 只在「已读到 map」之后生效，挡不住本次读取，
+ * 因此用 pre-load 钩子在 Vite 读 map 之前剥掉该注释，使其找不到 map 注释、不再尝试读取。
+ */
+function stripMonacoSourceMapComment() {
+  return {
+    name: "strip-monaco-sourcemap-comment",
+    enforce: "pre",
+    async load(id) {
+      if (!id.includes("monaco-editor") || !id.endsWith(".js")) return null;
+      try {
+        const code = await readFile(id, "utf-8");
+        if (!code.includes("sourceMappingURL")) return null; // 无注释不拦截，走默认读取
+        return code.replace(/\/\/[#@]\s*sourceMappingURL=[^\n]*\n?/g, "");
+      } catch {
+        return null;
+      }
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
@@ -12,6 +37,8 @@ export default defineConfig({
     // 但 V3 入口已显式 app.use(ElementPlus) 全量注册，不影响功能。
     AutoImport({ resolvers: [ElementPlusResolver()] }),
     Components({ resolvers: [ElementPlusResolver()] }),
+    // 消除 monaco-editor 缺失 source map 引发的 "Failed to load source map" 噪声（见上方函数注释）
+    stripMonacoSourceMapComment(),
   ],
   resolve: { alias: { "@": resolve(import.meta.dirname, "src") } },
   // dev 临时：禁用整个 optimizeDeps 会让 element-plus 传递依赖 dayjs 缺 CJS interop 而炸（SyntaxError）。

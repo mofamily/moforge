@@ -38,8 +38,14 @@
       :visible="!!projectStore.selectedFile"
       :file-path="projectStore.selectedFile || ''"
       @close="projectStore.selectedFile = null"
+      @minimize="minimizePreview"
     />
-    <!-- 工作目录选择器：仅在「发送消息时当前会话尚未绑定目录」等场景按需弹出（ChatPanelV3 内触发），
+    <!-- #141：最小化的文件预览悬浮条（左下角，点击恢复） -->
+    <PreviewMinimizedBar
+      :files="minimizedPreviews"
+      @restore="restorePreview"
+      @close="closeMinimized"
+    />    <!-- 工作目录选择器：仅在「发送消息时当前会话尚未绑定目录」等场景按需弹出（ChatPanelV3 内触发），
          初始化页面不再强制弹窗；目录正常由「会话」绑定或「新任务」时选定。
          避免之前硬编码 /workspace（本机不存在的容器路径）作为占位符导致所有文件读取打空。 -->
     <WorkspacePicker
@@ -66,11 +72,12 @@
  * 任务右键菜单。启动即初始化 Agent、加载设置与会话、清理无效任务。
  */
 import { ref, computed, watch, onMounted, onUnmounted, provide } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import SidebarV3 from "./components/SidebarV3.vue";
 import ChatPanelV3 from "./components/ChatPanelV3.vue";
 import RightPanelV3 from "./components/RightPanelV3.vue";
 import FilePreviewModal from "./components/FilePreviewModal.vue";
+import PreviewMinimizedBar from "./components/PreviewMinimizedBar.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import CreateTaskModal from "./components/CreateTaskModal.vue";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu.vue";
@@ -104,7 +111,25 @@ const agent = useAgent();
 provide("hitlInlineInChat", true);
 
 const createModalVisible = ref(false);
-const workspacePickerOpen = ref(false); // 工作目录选择器（强制弹，禁 /workspace 兜底）
+const workspacePickerOpen = ref(false);
+/** #141：最小化的文件预览栈（左下角悬浮条展示；点击恢复/× 关闭） */
+const minimizedPreviews = ref<string[]>([]);
+/** #141：最小化当前预览（弹窗关闭，文件进入悬浮条；同文件去重） */
+function minimizePreview() {
+  const f = projectStore.selectedFile;
+  if (!f) return;
+  if (!minimizedPreviews.value.includes(f)) minimizedPreviews.value.push(f);
+  projectStore.selectedFile = null;
+}
+/** #141：从悬浮条恢复预览 */
+function restorePreview(f: string) {
+  minimizedPreviews.value = minimizedPreviews.value.filter((x) => x !== f);
+  projectStore.selectedFile = f;
+}
+/** #141：从悬浮条直接关闭（不恢复） */
+function closeMinimized(f: string) {
+  minimizedPreviews.value = minimizedPreviews.value.filter((x) => x !== f);
+} // 工作目录选择器（强制弹，禁 /workspace 兜底）
 const selectedTaskId = ref<string>();
 const ctxMenuRef = ref<InstanceType<typeof ContextMenu>>();
 const ctxTargetId = ref<string>();
@@ -203,22 +228,44 @@ async function handleCreated(result: { taskId: string; sessionId: string }) {
   projectStore.loadFileTree();
 }
 
-function handleRenameTask(id: string) {
-  const name = prompt("重命名任务");
-  if (name) taskMetaStore.renameTask(id, name);
+async function handleRenameTask(id: string) {
+  try {
+    const { value } = await ElMessageBox.prompt("请输入新的任务名称", "重命名任务", {
+      confirmButtonText: "确定",
+      cancelButtonText: "取消",
+    });
+    if (value.trim()) taskMetaStore.renameTask(id, value.trim());
+  } catch {
+    // 用户取消
+  }
 }
 
-/** D21 备注编辑：编辑任务的 description 字段（与 rename/group 保持 prompt 风格一致） */
-function handleRemarkTask(id: string) {
+/** D21 备注编辑：编辑任务的 description 字段（与 rename/group 保持弹窗风格一致） */
+async function handleRemarkTask(id: string) {
   const task = taskMetaStore.getTask(id);
   if (!task) return;
-  const desc = prompt("编辑任务备注", task.description || "");
-  if (desc !== null) taskMetaStore.updateTask(id, { description: desc });
+  try {
+    const { value } = await ElMessageBox.prompt("请输入任务备注（留空即清空）", "编辑任务备注", {
+      confirmButtonText: "确定",
+      cancelButtonText: "取消",
+      inputValue: task.description || "",
+    });
+    taskMetaStore.updateTask(id, { description: value });
+  } catch {
+    // 用户取消
+  }
 }
 
-function handleGroupTask(id: string, _groupId?: string) {
-  const name = prompt("新建分组名称");
-  if (name) taskMetaStore.groupTask(id, name);
+async function handleGroupTask(id: string, _groupId?: string) {
+  try {
+    const { value } = await ElMessageBox.prompt("请输入新的分组名称", "新建分组", {
+      confirmButtonText: "确定",
+      cancelButtonText: "取消",
+    });
+    if (value.trim()) taskMetaStore.groupTask(id, value.trim());
+  } catch {
+    // 用户取消
+  }
 }
 
 function handleExportTask(id: string) {

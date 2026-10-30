@@ -14,10 +14,11 @@ import { useTaskStore } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 import { useActivityStore } from "../stores/activity";
 import { useMessageQueueStore } from "../stores/messageQueue";
-import type { SegStatus, SegText, SegTool, SegFile } from "../stores/activity";
-import { createChatWS } from "../api/chat";
+import type { SegStatus, SegTool, SegFile } from "../stores/activity";
+import { createChatWS, chatApi } from "../api/chat";
 import { getAuthHeaders } from "../api/auth";
 import type { WSMessage, ChatInputImage, VisionContent, InterruptResponse, TimelineStepItem, TrustGrant } from "../types";
+import type { ChatAttachment } from "../types/chat";
 import type { ProjectFile } from "../types/project";
 import type { ToolResult, TaskSummary } from "@ai-tool/core";
 import { pushServerLog } from "../composables/logStore";
@@ -26,6 +27,12 @@ import { pushTrace, saveRoundSummary } from "../composables/traceStore";
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+/** #95：当前在途（streaming）助手消息 id；用于「后台失联」时精准收敛该消息，避免 UI 永久「正在思考…」 */
+let currentStreamingAssistantId: string | null = null;
+/** #95：失联看门狗定时器句柄 */
+let livenessTimer: ReturnType<typeof setInterval> | null = null;
+/** #95：连续命中「后端已不在运行」的轮询次数（需达阈值才收敛，防启动竞态/瞬断误判） */
+let livenessMissCount = 0;
 /** 是否就绪（可作为初始态展示） */
 const sharedIsReady = ref(true);
 /** 是否有 Agent 任务正在运行 */
@@ -54,6 +61,14 @@ const sharedContextUsage = ref<{
   retrievedTurns: number;
   /** 召回涉及的话题 */
   topics: string[];
+  /** #58:上一轮 LLM 调用真实用量（Provider 回传 usage 时才有；无则展示层按估算兜底） */
+  measured?: {
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens?: number;
+  };
+  /** #58 自适应阈值:估算/实测校准因子 EMA（factor = 真实 prompt / 估算 prompt，samples 为样本数） */
+  calibration?: { factor: number; samples: number };
 }>({
   historyTokens: 0,
   retrievedTokens: 0,
@@ -69,9 +84,19 @@ const sharedReconnectAttempt = ref(0);
 /** 问题1/§4.1：规划阶段进度状态（progress/heartbeat 事件），供空 streaming 占位显示「仍在思考」 */
 const sharedPlanningStatus = ref("");
 /** 最近一次用户消息内容（V3 重新生成功能使用） */
-const sharedLastUserMessage = ref("");
+const sharedLastUserMessages = new Map<string, string>();
 /** 本会话「记住的授权」列表（§4.8.2 信任管理面板） */
 const sharedTrustGrants = ref<TrustGrant[]>([]);
+/** 功能 D：进行中/已完成的子代理任务视图（供对话区「后台子任务」卡片展示，不阻断主对话流） */
+export interface SubagentTaskView {
+  taskId: string;
+  label: string;
+  status: "pending" | "running" | "done" | "failed";
+  result?: string;
+}
+const sharedSubagentTasks = ref<Record<string, SubagentTaskView>>({});
+/** #103 续：resumeWS 冷启动宽限期——窗口内看门狗静默收敛不补系统提示（打开已完成会话时快照滞后的场景，避免噪音） */
+let resumeGraceUntil = 0;
 
 /**
  * 给 Promise 加超时，避免当后端不可达 / WS 握手卡住时调用方永久挂起。
@@ -94,6 +119,12 @@ function cleanPlanHint(msg?: string): string {
   return (msg || "").replace(/^[\u23f3\s]+/, "").trim();
 }
 
+/**
+ * 截断文本：先压缩空白并 trim，超过 n 字符则截断加省略号（用于摘要/标题展示）。
+ * @param s 原文
+ * @param n 最大长度
+ * @returns 截断后的文本
+ */
 function truncate(s: string, n: number): string {
   if (!s) return "";
   const t = s.replace(/\s+/g, " ").trim();
@@ -147,77 +178,164 @@ function safeJsonText(v: unknown): string | undefined {
 /** 已出现过 SUMMARY 标记的消息集合：标记之后的文本属「本轮总结」，不再进执行流（避免与总结卡重复） */
 const summaryStarted = new Set<string>();
 
+/** P1-1：队列排空 watch 只需注册一次（模块级单例），避免 switchSession 等 store 动作反复调用 useAgent 泄漏 watcher */
+let queueDrainWatcherRegistered = false;
+/** P2-8：上次发送失败而保留在队列中的条目 id，阻止自动无限重试 */
+let lastFailedQueueItemId: string | null = null;
+
+/**
+ * #55 task_done → done 收尾兜底：复杂任务（executePlan）的轮末总结（round_summary，最长 8s）
+ * 期间前端不再提前置 isRunning=false（统一由 server 在总结完成后补发的 done 收尾）。
+ * 若 server 端异常始终不发 done，该定时器到期强制收尾，避免 isRunning 卡 true 阻塞队列与输入。
+ */
+// #99：轮末 LLM 总结上限放宽到 90s（见 server SUMMARY_MAX_WAIT_MS），本兜底须高于该值，
+// 确保 done 始终先于前端兜底定时器到达（保持 #55 时序），避免长总结期间状态被过早翻成「就绪」。
+const TASK_DONE_FALLBACK_MS = 120000;
+let taskDoneFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
 /**
  * 合成「简单模式」本轮结果汇总（设计文档 Issue C）。
  * 简单模式 core 仅 `yield { type: "done" }`，无 `task_done` / `summary`，故前端根据执行流 + 助手最终回答
  * 合成一张结构化 `TaskSummary`，写入逐轮容器（按助手消息 id），使对话区该轮末尾出现独立汇总卡。
  */
-function buildSimpleSummary(assistantId: string): TaskSummary {
+/** #41-问题1：带 pending 标记的总结（前端本地扩展，core 的 TaskSummary 不含该字段） */
+type TaskSummaryWithPending = TaskSummary & { pending?: boolean };
+
+/**
+ * #41-问题1：构造「总结生成中」的骨架占位。
+ * overview 留空、stats 归零，配合 TaskSummaryCard 的 pending 态渲染骨架；
+ * 服务端 round_summary 实体事件到达后被覆盖。
+ */
+function buildPendingSummary(): TaskSummary {
+  return {
+    overview: "",
+    stats: { total: 0, done: 0, failed: 0, skipped: 0 },
+    sections: [],
+    pending: true,
+  } as TaskSummaryWithPending;
+}
+
+/**
+ * 组装「本轮执行报告」：以**轮末 LLM 结构化总结**（round_summary）为主，融合执行流统计与本地文件改动。
+ *
+ * 设计变更（#75，用户反馈「总结卡与正文重复」）：
+ *  - 此前 overview 优先级含「agent 正文兜底」，导致纯问答轮/正文长的轮次里，总结卡 ≈ 正文副本，
+ *    同一段话在对话区出现两次。
+ *  - #75 起：① 删掉 answer 兜底（正文不再进 overview）；② **无过程轮直接返回 null 不产卡**
+ *    （无工具段、无文件改动、且无结构化总结与既有总结 = 纯问答轮，答案即正文）。
+ *  现优先级：① 结构化 overview（LLM 轮末 summary）→ ② 既有 overview。
+ *
+ * 与既有 round_summary / task_done / done 三处来源合并，且对到达顺序不敏感：
+ * 无论 round_summary（大模型）与 task_done（步骤式）谁先到，都按上述优先级取 overview。
+ *
+ * @param messageId 本回合助手消息 id
+ * @param structured 结构化总结（task_done / round_summary 携带）；缺省时按执行流本地合成
+ * @returns 本轮执行报告；纯问答轮（无过程）返回 null 表示无需产卡
+ */
+function composeFinalSummary(messageId: string, structured?: TaskSummary): TaskSummary | null {
   const act = useActivityStore();
-  const segs = act.get(assistantId);
+  const tStore = useTaskStore();
+  const segs = act.get(messageId);
   const tools = segs.filter((s): s is SegTool => s.kind === "tool");
-  const failed = tools.filter((s) => s.status === "error").length;
+  const failed = tools.filter((s) => s.status === "error" || s.status === "rejected").length;
   const fileSegs = segs.filter((s): s is SegFile => s.kind === "file");
-  // #26 原意：总结不能与执行流正文「逐字」重复（同一屏出现两遍）。
-  // 用户反馈（2026-09-19）：但总结**必须回答用户问题**，不能只剩「调用工具 N 次」这类过程统计。
-  // 折中：overview 主体取助手本轮最终答复正文（text 段＝真正的「答案」），
-  // 过程统计降级为末尾一行「— 调用工具 N 次…。」补充；正文缺失时才回退到纯过程描述。
-  // 这样既回答了问题，又与 process 区（工具/思考明细）区分，不构成同一份流水账的重复。
-  const textSegs = segs.filter((s): s is SegText => s.kind === "text");
-  const answer = textSegs
-    .map((s) => (s.text || "").trim())
-    .filter(Boolean)
-    .join("\n\n")
-    .trim();
-  const procLine =
-    tools.length > 0 || fileSegs.length > 0
-      ? [
-          tools.length > 0
-            ? `调用工具 ${tools.length} 次${failed > 0 ? `，其中 ${failed} 次失败` : "，全部成功"}`
-            : "",
-          fileSegs.length > 0 ? `改动文件 ${fileSegs.length} 个` : "",
-        ]
-          .filter(Boolean)
-          .join("，")
-      : "未调用工具、未改动文件";
-  let overview: string;
-  if (answer) {
-    // 先答案，后过程：让用户先看到结论，再看到执行代价
-    overview = `${answer}\n\n— ${procLine}。`;
-  } else if (tools.length > 0 || fileSegs.length > 0) {
-    overview = `本轮${procLine}。`;
-  } else {
-    overview = "本轮为纯问答，模型直接作答，未调用工具、未改动文件。";
-  }
-  const sections: TaskSummary["sections"] = [];
+  const existing = tStore.roundSummaries.get(messageId);
+
+  // #75：无过程轮（纯问答）不产卡——答案即上方正文，卡片只会造成重复。
+  // 判据：既无结构化/既有总结，又无任何工具段与文件改动 = 本轮只在「对话」，没有「执行过程」。
+  const hasProcess = !!structured || !!existing || tools.length > 0 || fileSegs.length > 0;
+  if (!hasProcess) return null;
+
+  // overview 取值优先级（#75：删除「agent 正文兜底」，杜绝总结卡复述正文）：
+  // ① 结构化 overview（LLM 归纳，专为归纳过程而生）→ ② 既有 overview → ③ 空（由前端按情况显示）。
+  const structuredOverview = structured?.overview?.trim() || "";
+  const existingOverview = existing?.overview?.trim() || "";
+  const overview = structuredOverview || existingOverview || "";
+  // #187：后端已用 summaryMaxTokens 约束产出，前端不再二次截断。
+  // 此前这里硬切 6000 字 —— 正好把「解除 900 字上限」后的长报告砍掉大半，属于自相矛盾的限制。
+  const safeOverview = overview;
+
+  // 本地重建：文件改动 + 失败工具；再与结构化/既有 sections 合并去重
+  const localSections: TaskSummary["sections"] = [];
   if (fileSegs.length > 0) {
-    sections.push({
+    localSections.push({
       severity: "ok",
       title: `文件改动 ${fileSegs.length} 个`,
       detail: fileSegs.map((f) => f.path).join("、"),
     });
   }
   if (failed > 0) {
-    sections.push({
+    localSections.push({
       severity: "critical",
       title: `${failed} 个工具调用失败`,
       detail: tools
-        .filter((s) => s.status === "error")
+        .filter((s) => s.status === "error" || s.status === "rejected")
         .map((s) => s.label + (s.target ? " · " + s.target : ""))
         .join("、"),
     });
   }
-  const safeOverview = overview.length > 2000 ? overview.slice(0, 2000) + "…（已省略后续）" : overview;
-  // #31：结果报告需含「待你决策」——本地兜底仅在工具失败时给出可操作项
-  const decisions: string[] = [];
-  if (failed > 0) decisions.push(`有 ${failed} 个工具调用失败，请确认是否重试或调整方案。`);
+  const seen = new Set<string>();
+  const sections: TaskSummary["sections"] = [];
+  for (const s of [...localSections, ...(structured?.sections || []), ...(existing?.sections || [])]) {
+    const key = `${s.severity}|${s.title}|${s.detail}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    sections.push(s);
+  }
+
+  // #94：stats 取值优先级（防御空兜底）：结构化/既有总结若 stats.total=0（LLM 超时落库的空卡）
+  // 但有真实执行段（tools.length>0），则回落到本地按执行流实算的次数，避免卡片恒显 0 次（用户反馈）。
+  const localStats: TaskSummary["stats"] = {
+    total: tools.length,
+    done: tools.length - failed,
+    failed,
+    skipped: 0,
+  };
+  const stats: TaskSummary["stats"] =
+    (structured?.stats && structured.stats.total > 0) ? structured.stats
+    : (existing?.stats && existing.stats.total > 0) ? existing.stats
+    : localStats;
+
+  const decisions =
+    structured?.decisions && structured.decisions.length
+      ? structured.decisions
+      : existing?.decisions && existing.decisions.length
+        ? existing.decisions
+        : undefined;
+
+  // #101-A：内容为空的卡（无正文、无分节、无决策，只剩「总计 N 完成 N」）不产卡——
+  // 无任何信息量、观感像坏了，且会被 done 处理器落库污染（刷新回放仍空）。
+  // 与 #75「无过程不产卡」同一哲学：没有可归纳的内容就不该冒出一张卡。
+  if (!safeOverview && sections.length === 0 && !(decisions && decisions.length)) {
+    return null;
+  }
+
   return {
     overview: safeOverview,
-    stats: { total: tools.length, done: tools.length - failed, failed, skipped: 0 },
+    stats,
     sections,
-    decisions: decisions.length ? decisions : undefined,
-    outcome: "done",
+    decisions,
+    outcome: structured?.outcome || existing?.outcome || "done",
+    // #186：透传「未归纳」标记，否则合并后卡片又变回与真归纳同外观
+    unsummarized: structured?.unsummarized ?? existing?.unsummarized,
   };
+}
+
+/**
+ * #101-A：判定「内容为空的总结」——无正文、无分节、无决策，仅剩统计数字的空壳卡。
+ * 既用于 composeFinalSummary 前置拦截，也用于 done 落库前守卫（防把空壳写进 DB / replay）。
+ */
+function isContentFreeSummary(s: TaskSummary | TaskSummaryWithPending | null | undefined): boolean {
+  if (!s) return true;
+  const hasOverview = !!(s.overview && s.overview.trim());
+  const hasSections = !!(s.sections && s.sections.length);
+  const hasDecisions = !!(s.decisions && s.decisions.length);
+  return !hasOverview && !hasSections && !hasDecisions;
+}
+
+/** 向后兼容：简单模式（无结构化总结）下由执行流本地合成详细报告；纯问答轮返回 null */
+function buildSimpleSummary(assistantId: string): TaskSummary | null {
+  return composeFinalSummary(assistantId);
 }
 
 /**
@@ -269,10 +387,11 @@ function recordSegments(msg: WSMessage, messageId: string) {
     case "progress":
     case "heartbeat":
       // 任务拆解占位：固定 id "planning" 持续刷新。
-      // 统一标签为「任务拆解中」（用户要求独立状态），后端明细（分析需求/规划步骤）降为 target 副文本。
+      // #165：标签改按后端实际阶段区分。此前「正在分析需求…」与「正在规划执行步骤…」都渲染成
+      // 「任务拆解中」，与右栏「暂无任务」并排出现时让用户误判为「说了拆却没拆」（实际还在意图分析）。
       act.upsertMeta(messageId, {
         kind: "meta", id: "planning", tag: "plan",
-        label: "任务拆解中",
+        label: planStageLabel(msg.message),
         target: cleanPlanHint(msg.message),
         status: "running",
       });
@@ -290,9 +409,9 @@ function recordSegments(msg: WSMessage, messageId: string) {
         // 本轮总结由 TaskSummaryCard 呈现，执行流只保留标记之前的正文
         summaryStarted.add(messageId);
         const body = raw.slice(0, idx);
-        if (body) act.appendText(messageId, body);
+        if (body) act.appendText(messageId, body, msg.final);
       } else if (!summaryStarted.has(messageId)) {
-        act.appendText(messageId, raw);
+        act.appendText(messageId, raw, msg.final);
       }
       break;
     }
@@ -318,8 +437,11 @@ function recordSegments(msg: WSMessage, messageId: string) {
         ? result.output
         : (typeof result === "string" ? result : (result ? JSON.stringify(result) : ""));
       const err = typeof result?.error === "string" ? result.error : undefined;
-      // 用户拒绝：core 下发的拒绝结果 success=false 且内容含「拒绝」（如 "用户拒绝执行"）
-      const isReject = !success && /拒绝/.test(err || out || "");
+      // P2-7：结构化优先；无显式字段时仅当文本表达「用户主动拒绝/取消」才算 rejected，
+      // 杜绝「连接被拒绝/拒绝访问」等真实失败被误判为用户拒绝。
+      const explicitRejected = !!result && (result as any).rejected === true;
+      const textualRejected = !success && /^(用户拒绝|用户已拒绝|拒绝执行|已拒绝执行|授权被拒绝|用户取消了|操作已取消)/.test((err || out || "").trim());
+      const isReject = explicitRejected || textualRejected;
       if (msg.toolCallId) {
         // 正常结束：按 toolCallId 精确更新对应工具段
         act.updateTool(messageId, msg.toolCallId, {
@@ -392,11 +514,29 @@ function recordSegments(msg: WSMessage, messageId: string) {
       });
       break;
     }
+    case "subagent_status": {
+      // 功能 D：子代理进度卡片。更新共享视图，对话区据此渲染「后台子任务进行中」且不阻断主对话流。
+      const m = msg as any;
+      const id = m.taskId || "";
+      if (id) {
+        sharedSubagentTasks.value[id] = {
+          taskId: id,
+          label: typeof m.label === "string" ? m.label : "子任务",
+          status: (m.status || "pending") as SubagentTaskView["status"],
+          result: typeof m.result === "string" ? m.result : undefined,
+        };
+      }
+      break;
+    }
     default:
       break;
   }
 }
 
+/**
+ * Agent 会话组合式：聚合共享运行状态（isRunning/isReady/error/活跃工具）与 chat/settings store，向上层暴露发送/取消等能力。
+ * @returns 组合式暴露的响应式状态与方法
+ */
 export function useAgent() {
   const isReady = sharedIsReady;
   const isRunning = sharedIsRunning;
@@ -439,22 +579,25 @@ export function useAgent() {
    * 所有终态分支（error/task_done/task_pause/task_simple/done/close/cancel/cleanupWS）
    * 都会把 isRunning 置 false，故只需在此 watch 一次性兜底，无需逐个分支改。
    */
-  watch(isRunning, (running) => {
-    if (!running) {
-      sharedPlanningStatus.value = "";
-      // #24 回合结束：队列非空则短延迟后自动补发队首（sendMessage 完成后再触发本 watch，递归到空）。
-      if (!sharedManualStop.value) {
-        const sid = sessionStore.activeSessionId;
-        if (sid) {
-          queueStore.load(sid);
-          if (queueStore.count(sid) > 0) {
-            setTimeout(() => drainNext(), 500);
+  if (!queueDrainWatcherRegistered) {
+    queueDrainWatcherRegistered = true;
+    watch(isRunning, (running) => {
+      if (!running) {
+        sharedPlanningStatus.value = "";
+        // #24 回合结束：队列非空则短延迟后自动补发队首（sendMessage 完成后再触发本 watch，递归到空）。
+        if (!sharedManualStop.value) {
+          const sid = sessionStore.activeSessionId;
+          if (sid) {
+            queueStore.load(sid);
+            if (queueStore.count(sid) > 0) {
+              setTimeout(() => drainNext(), 500);
+            }
           }
         }
+        sharedManualStop.value = false;
       }
-      sharedManualStop.value = false;
-    }
-  });
+    });
+  }
 
   /**
    * 确保存在一个有效会话 id：若无激活会话则新建，并始终用该 session
@@ -500,6 +643,23 @@ export function useAgent() {
   }
 
   /**
+   * 把一张待发送的多模态图片上传到后端持久化目录（<dataPath>/uploads/<sessionId>/），
+   * 返回附件元数据（含取回 URL）。失败抛出，由调用方降级为「仅内联发送、不持久化」。
+   */
+  async function uploadAttachment(sessionId: string, img: ChatInputImage): Promise<ChatAttachment> {
+    const res = await fetch("/api/chat/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ sessionId, dataUrl: img.dataUrl, mime: img.file?.type || "" }),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      throw new Error(b.error || `上传失败(${res.status})`);
+    }
+    return (await res.json()) as ChatAttachment;
+  }
+
+  /**
    * 发送一条用户消息并启动 Agent：校验配置后写入消息、建立 WebSocket、
    * 接收实时事件流，待连接就绪再发 HTTP 请求。
    *
@@ -507,6 +667,8 @@ export function useAgent() {
    * @param images 可选的多模态图片输入
    */
   async function sendMessage(content: string, images?: ChatInputImage[]) {
+    // P1-2：新一轮开始前清除上一轮遗留的 task_done 兜底定时器，避免误杀本轮
+    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
     // #24 运行中守卫：此前静默 return / 弹警告直接阻断输入。改为「入队」——
     // 用户可在 Agent 执行中继续补充信息或批量发消息，当前回合结束按 FIFO 自动补发。
     if (isRunning.value) {
@@ -537,10 +699,10 @@ export function useAgent() {
       console.warn("[useAgent] sendMessage 被拒绝：settingsStore.activeProvider 为空（模型未配置）");
       return;
     }
-    if (!provider.apiKey) {
+    if (!provider.keyConfigured) {
       error.value = "请先在设置中配置 API Key";
-      ElMessage.warning("当前厂商尚未填写 API Key，请在设置中补全后再发送");
-      console.warn(`[useAgent] sendMessage 被拒绝：provider "${provider.id}" 缺少 apiKey`);
+      ElMessage.warning("当前厂商尚未配置 API Key，请在设置中补全后再发送");
+      console.warn(`[useAgent] sendMessage 被拒绝：provider "${provider.id}" 未配置 keyConfigured`);
       return;
     }
 
@@ -556,6 +718,17 @@ export function useAgent() {
 
     const sessionId = await ensureSessionId();
 
+    // §多模态持久化：先把图片上传到后端磁盘 + 落库，拿到附件元数据（失败则降级为仅内联发送）
+    let uploadMetas: ChatAttachment[] = [];
+    if (images && images.length > 0) {
+      try {
+        uploadMetas = await Promise.all(images.map((img) => uploadAttachment(sessionId, img)));
+      } catch (e) {
+        console.warn("[useAgent] 多模态附件上传失败，降级为仅内联发送（不持久化）:", e);
+        uploadMetas = [];
+      }
+    }
+
     // 首次对话时，自动用第一条用户消息的前几个字更新会话名称
     const currentSession = sessionStore.sessions.find((s) => s.id === sessionId);
     if (currentSession && /^会话 \d+$/.test(currentSession.name)) {
@@ -569,8 +742,9 @@ export function useAgent() {
       role: "user",
       content,
       images: images?.map((img) => ({ dataUrl: img.dataUrl })),
+      attachments: uploadMetas.length ? uploadMetas : undefined,
     });
-    sharedLastUserMessage.value = content;
+    sharedLastUserMessages.set(sessionId, content);
     const userMessage = chatStore.messages[chatStore.messages.length - 1];
     if (userMessage) {
       timelineStore.setSession(sessionId);
@@ -583,10 +757,18 @@ export function useAgent() {
     activeToolStatus.value = "";
     // 新一轮对话：清空上一次任务的计划/步骤/思考/总结/中断等临时态，待新事件逐个重建
     taskStore.clear();
+    // #25 修复：子代理进度卡片（sharedSubagentTasks）是模块级共享状态，taskStore.clear() 不会清它，
+    // 新一轮开始前必须清空，否则上一轮/上一次运行的后台子任务卡片会残留挂在对话区。
+    sharedSubagentTasks.value = {};
+    // P2-9/P2-10：本轮开始同样清空跨会话泄漏的后台子任务卡片与无界增长的 summaryStarted 集合
+    summaryStarted.clear();
     // 方案 B（取代任务卡）：执行流按 assistant 消息 id 归类存储。新一轮会创建全新的
     // assistantId（见下方 addMessage），其执行流天然为空，故不再整体清空；仅在
     // assistant 消息创建后对其做 clearStream 兜底，避免复用 id 时残留旧段。
     error.value = null;
+    // #115-6：用户主动开新一轮 = 清零冷启动宽限——此后运行死亡属真实中断，
+    // 静默收敛提示不得被上一会话残留的宽限窗口吞掉。
+    resumeGraceUntil = 0;
     sharedReconnecting.value = false;
     sharedReconnectAttempt.value = 0;
     // 问题1/§4.1：每次发消息重置规划占位状态
@@ -605,6 +787,8 @@ export function useAgent() {
       content: "",
       streaming: true,
     });
+    // #95：记录在途助手消息，供失联看门狗精准收敛
+    currentStreamingAssistantId = assistantId;
     const assistantMessage = chatStore.messages.find((message) => message.id === assistantId);
     if (assistantMessage) {
       timelineStore.upsertMessage(assistantMessage);
@@ -614,6 +798,8 @@ export function useAgent() {
     activityStore.clearStream(assistantId);
 
     currentWS = createChatWS(sessionId);
+    // #95：启动失联看门狗（运行中周期性确认后端仍在跑，崩了就收敛）
+    startLivenessWatch();
 
     currentWS.onEvent((msg: WSMessage) => {
       recordSegments(msg, assistantId);
@@ -622,6 +808,11 @@ export function useAgent() {
           // WebSocket ready - no action needed, wsReady promise resolves
           sharedReconnecting.value = false;
           sharedReconnectAttempt.value = 0;
+          break;
+        case "queue_state":
+          // §3.1：服务端队列状态广播（策略/深度）。正常流程前端预缓冲，后端队列多为空，仅作安全网可见性。
+          if (msg.queuePolicy) queueStore.setServerPolicy(sessionId, msg.queuePolicy);
+          queueStore.setServerDepth(sessionId, msg.queueDepth ?? 0);
           break;
         case "reconnecting":
           // #113 自动重连中：提示用户等待，不重置运行态（Agent 仍在服务端执行）
@@ -701,12 +892,19 @@ export function useAgent() {
         case "text":
           // 问题1/§4.1：第一个真实文本 chunk 到达，清掉规划占位状态（对话区已有正文，不再需要「思考线」）
           sharedPlanningStatus.value = "";
-          // 过滤后端自动重试的提示文本（如「[重试 N/M，等待 Xs...]」），
-          // 这类噪声不应刷到对话区；右栏任务面板仍保留步骤级重试详情。
-          if (!isRetryNoise(msg.content || "")) {
-            chatStore.appendContent(assistantId, msg.content || "");
-            if (msg.content) {
-              timelineStore.appendAssistantText(assistantId, msg.content);
+          // P2-5：SUMMARY 标记之后的文本属「本轮总结」，由 TaskSummaryCard 单独呈现，对话气泡内不再内联重复（与 recordSegments 一致）。
+          {
+            const rawText = msg.content || "";
+            const SUMMARY_MARK = "\u2063SUMMARY\u2063";
+            const sIdx = rawText.indexOf(SUMMARY_MARK);
+            const textBody = sIdx >= 0 ? rawText.slice(0, sIdx) : rawText;
+            // 过滤后端自动重试的提示文本（如「[重试 N/M，等待 Xs...]」），
+            // 这类噪声不应刷到对话区；右栏任务面板仍保留步骤级重试详情。
+            if (!isRetryNoise(textBody)) {
+              chatStore.appendContent(assistantId, textBody);
+              if (textBody) {
+                timelineStore.appendAssistantText(assistantId, textBody);
+              }
             }
           }
           break;
@@ -779,7 +977,9 @@ export function useAgent() {
           break;
         case "error":
           {
-            const friendlyMsg = friendlyErrorMessage(msg.message || "未知错误");
+            // #55：error 也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
+            if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+            const friendlyMsg = friendlyErrorMessage(msg.message || msg.content || "未知错误");
             error.value = friendlyMsg;
             // Issue B：错误终态也要收敛执行流里的 running 段，否则「正在思考」旋转残留
             activityStore.finalizeStream(assistantId, "error", sessionId);
@@ -791,6 +991,7 @@ export function useAgent() {
           timelineStore.setMessageStreaming(assistantId, false);
             chatStore.setStreaming(false);
             isRunning.value = false;
+            currentStreamingAssistantId = null;
             if (!taskStore.plan?.planId) {
               currentWS?.close();
               currentWS = null;
@@ -811,6 +1012,23 @@ export function useAgent() {
             })));
           }
           break;
+        case "plan_preview":
+          // #167：规划期逐条长出的步骤预览 —— 计划 JSON 需数分钟才能生成完，
+          // 旧实现在此期间任务面板只能空着；预览到达即渲染，task_plan 到货后自动替换为权威清单。
+          if (Array.isArray(msg.planPreview)) taskStore.setPlanPreview(msg.planPreview);
+          break;
+        case "confirm_required":
+          // P2-3：遗留的单步授权确认卡（HITL 之前的第一代 confirm_required 路径），弹出确认卡交由 confirmResponse 回传。
+          if (msg.confirmId) {
+            chatStore.setPendingConfirmation({
+              confirmId: msg.confirmId,
+              message: msg.message || "需要你的确认",
+              toolName: msg.toolName,
+              riskLevel: msg.riskLevel,
+            });
+            activeToolStatus.value = "awaiting_approval";
+          }
+          break;
         case "interrupt":
           // HITL 统一中断-恢复（§4.6）：存入 store 由 InterruptCard 渲染，用户操作后回传 interrupt_result
           if (msg.interruptId) {
@@ -827,10 +1045,53 @@ export function useAgent() {
               placeholder: msg.placeholder,
               impact: msg.impact,
               riskLevel: (msg.riskLevel as "safe" | "risky" | "dangerous" | undefined) || undefined,
+              // #61：结构化工具名 / 脱敏入参 / 关键命令摘要——授权卡据此展示「具体要执行什么」
+              toolName: msg.toolName,
+              params: (msg.params as Record<string, unknown> | undefined) || undefined,
+              commandPreview: msg.commandPreview,
+              // #61 步骤级授权：无具体工具时下发步骤描述，供授权卡结构化展示
+              stepPreview: msg.stepPreview,
               // §4.8.2：core 按权限档位裁决本次是否可「记住」，前端据此显隐勾选框
               allowRemember: msg.allowRemember,
+              // #111：批量问卷字段必须透传 store——此前漏拷导致 InterruptCard 拿不到 questions，
+              // 卡片渲染「N 项」标题但问题列表为空、分页恒 1/1（「决策信息空白」的直接根因）。
+              questions: (msg.questions as any) || undefined,
+              total: (msg.total as number) || undefined,
             });
             activeToolStatus.value = "awaiting_approval";
+            // #47：批量问卷（kind=batch）在本轮执行流内落「向用户提问」段，回答后回显（非末尾卡片）
+            if (msg.kind === "batch" && Array.isArray(msg.questions)) {
+              activityStore.pushAsk(assistantId, {
+                id: msg.interruptId,
+                kind: "ask",
+                status: "asked",
+                questions: msg.questions,
+                ts: new Date().toISOString(),
+              });
+            }
+          }
+          break;
+        case "interrupt_closed":
+          // #57：超时/断线自动拒绝广播——关闭仍挂着的授权/提问卡，清 awaiting_approval
+          if (msg.interruptId && taskStore.pendingInterrupt?.interruptId === msg.interruptId) {
+            taskStore.clearInterrupt();
+          }
+          if (activeToolStatus.value === "awaiting_approval") {
+            activeToolStatus.value = "";
+          }
+          break;
+        case "ask_resolved":
+          // #47：批量问卷已解决，把结构化问答写入内联执行流的「向用户提问」段（回答回显）
+          if (msg.interruptId && Array.isArray(msg.items)) {
+            activityStore.updateAsk(assistantId, msg.interruptId, {
+              status: "answered",
+              answers: msg.items.map((i) => ({
+                qid: i.qid,
+                kind: i.kind,
+                answerText: i.answerText,
+                supplement: i.supplement,
+              })),
+            });
           }
           break;
         case "task_plan_confirm":
@@ -895,14 +1156,24 @@ export function useAgent() {
           }
           break;
         case "task_pause":
+          // #55：暂停也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
+          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+          // #57：清掉 StatusBar 的「Agent 出错」残留（超时自动拒绝非模型错误）
+          error.value = null;
           activityStore.finalizeStream(assistantId, "error", sessionId);
           taskStore.setPause(msg.reason || "step_failed", msg.message || "");
           // 暂停原因直接在对话区呈现，避免用户只从右侧面板黄色横幅感知异常
           {
             const pauseReason = msg.message || "任务执行已暂停";
+            // #57：HITL 超时（等待响应超时/user_declined）不是模型错误，用专属文案，
+            // 避免被 friendlyErrorMessage 兜底误报成「模型调用失败: 等待响应超时」
+            const isHitlTimeout =
+              pauseReason.includes("等待响应超时") || (msg as any).reason === "user_declined";
             chatStore.addMessage({
               role: "system",
-              content: `⚠️ 任务暂停：${friendlyErrorMessage(pauseReason)}`,
+              content: isHitlTimeout
+                ? "⚠️ 任务暂停：等待你的授权/响应超时，已按拒绝处理并跳过后续步骤。重新发送消息即可继续。"
+                : `⚠️ 任务暂停：${friendlyErrorMessage(pauseReason)}`,
             });
           }
           // 暂停时停止 streaming，让 UI 恢复可交互
@@ -918,29 +1189,45 @@ export function useAgent() {
           // G4 结构化总结：仅当为结构化 TaskSummary 对象时存入 store（字符串兼容旧端，仅聊天区 SUMMARY 文本生效）
           if (msg.summary && typeof msg.summary !== "string") {
             taskStore.setSummary(msg.summary);
-            // Issue C：写入逐轮容器（按本回合助手消息 id），供对话区该轮末尾渲染
-            taskStore.setRoundSummary(assistantId, msg.summary);
-            // #25：本轮总结落库，刷新后回放
-            saveRoundSummary(sessionId, assistantId, msg.summary);
+            // Issue C：写入逐轮容器（按本回合助手消息 id），供对话区该轮末尾渲染。
+            // 设计变更：与执行流正文 + round_summary 合并，取最详细者为 overview，避免被步骤式概览覆盖成「一句话」。
+            const composed = composeFinalSummary(assistantId, msg.summary);
+            // #75：纯问答轮 composed 为 null（无过程不产卡），跳过写入
+            if (composed) {
+              taskStore.setRoundSummary(assistantId, composed);
+              // #25：本轮总结落库，刷新后回放（存合并后的报告，保证回放一致）
+              saveRoundSummary(sessionId, assistantId, composed);
+            }
           }
           activityStore.finalizeStream(assistantId, "done", sessionId);
           taskStore.setDone();
           chatStore.updateMessage(assistantId, { streaming: false });
           timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
-          isRunning.value = false;
           stopElapsedTimer();
           activeToolName.value = "";
           activeToolStatus.value = "";
           chatStore.setPendingConfirmation(null);
+          // 【#55 时序修复】复杂任务（executePlan）的 task_done 由 core 在**轮末总结（round_summary，
+          // 最长 8s）之前**发出，随后 server 会在总结完成后补发 done。此处**不得**把 isRunning 置
+          // false、也不得提前关 WS：否则 watch(isRunning) 会在总结生成期间就排空队列（用户反馈
+          // 「总结没结束队列里的消息就全发出去了」），且 round_summary 完成体会发到已关闭的旧连接
+          // 上丢失（总结卡骨架永驻「生成中」）。统一由随后的 done 收尾：isRunning=false → watch
+          // 驱动队列排空（那时总结已完成、WS 仍开着）。
           if (msg.status === "cancelled") {
             // 隐藏问题 2：仅清掉「本回合」的逐轮汇总，不波及其他轮次（clear() 已不再动 roundSummaries）
             taskStore.clearRoundSummary(assistantId);
             taskStore.clear();
             // 计划被取消时不关闭 WS，允许用户继续对话
+            isRunning.value = false; // 取消无轮末总结等待，立即收尾（server 随后的 done(cancelled) 幂等）
+            currentStreamingAssistantId = null;
           } else {
-            currentWS?.close();
-            currentWS = null;
+            // #55 兜底：server 端异常始终不发 done 时强制收尾，避免 isRunning 卡 true 阻塞队列与输入
+            if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
+            taskDoneFallbackTimer = setTimeout(() => {
+              taskDoneFallbackTimer = null;
+              if (isRunning.value) isRunning.value = false;
+            }, TASK_DONE_FALLBACK_MS);
           }
           projectStore.loadFileTree();
           // §18.7 N2：任务结束后刷新「变更记录」面板
@@ -953,12 +1240,23 @@ export function useAgent() {
           chatStore.updateMessage(assistantId, { streaming: false });
           timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
-          isRunning.value = false;
-          stopElapsedTimer();
           activeToolName.value = "";
           activeToolStatus.value = "";
-          // #26 排序修复：task_simple 现由后端在 done **之前**发出；此处不再关闭 WS，
-          // 交给随后的 done 统一收尾（否则会抢先断开、丢掉仍在途的 round_summary / done）。
+          // #24 修复：简单任务无 task_done，task_simple 之后到 done 之间仍有收尾窗口（本轮总结/落库）。
+          // 若 done 因 WS 断连/后端崩溃迟到或丢失，isRunning 会卡 true 阻塞队列与输入。与 task_done 同理挂兜底定时器：
+          // 超时（TASK_DONE_FALLBACK_MS）后若 done 仍未到，强制置 isRunning=false（done 一到即被清除）。
+          if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
+          taskDoneFallbackTimer = setTimeout(() => {
+            taskDoneFallbackTimer = null;
+            if (isRunning.value) isRunning.value = false;
+          }, TASK_DONE_FALLBACK_MS);
+          // 【重要｜本轮对话总结时序修复】task_simple 由后端在**轮末总结生成之前**发出，
+          // 随后还有一次最长 8s 的大模型 summarizeRound 调用 + round_summary 事件，最后才是 done。
+          // 故此处**不得**把 isRunning 置 false：否则总结生成期间前端误判「空闲」，用户在总结阶段
+          // 发的消息会绕过 `sendMessage` 的 isRunning 入队守卫、直接另起新一轮（用户反馈的
+          // 「总结时发的消息没进队列」），且迟到到达的 round_summary 卡会挂到上一轮助手消息上、
+          // 渲染在下一轮气泡**上方**（用户反馈的「回复展示在本轮总结上方」）。
+          // 统一由随后的 done 事件收尾并置 isRunning=false（那时总结卡已就位，队列才继续排空）。
           break;
         case "file_changed":
           projectStore.loadFileTree();
@@ -981,11 +1279,12 @@ export function useAgent() {
           }
           break;
         case "cost_update":
-          // §10.7 成本透明:累积成本标签
+          // §10.7 成本透明:累积成本标签（#58:tokensSource 标注 token 口径）
           taskStore.setCost({
             inputTokens: msg.inputTokens || 0,
             outputTokens: msg.outputTokens || 0,
             estimatedCostUsd: msg.estimatedCostUsd || 0,
+            tokensSource: msg.tokensSource,
           });
           break;
         case "stuck_warning":
@@ -1000,12 +1299,30 @@ export function useAgent() {
           // 能力 B：Agent 循环轨迹转发到 TracePanel（落库已由后端 agent-service 完成）
           if (msg.entry) pushTrace(msg.entry);
           break;
+        case "round_summary_delta":
+          // #105：轮末总结流式增量（overview 片段），打字机式追加到对应逐轮汇总卡
+          if (msg.messageId) taskStore.appendRoundSummaryDelta(msg.messageId, msg.delta || "");
+          break;
         case "round_summary":
           // 问题1：轮末大模型生成的本轮对话结构化总结，写入逐轮容器（覆盖 done 的本地兜底）
-          if (msg.summary && msg.messageId) {
-            taskStore.setRoundSummary(msg.messageId, msg.summary as TaskSummary);
-            // #25：本轮总结落库，刷新后回放
-            saveRoundSummary(sessionId, msg.messageId, msg.summary);
+          if (msg.messageId) {
+            if (msg.pending) {
+              // #41-问题1：服务端在开始调用 LLM 生成总结前先发 pending，前端立即渲染骨架占位，
+              // 避免「执行流结束时什么都没有、几秒后总结卡凭空蹦出一整块」。
+              taskStore.setRoundSummary(msg.messageId, buildPendingSummary());
+            } else if (msg.summary) {
+              // 与执行流正文合并，取最详细者为 overview（大模型 round_summary 为准，task_done 步骤式作补充）
+              const composed = composeFinalSummary(msg.messageId, msg.summary as TaskSummary);
+              if (composed) {
+                taskStore.setRoundSummary(msg.messageId, composed);
+                // #25：本轮总结落库，刷新后回放
+                saveRoundSummary(sessionId, msg.messageId, composed);
+              } else {
+                // #19 修复：纯问答轮 composed 为 null（无过程不产卡）→ 清除可能残留的 pending 骨架占位，
+                // 否则「生成中」骨架会永远挂在对话区（round_summary pending 占位永不清除）。
+                taskStore.clearRoundSummary(msg.messageId);
+              }
+            }
           }
           break;
         case "trust_list":
@@ -1013,20 +1330,31 @@ export function useAgent() {
           sharedTrustGrants.value = Array.isArray(msg.grants) ? msg.grants : [];
           break;
         case "done":
+          // #55：正常/补发的 done 已到，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
+          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
           activityStore.finalizeStream(assistantId, "done", sessionId);
           // Issue C：简单模式无 task_done，这里合成「本轮处理结果汇总」写入逐轮容器
-          if (!taskStore.roundSummaries.has(assistantId)) {
-            taskStore.setRoundSummary(assistantId, buildSimpleSummary(assistantId));
+          {
+            const existing = taskStore.roundSummaries.get(assistantId);
+            // #19 修复：仅当不存在「有效（非 pending 占位）」总结时才尝试合成；
+            // 若仅有 pending 骨架占位（round_summary 始终未回填真实总结），则视为无卡并清除占位，避免「生成中」永驻。
+            const hasReal = !!existing && !(existing as any).pending && !isContentFreeSummary(existing);
+            if (!hasReal) {
+              const simple = buildSimpleSummary(assistantId);
+              if (simple) taskStore.setRoundSummary(assistantId, simple);
+              else taskStore.clearRoundSummary(assistantId);
+            }
           }
           // #25：本轮总结落库（同源 SQLite），刷新后由 activity.load 回放，避免总结卡丢失
           {
             const sum = taskStore.roundSummaries.get(assistantId);
-            if (sum) saveRoundSummary(sessionId, assistantId, sum);
+            if (sum && !(sum as any).pending && !isContentFreeSummary(sum)) saveRoundSummary(sessionId, assistantId, sum);
           }
           chatStore.updateMessage(assistantId, { streaming: false });
           timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
           isRunning.value = false;
+          currentStreamingAssistantId = null;
           stopElapsedTimer();
           activeToolName.value = "";
           activeToolStatus.value = "";
@@ -1042,20 +1370,13 @@ export function useAgent() {
           currentWS = null;
           break;
         case "close":
-          // WebSocket 意外关闭时的兜底清理
+          // #95：WebSocket 意外关闭兜底收敛。
+          // 原逻辑用 `if (isRunning.value)` 守卫，当运行态因 readonly/状态错位而失准时漏收敛，
+          // 导致「Agent 正在思考…」永久旋转。改为按「是否存在在途助手消息」判定，连接既断即无条件收敛。
           sharedReconnecting.value = false;
           sharedReconnectAttempt.value = 0;
-          if (isRunning.value) {
-            activityStore.finalizeStream(assistantId, "error", sessionId);
-            chatStore.updateMessage(assistantId, { streaming: false });
-          timelineStore.setMessageStreaming(assistantId, false);
-            chatStore.setStreaming(false);
-            isRunning.value = false;
-            stopElapsedTimer();
-            activeToolName.value = "";
-            activeToolStatus.value = "";
-            chatStore.setPendingConfirmation(null);
-            currentWS = null;
+          if (currentStreamingAssistantId) {
+            convergeDeadRun(sessionId, "⚠️ 与后台的连接已断开，当前任务已结束（未收到完成信号）。");
           }
           break;
         default:
@@ -1075,14 +1396,23 @@ export function useAgent() {
           sessionId,
           assistantId,
           message: messageContent,
+          attachments: uploadMetas.length ? uploadMetas : undefined,
           config: {
             providerId: provider.id,
-            apiKey: provider.apiKey,
+            // #99：apiKey 不再由前端下发（前端只持有脱敏掩码/空），统一由服务端按 providerId 解析真实密钥
+            apiKey: "",
             model: provider.model,
             baseURL: provider.baseURL,
             maxTurns: settingsStore.settings.maxTurns,
+            // #187：轮末总结输出预算（token），设置页可调
+            summaryMaxTokens: settingsStore.settings.summaryMaxTokens,
             toolTimeout: settingsStore.settings.toolTimeout,
-            maxContextTokens: settingsStore.settings.maxContextTokens,
+            // #163：授权等待时长与超时处理方式随每条消息下发（0=永不超时）
+            interruptTimeoutMs: settingsStore.settings.interruptTimeoutMs,
+            interruptTimeoutAction: settingsStore.settings.interruptTimeoutAction,
+            // Q2 修复：裁剪/压缩预算改为按当前模型有效窗口推导（contextBudget），
+            // 不再用全局写死的 maxContextTokens，避免「显示 128k 但实际 8k 就裁剪」的脱节。
+            maxContextTokens: settingsStore.contextBudget,
             projectPath: projectStore.rootPath || "",
             execution: settingsStore.settings.execution,
             // §4.8 权限策略：档位 + 监督粒度 + 各命令细项覆盖必须随每条消息下发，
@@ -1113,6 +1443,8 @@ export function useAgent() {
 
   /** 取消指定（或当前）会话的任务：通知后端并关闭 WS，重置运行态 */
   async function cancelSession(sessionId?: string) {
+    // P1-2：取消时清理遗留的 task_done 兜底定时器
+    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
     const targetSessionId = sessionId || sessionStore.activeSessionId || undefined;
     if (targetSessionId) {
       try {
@@ -1146,9 +1478,19 @@ export function useAgent() {
     const sid = sessionStore.activeSessionId;
     if (!sid || isRunning.value) return;
     queueStore.load(sid);
-    const item = queueStore.dequeue(sid);
+    // P2-8：仅「预览」队首而不出队；发送成功后再真正出队，失败则保留在队列中（不丢失），并阻断自动无限重试。
+    const item = queueStore.peek(sid);
     if (!item) return;
-    void sendMessage(item.content, item.images as ChatInputImage[] | undefined);
+    if (item.id === lastFailedQueueItemId) return; // 上次已失败，等待用户手动处理，避免自动重发死循环
+    void sendMessage(item.content, item.images as ChatInputImage[] | undefined)
+      .then(() => {
+        queueStore.dequeue(sid);
+        lastFailedQueueItemId = null;
+      })
+      .catch((e: unknown) => {
+        error.value = `队列消息发送失败：${e instanceof Error ? e.message : String(e)}`;
+        lastFailedQueueItemId = item.id;
+      });
   }
 
   /** #24 输入卡「指定发送」：空闲直接发；运行中则经 WS 实时注入（场景1 补充/纠错） */
@@ -1201,6 +1543,9 @@ export function useAgent() {
     ElMessage.success("已实时补充给正在执行的 Agent");
   }
 
+/**
+ * 取消当前请求/任务：触发 Agent 中断并停止运行中的会话。
+ */
   function cancelRequest() {
     sharedManualStop.value = true; // #24 抑制随后的队列自动排空
     void cancelSession();
@@ -1281,7 +1626,7 @@ export function useAgent() {
    */
   async function regenerate(content?: string) {
     if (isRunning.value) return;
-    const target = content ?? sharedLastUserMessage.value;
+    const target = content ?? sharedLastUserMessages.get(sessionStore.activeSessionId || "") ?? "";
     if (!target) {
       error.value = "没有可重新生成的对话";
       return;
@@ -1298,10 +1643,150 @@ export function useAgent() {
     isRunning.value = false;
     sharedReconnecting.value = false;
     stopElapsedTimer();
+    // #95：清理在途标记并停掉失联看门狗
+    currentStreamingAssistantId = null;
+    stopLivenessWatch();
+    // P1-2：清理遗留的 task_done 兜底定时器
+    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
     activeToolName.value = "";
     activeToolStatus.value = "";
     chatStore.setStreaming(false);
     chatStore.setPendingConfirmation(null);
+    // P2-9/P2-10：切会话/清理时清空跨会话泄漏的后台子任务卡片与无界集合
+    sharedSubagentTasks.value = {};
+    summaryStarted.clear();
+  }
+
+  /**
+   * 外部（session store）按后端权威运行态快照设定「运行态」的接口。
+   * 注意：isRunning 对外部暴露为 readonly，直接 `agent.isRunning.value = x` 在 Vue 的
+   * readonly 代理下是 no-op（已实测验证），必须经由本函数修改底层原始 ref。
+   */
+  function setRunning(v: boolean) {
+    isRunning.value = v;
+  }
+
+  /**
+   * #上下文持久化：切会话时回放该会话最近一次「上下文占用快照」（/task-state 的 lastContextUsage）。
+   * 传 null/undefined = 清空复位（防止上一会话的用量串显到下一会话）。
+   * 字段口径与 sharedContextUsage / WS context_usage 事件完全一致。
+   */
+  function hydrateContextUsage(
+    u?: {
+      historyTokens: number;
+      retrievedTokens: number;
+      contextTokens: number;
+      totalTokens: number;
+      retrievedTurns: number;
+      topics: string[];
+      measured?: { promptTokens: number; completionTokens: number; cachedTokens?: number };
+      calibration?: { factor: number; samples: number };
+    } | null,
+  ) {
+    if (!u) {
+      sharedContextUsage.value = {
+        historyTokens: 0,
+        retrievedTokens: 0,
+        contextTokens: 0,
+        totalTokens: 0,
+        retrievedTurns: 0,
+        topics: [],
+      };
+      return;
+    }
+    sharedContextUsage.value = {
+      historyTokens: Number(u.historyTokens) || 0,
+      retrievedTokens: Number(u.retrievedTokens) || 0,
+      contextTokens: Number(u.contextTokens) || 0,
+      totalTokens: Number(u.totalTokens) || 0,
+      retrievedTurns: Number(u.retrievedTurns) || 0,
+      topics: Array.isArray(u.topics) ? [...u.topics] : [],
+      ...(u.measured ? { measured: u.measured } : {}),
+      ...(u.calibration ? { calibration: u.calibration } : {}),
+    };
+  }
+
+  /**
+   * #95：后台连接已不可恢复（崩溃/重启/异常结束且重连耗尽），收敛在途助手消息与运行态，
+   * 让 UI 从「Agent 正在思考…」永久旋转中恢复为「就绪 + 错误提示」，而非卡死。
+   * 仅当存在在途助手消息（currentStreamingAssistantId）时才落系统消息，避免正常收尾误报。
+   */
+  function convergeDeadRun(sid: string, reason: string, opts?: { quiet?: boolean }) {
+    stopLivenessWatch();
+    sharedReconnecting.value = false;
+    sharedReconnectAttempt.value = 0;
+    const aid = currentStreamingAssistantId;
+    if (aid) {
+      // quiet 收敛 = 后端权威回报「已无在途运行」→ 任务正常结束、仅完成事件丢失，按 done 口径收尾
+      activityStore.finalizeStream(aid, opts?.quiet ? "done" : "error", sid);
+      chatStore.updateMessage(aid, { streaming: false });
+      timelineStore.setMessageStreaming(aid, false);
+    }
+    chatStore.setStreaming(false);
+    // #109：收敛时同步归位「任务拆分」面板并清规划占位——此前漏调，
+    // 已结束回合仍显示「执行步骤 执行中 / Agent 正在思考…」（用户截图反馈）。
+    taskStore.setDone();
+    sharedPlanningStatus.value = "";
+    isRunning.value = false;
+    stopElapsedTimer();
+    activeToolName.value = "";
+    activeToolStatus.value = "";
+    chatStore.setPendingConfirmation(null);
+    if (currentWS) { currentWS.close(); currentWS = null; }
+    if (aid) {
+      if (opts?.quiet) {
+        // #截图修复：看门狗路径（后端明确 isRunning=false 且无挂起中断）= 任务已结束、done 事件丢失。
+        // 静默收敛：不置 error（否则状态栏红「Agent 出错」+ 右侧通知「执行错误」全是误报）。
+        // 中性提示仅限「真实运行中断」；resumeWS 冷启动宽限期内的收敛（快照滞后的假运行）完全无感。
+        if (Date.now() > resumeGraceUntil) {
+          chatStore.addMessage({ role: "system", content: "ℹ️ 后台任务已结束（未收到完成事件，已自动恢复界面状态）。" });
+        }
+      } else if (!error.value) {
+        // 仅在确有在途运行且尚无错误提示时，补一条人话错误与系统消息，避免重复刷屏
+        error.value = friendlyErrorMessage(reason);
+        chatStore.addMessage({ role: "system", content: reason });
+      }
+    }
+    currentStreamingAssistantId = null;
+  }
+
+  /**
+   * #95+#97：失联看门狗。运行中周期性询问后端权威运行态（/task-state 的 isRunning + hasPendingInterrupt）；
+   * 仅当「后端确无在途运行（isRunning=false）且无挂起 HITL 中断（hasPendingInterrupt=false）」
+   * 连续 2 次确认，才判定运行已死并收敛。
+   * 要求连续命中是为规避「启动竞态（后端尚未置 running）」与「瞬断」造成的误收敛。
+   * 关键：HITL 暂停/等待用户确认时 isRunning 仍可能因 hasPendingInterrupt 为 true 而为真，
+   * 此处显式排除该态，绝不在「等待你确认」时误弹「后台已中断」（#97 加固）。
+   */
+  function startLivenessWatch() {
+    stopLivenessWatch();
+    livenessMissCount = 0;
+    livenessTimer = setInterval(async () => {
+      if (!currentStreamingAssistantId) { stopLivenessWatch(); return; }
+      const sid = sessionStore.activeSessionId;
+      if (!sid) return;
+      try {
+        const snap = await chatApi.getTaskState(sid);
+        // HITL 暂停/等待确认：视为存活，重置 miss，不收敛（#97 加固）。
+        if (snap.hasPendingInterrupt) { livenessMissCount = 0; return; }
+        if (snap.isRunning === false && currentStreamingAssistantId) {
+          if (++livenessMissCount >= 2) {
+            // quiet=true：后端权威回报「无在途运行且无挂起中断」→ 任务已正常结束（done 事件丢失），
+            // 静默收敛即可，不得误报「后台连接已中断/Agent 出错」（红色报错仅留给 WS 真不可达场景）。
+            convergeDeadRun(sid, "⚠️ 后台连接已中断，任务已结束（未收到完成信号）。", { quiet: true });
+          }
+        } else {
+          livenessMissCount = 0;
+        }
+      } catch {
+        // 后端不可达：交给 WS 重连/close 兜底，不计入 miss（避免误判把健康运行误杀）
+      }
+    }, 3000);
+  }
+
+  /** #95：停止失联看门狗 */
+  function stopLivenessWatch() {
+    if (livenessTimer) { clearInterval(livenessTimer); livenessTimer = null; }
   }
 
   /**
@@ -1310,17 +1795,49 @@ export function useAgent() {
    * 后续 text/task_step/tool 等事件直接追加到现有消息流。
    */
   async function resumeWS(sessionId: string) {
+    // P1-2/P2-9/P2-10：重建 WS 前清空上一会话遗留的兜底定时器、后台子任务卡片与无界集合
+    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+    sharedSubagentTasks.value = {};
+    summaryStarted.clear();
     if (currentWS) return; // 已有连接，不重复建
     // 找到最后一条 assistant 消息作为追加目标
     const lastAssistant = [...chatStore.messages].reverse().find((m) => m.role === "assistant");
     if (!lastAssistant) return; // 无 assistant 消息，无法续接
     const assistantId = lastAssistant.id;
+    // #95：记录在途助手消息，供失联看门狗精准收敛
+    currentStreamingAssistantId = assistantId;
+    // #103 续：冷启动宽限 15s——窗口内若因「快照滞后报运行中 → 看门狗确认已结束」而静默收敛，
+    // 完全无感复位（不补「后台任务已结束」系统提示）；真实运行中断（resume 15s 后死亡）仍正常提示。
+    resumeGraceUntil = Date.now() + 15_000;
 
     const { createChatWS } = await import("../api/chat");
     currentWS = createChatWS(sessionId);
+    // #95：运行中会话续接后同样启动失联看门狗
+    startLivenessWatch();
+    // #94：resume 时点亮「运行态」的活动事件类型（done/error/close/task_done 等由各自分支收尾，不在此预置）
+    const ACTIVITY_EVENT_TYPES = new Set<string>([
+      "thinking", "text", "tool_start", "tool_end", "task_step", "task_plan",
+      "task_simple", "interrupt", "file_changed", "server_log", "trace",
+      "context_hint", "context_usage", "cost_update",
+    ]);
     currentWS.onEvent((msg: WSMessage) => {
       recordSegments(msg, assistantId);
+      // #94（修正）：resume 续接时的「运行态」点亮是**次要**安全网。
+      // 权威初始态已由 session.ts 在切回/刷新时按后端 snapshot.isRunning 直接设定（真运行→运行中，已完成→就绪）。
+      // 本处仅在「会话因挂起中断/计划挂起被打开、随后用户批准后后台真正启动新一轮运行」时，
+      // 首个真实活动事件到达才补置 isRunning=true，覆盖 HITL resume → 批准 → 运行的窗口。
+      if (!isRunning.value && ACTIVITY_EVENT_TYPES.has(msg.type)) {
+        isRunning.value = true;
+        startElapsedTimer();
+        chatStore.setStreaming(true);
+        chatStore.updateMessage(assistantId, { streaming: true });
+      }
       switch (msg.type) {
+        case "queue_state":
+          // §3.1：服务端队列状态广播（策略/深度），resume 续接路径同样接收。
+          if (msg.queuePolicy) queueStore.setServerPolicy(sessionId, msg.queuePolicy);
+          queueStore.setServerDepth(sessionId, msg.queueDepth ?? 0);
+          break;
         case "thinking":
           // §H2：断线重连续接时同样累积推理流（chat→气泡，plan/step→右栏）
           if (msg.phase === "chat") {
@@ -1331,8 +1848,15 @@ export function useAgent() {
           break;
         case "text":
           sharedPlanningStatus.value = "";
-          if (!isRetryNoise(msg.content || "")) {
-            chatStore.appendContent(assistantId, msg.content || "");
+          // P2-5：与 sendMessage 主路径一致，气泡内联文本截断在 SUMMARY 标记之前（卡片为唯一来源）。
+          {
+            const rawText = msg.content || "";
+            const SUMMARY_MARK = "\u2063SUMMARY\u2063";
+            const sIdx = rawText.indexOf(SUMMARY_MARK);
+            const textBody = sIdx >= 0 ? rawText.slice(0, sIdx) : rawText;
+            if (!isRetryNoise(textBody)) {
+              chatStore.appendContent(assistantId, textBody);
+            }
           }
           break;
         case "tool_start":
@@ -1374,6 +1898,10 @@ export function useAgent() {
             activeToolStatus.value = "";
           }
           break;
+        case "plan_preview":
+          // #167：重连后若仍在规划中，实时预览同样要落到右栏（历史不落库，只接实时流）
+          if (Array.isArray(msg.planPreview)) taskStore.setPlanPreview(msg.planPreview);
+          break;
         case "task_plan":
           if (msg.planId) {
             taskStore.setPlan(msg.planId);
@@ -1402,35 +1930,55 @@ export function useAgent() {
         case "task_done":
           if (msg.summary && typeof msg.summary !== "string") {
             taskStore.setSummary(msg.summary);
-            taskStore.setRoundSummary(assistantId, msg.summary);
-            // #25：本轮总结落库，刷新后回放
-            saveRoundSummary(sessionId, assistantId, msg.summary);
+            // 与 sendMessage 主路径一致：合并执行流正文 + round_summary，避免步骤式概览覆盖成「一句话」
+            const composed = composeFinalSummary(assistantId, msg.summary);
+            // #75：纯问答轮 composed 为 null（无过程不产卡），跳过写入
+            if (composed) {
+              taskStore.setRoundSummary(assistantId, composed);
+              // #25：本轮总结落库，刷新后回放（存合并后的报告，保证回放一致）
+              saveRoundSummary(sessionId, assistantId, composed);
+            }
           }
           taskStore.setDone();
           activityStore.finalizeStream(assistantId, "done", sessionId);
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
-          isRunning.value = false;
           stopElapsedTimer();
-          currentWS?.close();
-          currentWS = null;
+          // 【#55 时序修复】与 sendMessage 主路径同理：轮末总结（最长 8s）在 task_done 之后由
+          // server 补发的 done 收尾；此处提前置 false/关 WS 会排空队列并丢 round_summary 完成体。
+          if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
+          taskDoneFallbackTimer = setTimeout(() => {
+            taskDoneFallbackTimer = null;
+            if (isRunning.value) isRunning.value = false;
+          }, TASK_DONE_FALLBACK_MS);
           projectStore.loadFileTree();
           projectStore.bumpChangesVersion();
           break;
         case "done":
+          // #55：正常/补发的 done 已到，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
+          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
           activityStore.finalizeStream(assistantId, "done", sessionId);
           // Issue C：简单模式无 task_done，这里合成「本轮处理结果汇总」写入逐轮容器
-          if (!taskStore.roundSummaries.has(assistantId)) {
-            taskStore.setRoundSummary(assistantId, buildSimpleSummary(assistantId));
+          {
+            const existing = taskStore.roundSummaries.get(assistantId);
+            // #19 修复：仅当不存在「有效（非 pending 占位）」总结时才尝试合成；
+            // 若仅有 pending 骨架占位（round_summary 始终未回填真实总结），则视为无卡并清除占位，避免「生成中」永驻。
+            const hasReal = !!existing && !(existing as any).pending && !isContentFreeSummary(existing);
+            if (!hasReal) {
+              const simple = buildSimpleSummary(assistantId);
+              if (simple) taskStore.setRoundSummary(assistantId, simple);
+              else taskStore.clearRoundSummary(assistantId);
+            }
           }
           // #25：本轮总结落库（同源 SQLite），刷新后由 activity.load 回放，避免总结卡丢失
           {
             const sum = taskStore.roundSummaries.get(assistantId);
-            if (sum) saveRoundSummary(sessionId, assistantId, sum);
+            if (sum && !(sum as any).pending && !isContentFreeSummary(sum)) saveRoundSummary(sessionId, assistantId, sum);
           }
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           isRunning.value = false;
+          currentStreamingAssistantId = null;
           stopElapsedTimer();
           if (msg.cancelled) chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
           projectStore.loadFileTree();
@@ -1439,25 +1987,24 @@ export function useAgent() {
           currentWS = null;
           break;
         case "error":
-          error.value = msg.content || "发生错误";
+          // #55：error 也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
+          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+          error.value = msg.content || msg.message || "发生错误";
           activityStore.finalizeStream(assistantId, "error", sessionId);
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           isRunning.value = false;
+          currentStreamingAssistantId = null;
           stopElapsedTimer();
           currentWS?.close();
           currentWS = null;
           break;
         case "close":
+          // #95：与 sendMessage 路径一致，去掉 isRunning 守卫，按在途消息判定收敛
           sharedReconnecting.value = false;
-          if (isRunning.value) {
-            activityStore.finalizeStream(assistantId, "error", sessionId);
-            chatStore.updateMessage(assistantId, { streaming: false });
-            chatStore.setStreaming(false);
-            isRunning.value = false;
-            stopElapsedTimer();
+          if (currentStreamingAssistantId) {
+            convergeDeadRun(sessionId, "⚠️ 与后台的连接已断开，当前任务已结束（未收到完成信号）。");
           }
-          currentWS = null;
           break;
         case "file_changed":
           projectStore.loadFileTree();
@@ -1480,6 +2027,7 @@ export function useAgent() {
             inputTokens: msg.inputTokens || 0,
             outputTokens: msg.outputTokens || 0,
             estimatedCostUsd: msg.estimatedCostUsd || 0,
+            tokensSource: msg.tokensSource,
           });
           break;
         case "stuck_warning":
@@ -1491,12 +2039,141 @@ export function useAgent() {
         case "trace":
           if (msg.entry) pushTrace(msg.entry);
           break;
+        case "round_summary_delta":
+          // #105：轮末总结流式增量（overview 片段），打字机式追加到对应逐轮汇总卡
+          if (msg.messageId) taskStore.appendRoundSummaryDelta(msg.messageId, msg.delta || "");
+          break;
         case "round_summary":
           // 问题1：轮末大模型生成的本轮对话结构化总结，写入逐轮容器（覆盖 done 的本地兜底）
-          if (msg.summary && msg.messageId) {
-            taskStore.setRoundSummary(msg.messageId, msg.summary as TaskSummary);
-            // #25：本轮总结落库，刷新后回放
-            saveRoundSummary(sessionId, msg.messageId, msg.summary);
+          if (msg.messageId) {
+            if (msg.pending) {
+              // #41-问题1：服务端在开始调用 LLM 生成总结前先发 pending，前端立即渲染骨架占位，
+              // 避免「执行流结束时什么都没有、几秒后总结卡凭空蹦出一整块」。
+              taskStore.setRoundSummary(msg.messageId, buildPendingSummary());
+            } else if (msg.summary) {
+              // 与执行流正文合并，取最详细者为 overview（大模型 round_summary 为准，task_done 步骤式作补充）
+              const composed = composeFinalSummary(msg.messageId, msg.summary as TaskSummary);
+              if (composed) {
+                taskStore.setRoundSummary(msg.messageId, composed);
+                // #25：本轮总结落库，刷新后回放
+                saveRoundSummary(sessionId, msg.messageId, composed);
+              } else {
+                // #19 修复：纯问答轮 composed 为 null（无过程不产卡）→ 清除可能残留的 pending 骨架占位，
+                // 否则「生成中」骨架会永远挂在对话区（round_summary pending 占位永不清除）。
+                taskStore.clearRoundSummary(msg.messageId);
+              }
+            }
+          }
+          break;
+        case "context_hint":
+          // P2-7 / P1-4 上下文提示：累积召回轮次与话题（resume 续接路径与主路径一致）
+          if (msg.hint) {
+            sharedContextUsage.value.retrievedTurns = msg.hint.turnCount || 0;
+            if (msg.hint.topics?.length) {
+              const merged = [...sharedContextUsage.value.topics];
+              for (const t of msg.hint.topics) {
+                if (!merged.includes(t)) merged.push(t);
+              }
+              sharedContextUsage.value.topics = merged.slice(0, 8);
+            }
+          }
+          break;
+        case "context_usage":
+          // P2-7 上下文用量统计：按来源拆分的 token 估算（resume 续接路径与主路径一致）
+          if (msg.usage) {
+            sharedContextUsage.value = { ...sharedContextUsage.value, ...msg.usage };
+          }
+          break;
+        case "plan_resplit":
+          // #113 计划动态调整：合并新步骤到任务面板，不清空已完成步骤（resume 续接路径与主路径一致）
+          if (msg.steps && msg.steps.length > 0) {
+            taskStore.mergePlanSteps(msg.steps.map((s: any) => ({
+              id: s.id,
+              title: s.title,
+              description: s.description,
+              status: s.status || "pending",
+              safety: s.safety,
+              complexity: s.complexity,
+              dependencies: s.dependencies,
+              parentStepId: s.parentStepId ?? null,
+              depth: s.depth ?? 0,
+              path: s.path ?? "",
+            })));
+            chatStore.addMessage({
+              role: "system",
+              content: `🔁 计划已动态调整（${msg.steps.length} 步）：${msg.reason || "根据实际执行情况重新分解"}`,
+            });
+          }
+          break;
+        case "task_plan_confirm":
+          // 计划确认框（resume 续接路径与主路径一致）
+          taskStore.setPlanConfirming(true, {
+            stepsCount: msg.stepsCount || 0,
+            pendingCount: msg.pendingCount || 0,
+            pendingSteps: msg.pendingSteps || [],
+          });
+          chatStore.addMessage({
+            role: "system",
+            content: `⚠️ 已生成执行计划（共 ${msg.stepsCount || 0} 步，${msg.pendingCount || 0} 步需确认），请在右侧「任务」面板点击确认或取消，Agent 正在等待您的确认。`,
+          });
+          break;
+        case "task_pause":
+          // #55：暂停也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
+          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+          // #57：清掉 StatusBar 的「Agent 出错」残留（超时自动拒绝非模型错误）
+          error.value = null;
+          activityStore.finalizeStream(assistantId, "error", sessionId);
+          taskStore.setPause(msg.reason || "step_failed", msg.message || "");
+          {
+            const pauseReason = msg.message || "任务执行已暂停";
+            // #57：HITL 超时（等待响应超时/user_declined）不是模型错误，用专属文案
+            const isHitlTimeout =
+              pauseReason.includes("等待响应超时") || (msg as any).reason === "user_declined";
+            chatStore.addMessage({
+              role: "system",
+              content: isHitlTimeout
+                ? "⚠️ 任务暂停：等待你的授权/响应超时，已按拒绝处理并跳过后续步骤。重新发送消息即可继续。"
+                : `⚠️ 任务暂停：${friendlyErrorMessage(pauseReason)}`,
+            });
+          }
+          chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
+          chatStore.setStreaming(false);
+          isRunning.value = false;
+          stopElapsedTimer();
+          currentWS?.close();
+          currentWS = null;
+          break;
+        case "task_simple":
+          // P2-1 简单任务信号：无 Plan，标记已完成态（resume 续接路径与主路径一致）
+          taskStore.setSimpleTaskDone(true);
+          activityStore.finalizeStream(assistantId, "done", sessionId);
+          chatStore.updateMessage(assistantId, { streaming: false });
+          timelineStore.setMessageStreaming(assistantId, false);
+          chatStore.setStreaming(false);
+          activeToolName.value = "";
+          activeToolStatus.value = "";
+          // #24 修复：简单任务无 task_done，task_simple 之后到 done 之间仍有收尾窗口。挂兜底定时器防止 isRunning 卡死。
+          if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
+          taskDoneFallbackTimer = setTimeout(() => {
+            taskDoneFallbackTimer = null;
+            if (isRunning.value) isRunning.value = false;
+          }, TASK_DONE_FALLBACK_MS);
+          break;
+        case "trust_list":
+          // 信任管理面板数据回传（§4.8.2）（resume 续接路径与主路径一致）
+          sharedTrustGrants.value = Array.isArray(msg.grants) ? msg.grants : [];
+          break;
+        case "confirm_required":
+          // P2-3：遗留的单步授权确认卡（HITL 之前的第一代 confirm_required 路径），弹出确认卡交由 confirmResponse 回传。
+          if (msg.confirmId) {
+            chatStore.setPendingConfirmation({
+              confirmId: msg.confirmId,
+              message: msg.message || "需要你的确认",
+              toolName: msg.toolName,
+              riskLevel: msg.riskLevel,
+            });
+            activeToolStatus.value = "awaiting_approval";
           }
           break;
         case "interrupt":
@@ -1516,19 +2193,55 @@ export function useAgent() {
               placeholder: msg.placeholder,
               impact: msg.impact,
               riskLevel: (msg.riskLevel as "safe" | "risky" | "dangerous" | undefined) || undefined,
+              // #61：结构化工具名 / 脱敏入参 / 关键命令摘要（resume 路径与主路径字段对齐）
+              toolName: msg.toolName,
+              params: (msg.params as Record<string, unknown> | undefined) || undefined,
+              commandPreview: msg.commandPreview,
+              // #61 步骤级授权：无具体工具时下发步骤描述（resume 路径与主路径字段对齐）
+              stepPreview: msg.stepPreview,
               allowRemember: msg.allowRemember,
             });
             activeToolStatus.value = "awaiting_approval";
+            // #47：批量问卷（kind=batch）在本轮执行流内落「向用户提问」段，回答后回显（非末尾卡片）
+            if (msg.kind === "batch" && Array.isArray(msg.questions)) {
+              activityStore.pushAsk(assistantId, {
+                id: msg.interruptId,
+                kind: "ask",
+                status: "asked",
+                questions: msg.questions,
+                ts: new Date().toISOString(),
+              });
+            }
+          }
+          break;
+        case "interrupt_closed":
+          // #57：超时/断线自动拒绝广播——关闭仍挂着的授权/提问卡，清 awaiting_approval
+          if (msg.interruptId && taskStore.pendingInterrupt?.interruptId === msg.interruptId) {
+            taskStore.clearInterrupt();
+          }
+          if (activeToolStatus.value === "awaiting_approval") {
+            activeToolStatus.value = "";
+          }
+          break;
+        case "ask_resolved":
+          // #47：批量问卷已解决，把结构化问答写入内联执行流的「向用户提问」段（回答回显）
+          if (msg.interruptId && Array.isArray(msg.items)) {
+            activityStore.updateAsk(assistantId, msg.interruptId, {
+              status: "answered",
+              answers: msg.items.map((i) => ({
+                qid: i.qid,
+                kind: i.kind,
+                answerText: i.answerText,
+                supplement: i.supplement,
+              })),
+            });
           }
           break;
         default:
           break;
       }
     });
-    isRunning.value = true;
-    startElapsedTimer();
-    chatStore.setStreaming(true);
-    chatStore.updateMessage(assistantId, { streaming: true });
+    // #94：运行态已由上方「首个活动事件」按需点亮，此处不再无条件置 true（避免已完成会话打开即闪「运行中」）
     await withTimeout(currentWS.whenReady(), 15000, "WebSocket 连接");
   }
 
@@ -1540,6 +2253,10 @@ export function useAgent() {
     const parts = raw.slice(1).split(/\s+/).filter(Boolean);
     const cmd = (parts[0] || "").toLowerCase();
     const args = parts.slice(1);
+/**
+ * 把一段系统提示文本写入会话消息流（用于自动回复/提示注入）。
+ * @param text 系统消息内容
+ */
     const reply = (text: string) => chatStore.addMessage({ role: "system", content: text });
 
     switch (cmd) {
@@ -1617,6 +2334,8 @@ export function useAgent() {
       const session = await sessionStore.createSession(name, ws, settingsStore.activeProvider?.model || "unknown");
       await sessionStore.switchSession(session.id);
       activityStore.reset();
+      // #25 修复：切换会话时同步清空子代理进度卡片（跨会话残留），避免上一会话的后台子任务卡片泄漏到新会话。
+      sharedSubagentTasks.value = {};
       reply(`✅ 已新建并切换到会话：${session.name}`);
       return;
     }
@@ -1760,11 +2479,15 @@ export function useAgent() {
     fetchTrustGrants,
     revokeTrustGrant,
     trustGrants: readonly(sharedTrustGrants),
+    /** 功能 D：进行中/已完成的子代理任务视图（对话区「后台子任务」卡片数据源） */
+    subagentTasks: readonly(sharedSubagentTasks),
     clearError,
     regenerate,
     cleanupWS,
     cancelSession,
     resumeWS,
+    setRunning,
+    hydrateContextUsage,
   };
 }
 
@@ -1793,6 +2516,19 @@ function isRetryNoise(text: string): boolean {
 }
 
 /**
+ * #165：把后端 progress/heartbeat 文本映射为执行流阶段标签。
+ * 后端在意图分析阶段发「正在分析需求…」、规划阶段才发「正在规划执行步骤…」，
+ * 两者对用户的含义完全不同（后者才真的会产出步骤清单），不能共用一个标签。
+ * @param message 后端 progress 文本
+ * @returns 阶段标签
+ */
+function planStageLabel(message?: string): string {
+  const m = message || "";
+  if (m.includes("规划") || m.includes("拆解") || m.includes("步骤")) return "任务拆解中";
+  return "分析需求中";
+}
+
+/**
  * 将后端/模型的原始错误字符串转换为对用户友好的中文提示。
  *
  * 针对常见错误（401/403/404/429/超时/网络不可达等）返回对应的排查建议，
@@ -1805,6 +2541,9 @@ function friendlyErrorMessage(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower.includes("401") || lower.includes("unauthorized") || lower.includes("invalid api key") || lower.includes("incorrect api key")) {
     return "API Key 无效，请在右上角设置中配置正确的模型 API Key";
+  }
+  if (lower.includes("free quota") || lower.includes("quota exhausted") || lower.includes("免费额度") || lower.includes("额度已用尽")) {
+    return "当前模型免费额度已耗尽，请在对应平台充值后重试，或切换到其他模型 / 关闭「仅免费」限制";
   }
   if (lower.includes("403") || lower.includes("forbidden")) {
     return "API 访问被拒绝，请检查 API Key 权限或模型可用性";
@@ -1823,6 +2562,14 @@ function friendlyErrorMessage(raw: string): string {
   }
   if (lower.includes("fetch failed") || lower.includes("network")) {
     return "网络连接失败，请检查 baseURL 是否正确，或模型服务是否可用";
+  }
+  if (
+    lower.includes("tool messages need a resolvable tool name") ||
+    lower.includes("resolvable tool") ||
+    lower.includes("invalid tool") ||
+    (lower.includes("400") && (lower.includes("tool") || lower.includes("tool_call")))
+  ) {
+    return "模型拒绝了请求：历史上下文中的工具调用消息不完整（工具结果与调用不匹配）。通常由「上下文预算过低（建议 ≥ 32768）导致历史被过度裁剪」引起。建议：把设置中的「上下文窗口(token)」调到 32768 及以上，或换用对协议更宽松的模型（如 qwen / deepseek），或开一个新会话重试。";
   }
   return `模型调用失败: ${raw}`;
 }

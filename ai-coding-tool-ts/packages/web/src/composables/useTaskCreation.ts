@@ -6,25 +6,13 @@
  *
  * 选择组合而非在 taskMeta 内直接依赖 session store，避免 store 间循环引用。
  */
+import type { CreateTaskOptions, CreateTaskResult } from "./useTaskCreation-types";
+export type { CreateTaskOptions, CreateTaskResult } from "./useTaskCreation-types";
 import { useTaskMetaStore } from "../stores/taskMeta";
 import { useSessionStore } from "../stores/session";
 import { useSettingsStore } from "../stores/settings";
 
-export interface CreateTaskOptions {
-  /** 任务 / 会话名称 */
-  name: string;
-  /** 任务备注（可选） */
-  description?: string;
-  /** 绑定的工作目录（可选，留空则用当前目录） */
-  projectPath?: string;
-}
 
-export interface CreateTaskResult {
-  /** 新建任务 id */
-  taskId: string;
-  /** 新建会话 id */
-  sessionId: string;
-}
 
 /**
  * 创建「任务 + 会话」组合。先建会话（携带当前模型），再建任务并关联到该会话。
@@ -46,3 +34,4 @@ export async function createTaskWithSession(opts: CreateTaskOptions): Promise<Cr
   const task = taskMetaStore.createTask(opts.name, session.id, opts.description || "");
   return { taskId: task.id, sessionId: session.id };
 }
+

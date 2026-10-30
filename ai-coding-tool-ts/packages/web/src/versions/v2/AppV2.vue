@@ -80,6 +80,7 @@
  * 并托管设置面板。本组件无 props/emits，仅作为页面装配根，交互通过各 store 串联。
  */
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
+import { ElMessageBox } from "element-plus";
 import SidebarV2 from "@/components/SidebarV2.vue";
 import ChatPanelV2 from "@/components/ChatPanelV2.vue";
 import RightPanelV2 from "@/components/RightPanelV2.vue";
@@ -212,14 +213,28 @@ function handleNewTask() {
   selectedTaskId.value = task.id;
 }
 
-function handleRenameTask(id: string) {
-  const name = prompt("重命名任务");
-  if (name) taskMetaStore.renameTask(id, name);
+async function handleRenameTask(id: string) {
+  try {
+    const { value } = await ElMessageBox.prompt("请输入新的任务名称", "重命名任务", {
+      confirmButtonText: "确定",
+      cancelButtonText: "取消",
+    });
+    if (value.trim()) taskMetaStore.renameTask(id, value.trim());
+  } catch {
+    // 用户取消
+  }
 }
 
-function handleGroupTask(id: string, groupId?: string) {
-  const name = prompt("新建分组名称");
-  if (name) taskMetaStore.groupTask(id, name);
+async function handleGroupTask(id: string, groupId?: string) {
+  try {
+    const { value } = await ElMessageBox.prompt("请输入新的分组名称", "新建分组", {
+      confirmButtonText: "确定",
+      cancelButtonText: "取消",
+    });
+    if (value.trim()) taskMetaStore.groupTask(id, value.trim());
+  } catch {
+    // 用户取消
+  }
 }
 
 function handleExportTask(id: string) {

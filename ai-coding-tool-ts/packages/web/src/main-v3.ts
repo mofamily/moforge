@@ -15,6 +15,11 @@ const monacoEnvironmentTarget = self as typeof self & {
   MonacoEnvironment?: { getWorker: (workerId: string | undefined, label: string) => Worker };
 };
 monacoEnvironmentTarget.MonacoEnvironment = {
+/**
+ * 创建/获取 Web Worker（按 label 区分用途），把耗时解析移出主线程。
+ * @param _workerId 预留的 worker id（当前未用）
+ * @param label worker 用途标签
+ */
   getWorker(_workerId: string | undefined, label: string) {
     if (label === "json") return new JsonWorker();
     if (label === "css" || label === "scss" || label === "less") return new CssWorker();
