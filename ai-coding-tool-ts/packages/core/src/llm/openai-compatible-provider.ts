@@ -17,6 +17,7 @@
  * - DeepSeek API: https://platform.deepseek.com/api-docs
  */
 
+import { sanitizeToolConversation } from "./tool-message-sanitizer";
 import OpenAI from "openai";
 import type {
   LLMProvider,
@@ -25,6 +26,7 @@ import type {
   ChatChunk,
   ToolDefinition,
   ToolCall,
+  LLMRequestMeta,
 } from "../types";
 
 /**
@@ -96,6 +98,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private client: OpenAI;
   /** 当前默认模型名（构造时由服务商预设或显式传入） */
   private modelName: string;
+  /** 解析后的 baseURL（构造时确定，用于轨迹「请求」节点展示真实端点，Q6b） */
+  private resolvedBaseURL: string;
 
   /**
    * @param providerName - 服务商标识，如 'qwen' | 'deepseek' | 'zhipu' | 'ollama'
@@ -114,6 +118,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
       LLM_PROVIDERS as Record<string, { name: string; baseURL: string; defaultModel: string }>
     )[providerName];
     const baseURL = customBaseURL || provider.baseURL;
+    this.resolvedBaseURL = baseURL;
 
     const clientOpts: any = {
       apiKey: apiKey || "ollama",
@@ -146,30 +151,17 @@ export class OpenAICompatibleProvider implements LLMProvider {
    * @returns 流式响应迭代器
    */
   async *chat(messages: Message[], options: ChatOptions): AsyncIterable<ChatChunk> {
-    // 将内部消息格式转换为 OpenAI API 格式
-    const apiMessages = this.toOpenAIMessages(messages);
-
-    // 构建 tools 参数（Function Calling 定义，Phase 2 使用）
-    const apiTools = options.tools ? this.toOpenAITools(options.tools) : undefined;
+    // 构造与 getRequestMeta 完全一致的请求体（共用一份逻辑，避免轨迹展示与实际调用分叉）
+    const body = this.buildOpenAIBody(messages, options);
 
     // 调用 OpenAI 兼容的流式 API
     // stream: true 告诉服务端以 SSE 方式逐块返回
     // signal 属于 OpenAI SDK 的第二个 RequestOptions 参数（而非请求体），
     // 直接放在 body 里会触发 TS 类型错误（ChatCompletionCreateParamsStreaming 未声明该字段）。
-    const stream = await this.client.chat.completions.create(
-      {
-        model: options.model || this.modelName,
-        messages: apiMessages,
-        max_tokens: options.maxTokens,
-        temperature: options.temperature,
-        tools: apiTools,
-        stream: true,
-        // 要求 Provider 在流式末块回传 usage（含 prompt_tokens_details.cached_tokens 缓存命中），
-        // 不兼容的本地服务（如部分 ollama 版本）会忽略未知字段，不会报错。
-        stream_options: { include_usage: true },
-      },
+    const stream = (await this.client.chat.completions.create(
+      body as any,
       options.signal ? { signal: options.signal } : {},
-    );
+    )) as any;
 
     /*
      * 流式响应处理：
@@ -255,6 +247,9 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
       yield {
         content: delta.content || "",
+        // #154 补链：ChatChunk 早已声明 reasoning_content（G1 深度思考），但本 provider 从未填充——
+        // 思考模型（qwen3 系 / DeepSeek-R1 等）的推理全在 delta.reasoning_content 里，上层拿不到即视为丢失。
+        reasoning_content: delta.reasoning_content || delta.reasoning || undefined,
         toolCalls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls : undefined,
         finishReason: (finishReason as ChatChunk["finishReason"]) || null,
       };
@@ -269,6 +264,43 @@ export class OpenAICompatibleProvider implements LLMProvider {
         usage: lastUsage,
       };
     }
+  }
+
+  /**
+   * 构造与 chat() 完全一致的 OpenAI 请求体，供真实调用与轨迹「请求」节点共用同一份逻辑。
+   */
+  private buildOpenAIBody(messages: Message[], options: ChatOptions): any {
+    const apiMessages = this.toOpenAIMessages(messages);
+    const apiTools = options.tools ? this.toOpenAITools(options.tools) : undefined;
+    return {
+      model: options.model || this.modelName,
+      messages: apiMessages,
+      max_tokens: options.maxTokens,
+      temperature: options.temperature,
+      tools: apiTools,
+      stream: true,
+      // 要求 Provider 在流式末块回传 usage（含 prompt_tokens_details.cached_tokens 缓存命中），
+      // 不兼容的本地服务（如部分 ollama 版本）会忽略未知字段，不会报错。
+      stream_options: { include_usage: true },
+    };
+  }
+
+  /**
+   * 轨迹「请求」节点：重建本次请求元数据（method/url/headers/body），不发真实网络调用（Q6b 修复）。
+   * body 内 messages/tools 可能含文件内容，交由上层 buildTrace 统一脱敏后再落库。
+   */
+  getRequestMeta(messages: Message[], options: ChatOptions): LLMRequestMeta | null {
+    const url = `${this.resolvedBaseURL.replace(/\/$/, "")}/chat/completions`;
+    const body = this.buildOpenAIBody(messages, options);
+    return {
+      method: "POST",
+      url,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer ***",
+      },
+      bodyPreview: JSON.stringify(body),
+    };
   }
 
   /**
@@ -313,7 +345,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private toOpenAIMessages(
     messages: Message[],
   ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
-    return messages.map((msg) => {
+    // #159 根因修复：发送前统一兜底工具调用协议——剔除孤儿 tool 消息、剥离悬空
+    // tool_calls、为每条 tool 消息补 name，确保 Kimi / DeepSeek 等严格模型不会 400。
+    const sanitized = sanitizeToolConversation(messages);
+    return sanitized.map((msg) => {
       const base: Record<string, unknown> = {
         role: msg.role,
         content:
@@ -329,6 +364,9 @@ export class OpenAICompatibleProvider implements LLMProvider {
       // 工具调用结果需要关联原始调用 ID
       if (msg.tool_call_id) {
         base.tool_call_id = msg.tool_call_id;
+      }
+      if (msg.name) {
+        base.name = msg.name;
       }
 
       // Assistant 消息可能包含工具调用指令

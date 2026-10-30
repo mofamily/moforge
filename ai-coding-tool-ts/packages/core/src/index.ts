@@ -35,6 +35,7 @@ export { bashTool } from "./tools/bash-tool";
 export { createSearchTools } from "./tools/search-tools";
 export { createGitTools } from "./tools/git-tools";
 export { createWebTools } from "./tools/web-tools";
+export { anysearchTool } from "./tools/anysearch-tool";
 export { createProcessTools, createProjectTools } from "./tools/project-tools";
 export { createGitExtendedTools } from "./tools/git-extended-tools";
 export { createTaskTools } from "./tools/task-tools";
@@ -45,6 +46,7 @@ export { createCodeGenTools } from "./tools/code-gen-tools";
 export { createBrowserTools } from "./tools/browser-tools";
 export { createImageTools } from "./tools/image-tools";
 export { createPreferenceTool } from "./tools/preference-tool";
+export { createHistoryTool } from "./tools/history-tool";
 export { AgentLoop } from "./agent/agent-loop";
 export type { AgentLoopConfig } from "./agent/agent-loop";
 // ---- 权限裁决策略（§4.8）：四档预设 + supervision + 硬底线的唯一判定入口 ----
@@ -91,7 +93,7 @@ export type {
   MemorySearchResult,
 } from "./rag/rag-types";
 export { createRagTool, createRagIndexTool } from "./tools/rag-tool";
-export { type EmbeddingProvider, OpenAIEmbeddingProvider } from "./rag/embedding-provider";
+export { type EmbeddingProvider, OpenAIEmbeddingProvider, OllamaEmbeddingProvider } from "./rag/embedding-provider";
 
 // ---- 上下文管理层导出 ----
 export { TopicDetector } from "./context/topic-detector";

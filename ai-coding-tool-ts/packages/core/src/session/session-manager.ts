@@ -12,13 +12,15 @@
  *
  * 参考：Design Doc 数据模型 (design.md:429-465)
  */
+import type { SessionMeta, AttachmentRow } from "./session-manager-types";
+export type { SessionMeta, AttachmentRow } from "./session-manager-types";
 
 import Database from "better-sqlite3";
 import { writeFileSync, readFileSync } from "fs";
 import path from "path";
 import os from "os";
 import { randomUUID } from "crypto";
-import type { Message, TraceEntry, SessionTokenStat, TotalTokenStat } from "../types";
+import type { Message, TraceEntry, TraceRoundHeader, SessionTokenStat, TotalTokenStat } from "../types";
 import type { UserProfileEntry } from "../rag/rag-types";
 import { dataPath } from "../config/data-dir";
 
@@ -49,40 +51,6 @@ export function normalizeProjectPath(p: string): string {
 /**
  * 会话元数据（不含完整消息）
  */
-export interface SessionMeta {
-  /** 会话唯一 ID */
-  id: string;
-  /** 会话显示名称 */
-  name: string;
-  /** 关联的项目（工作区）路径 —— 层1：agent 绑定层（一个目录一个 agent） */
-  projectPath: string;
-  /**
-   * 任务隔离子目录 —— 层2：运行时隔离层（§2.3，两层目录模型 v2.1）。
-   *
-   * 形如 `<projectPath>/task-YYYYMMDD-HHMMSS-<slug>/`，每个任务（会话）独享；
-   * 空串表示旧会话（向前兼容），运行时回退使用 projectPath，行为与历史版本一致。
-   * 首次执行时由 guardedRun 懒生成并通过 updateWorkspaceDir 落库。
-   */
-  workspaceDir: string;
-  /**
-   * 绑定的目录级 agent ID（§3.1 AgentRegistry 预留字段）。
-   * 当前由 AgentRegistry 按 projectPath 归一键管理，可为空。
-   */
-  agentId?: string;
-  /**
-   * agent 类型（B 预留）：default=目录级工作 agent；
-   * worker/planner 为后续多 agent 协作预留，当前不参与运行逻辑。
-   */
-  agentType?: "default" | "worker" | "planner";
-  /** 该会话使用的模型标识 */
-  model: string;
-  /** 创建时间（ISO 字符串） */
-  createdAt: string;
-  /** 最近更新时间（ISO 字符串） */
-  updatedAt: string;
-  /** 消息条数（仅统计 user 轮） */
-  messageCount: number;
-}
 
 /**
  * conversations 表查询行（含 JOIN 出的 message_count）。
@@ -108,10 +76,16 @@ interface ConversationRow {
  * - conversations: 会话元数据
  * - messages: 对话消息，外键关联到 conversations
  */
+/** 多模态附件记录（图片/视频）的元数据；文件本体落盘于 <dataPath>/uploads/<sessionId>/ 下 */
+
 export class SessionManager {
   /** better-sqlite3 数据库连接（同步 API） */
   private db: Database.Database;
 
+/**
+ * 构造会话管理器并打开 SQLite 连接（WAL + 外键约束），首次建库执行幂等建表/迁移。
+ * @param dbPath 可选数据库路径，缺省用全局 DB_PATH
+ */
   constructor(dbPath?: string) {
     this.db = new Database(dbPath ?? DB_PATH);
     this.db.pragma("journal_mode = WAL");
@@ -150,7 +124,15 @@ export class SessionManager {
       if (applied.has(version)) return;
       if (!hasColumn(table, col)) this.db.exec(sql);
       this.db.prepare(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)`)
-        .run(version, new Date().toISOString());
+          .run(version, new Date().toISOString());
+    };
+
+    /** 裸迁移原语：用于 RENAME / 重建表 / 数据回填等 migrate() 表达不了的操作；fn 内部须幂等（IF NOT EXISTS / 先 DROP IF EXISTS） */
+    const migrateRaw = (version: number, fn: () => void): void => {
+      if (applied.has(version)) return;
+      fn();
+      this.db.prepare(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)`)
+          .run(version, new Date().toISOString());
     };
 
     // 核心会话表：conversations（会话元数据）+ messages（对话消息）。
@@ -182,6 +164,20 @@ export class SessionManager {
 
       CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_messages_plan ON messages(plan_id);
+
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        message_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'image',
+        mime TEXT NOT NULL,
+        ext TEXT NOT NULL DEFAULT '',
+        size INTEGER NOT NULL DEFAULT 0,
+        stored_path TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(message_id);
+      CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(session_id);
     `);
 
     // 迁移旧表：用统一 migrate() 幂等补齐历史列（版本化、可追踪，不再靠 try-catch 吞错）
@@ -254,27 +250,28 @@ export class SessionManager {
       CREATE INDEX IF NOT EXISTS idx_task_steps_plan
         ON task_steps(plan_id, step_index);
 
-      CREATE TABLE IF NOT EXISTS task_tool_calls (
-        id TEXT PRIMARY KEY,
-        step_id TEXT NOT NULL REFERENCES task_steps(id) ON DELETE CASCADE,
-        plan_id TEXT NOT NULL REFERENCES task_plans(id) ON DELETE CASCADE,
-        tool_name TEXT NOT NULL,
-        request_json TEXT NOT NULL DEFAULT '{}',
+      CREATE TABLE IF NOT EXISTS tool_calls (
+        id            TEXT PRIMARY KEY,
+        session_id    TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        message_id    TEXT REFERENCES messages(id) ON DELETE CASCADE,
+        plan_id       TEXT,
+        step_id       TEXT,
+        turn          INTEGER,
+        tool_name     TEXT NOT NULL,
+        request_json  TEXT NOT NULL DEFAULT '{}',
         response_json TEXT NOT NULL DEFAULT '{}',
-        status TEXT NOT NULL DEFAULT 'success'
-          CHECK (status IN ('success','error','timeout')),
-        duration_ms INTEGER,
-        created_at TEXT NOT NULL
+        status        TEXT NOT NULL DEFAULT 'success'
+                         CHECK (status IN ('success','error','timeout')),
+        error_text    TEXT,
+        duration_ms   INTEGER,
+        created_at    TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_task_tool_calls_step
-        ON task_tool_calls(step_id, created_at);
-
-      CREATE INDEX IF NOT EXISTS idx_task_tool_calls_plan
-        ON task_tool_calls(plan_id, created_at);
-
-      CREATE INDEX IF NOT EXISTS idx_task_tool_calls_name
-        ON task_tool_calls(tool_name, created_at);
+      CREATE INDEX IF NOT EXISTS idx_tool_calls_session ON tool_calls(session_id);
+      CREATE INDEX IF NOT EXISTS idx_tool_calls_message ON tool_calls(message_id);
+      CREATE INDEX IF NOT EXISTS idx_tool_calls_step    ON tool_calls(step_id);
+      CREATE INDEX IF NOT EXISTS idx_tool_calls_plan    ON tool_calls(plan_id);
+      CREATE INDEX IF NOT EXISTS idx_tool_calls_tool    ON tool_calls(tool_name, session_id);
     `);
 
     // HITL 中断交互表（§4.1.4）：完整交互日志（含 choice/input + 响应 + 审计/回放），与 task_steps 快查列互补
@@ -397,6 +394,29 @@ export class SessionManager {
       );
     `);
 
+    // #上下文持久化：会话级「上下文占用快照」（每轮 context_usage 事件下发时 best-effort 落库最近一次）。
+    // 打开会话时经 /task-state 回放到前端用量条，修复「切回已完成会话上下文显示 0 / 窗口上限」
+    // （此前用量仅靠 WS 实时事件在前端内存累计，刷新/切回即丢）。
+    // #114：模型元数据缓存（model_meta）——「第一次获取到模型配置就落库」：
+    // catalog=本地目录命中后由前端落库 / runtime=provider /v1/models 返回 context_length / override=用户手填。
+    // 前端启动时从本表回灌 runtime 层，修复「运行期窗口仅内存态、刷新即丢、未知模型永远兜底 32000」。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS model_meta (
+        model_id TEXT PRIMARY KEY,
+        context_window INTEGER NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('catalog','runtime','override')),
+        updated_at TEXT NOT NULL
+      );
+    `);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS context_usage (
+        session_id TEXT NOT NULL,
+        usage_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (session_id)
+      );
+    `);
+
     // 嵌套步骤 + 深度思考/总结 + 二次确认字段（版本化幂等迁移）
     migrate(6, "task_steps", "parent_step_id", `ALTER TABLE task_steps ADD COLUMN parent_step_id TEXT`);
     migrate(7, "task_steps", "depth", `ALTER TABLE task_steps ADD COLUMN depth INTEGER NOT NULL DEFAULT 0`);
@@ -409,6 +429,38 @@ export class SessionManager {
     migrate(14, "task_steps", "confirm_message", `ALTER TABLE task_steps ADD COLUMN confirm_message TEXT NOT NULL DEFAULT ''`);
     // 记忆 pin（P4）：好思考可置顶常驻上下文
     migrate(15, "good_thoughts", "pinned", `ALTER TABLE good_thoughts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
+    // #9 修复：messages 表补 tool_call_id 列，落库 tool 消息的真实工具调用 id，重开会话时才能还原 OpenAI 协议要求的 parent 关联（否则 tool 消息孤儿、400）
+    migrate(18, "messages", "tool_call_id", `ALTER TABLE messages ADD COLUMN tool_call_id TEXT`);
+
+    // 工具调用独立表演进：task_tool_calls → tool_calls（详见 docs/design/data-storage/tool-calls-persistence-design.md）
+    migrateRaw(16, () => {
+      // 旧 task_tool_calls 是 0 行死表；基础 DDL 已直接建好 tool_calls，此处仅清孤儿旧表
+      this.db.exec(`DROP TABLE IF EXISTS task_tool_calls;`);
+    });
+    migrateRaw(17, () => {
+      // 从 agent_trace(kind='tool') 回填历史工具调用；session_id 过滤孤儿、json_extract 用 COALESCE 兜底非空
+      this.db.exec(`
+        INSERT OR IGNORE INTO tool_calls
+          (id, session_id, message_id, plan_id, step_id, turn, tool_name, request_json, response_json, status, error_text, duration_ms, created_at)
+        SELECT
+          a.id,
+          a.session_id,
+          NULL,
+          NULL,
+          a.step_id,
+          a.turn,
+          COALESCE(json_extract(a.entry_json, '$.toolName'), 'unknown'),
+          COALESCE(json_extract(a.entry_json, '$.params'), '{}'),
+          COALESCE(json_extract(a.entry_json, '$.result'), '{}'),
+          CASE WHEN COALESCE(json_extract(a.entry_json, '$.success'), 1)=0 THEN 'error' ELSE 'success' END,
+          NULL,
+          NULL,
+          a.ts
+        FROM agent_trace a
+        WHERE a.kind='tool'
+          AND a.session_id IN (SELECT id FROM conversations);
+      `);
+    });
 
     // 用户偏好沉淀表（P4）：显式、持久化的用户偏好，供 agent 读取/写入（偏好沉淀）
     this.db.exec(`
@@ -588,13 +640,14 @@ export class SessionManager {
       // 无级联子表依赖），每条消息独立落库、互不覆盖；随后清理「入参集合外、DB 仍残留」的行，
       // 既保留全量替换语义，又消除并发互相覆盖的竞态。
       const upsertMsg = this.db.prepare(`
-        INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, plan_id, tokens, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (id, conversation_id, role, content, tool_calls, tool_results, tool_call_id, plan_id, tokens, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           role = excluded.role,
           content = excluded.content,
           tool_calls = excluded.tool_calls,
           tool_results = excluded.tool_results,
+          tool_call_id = excluded.tool_call_id,
           plan_id = excluded.plan_id,
           tokens = excluded.tokens,
           created_at = excluded.created_at
@@ -614,6 +667,7 @@ export class SessionManager {
           typeof m.content === "string" ? m.content : JSON.stringify(m.content),
           m.tool_calls ? JSON.stringify(m.tool_calls) : null,
           (m as any).toolResults ? JSON.stringify((m as any).toolResults) : null,
+          (m as any).tool_call_id ?? null,
           (m as any).planId ?? null,
           Math.ceil(
             (typeof m.content === "string"
@@ -640,13 +694,49 @@ export class SessionManager {
   }
 
   /**
+   * #157：按关键字检索会话历史消息（search_history 工具底层）。
+   * 空格分隔多词，任一命中（OR）；仅检索 user/assistant 消息（tool 等系统消息不参与）。
+   *
+   * @param id 会话 id
+   * @param query 检索词（空格分隔）
+   * @param limit 返回上限
+   * @param role 可选：限定角色
+   * @returns 按时间升序的命中消息（content 为原文，由调用方截断展示）
+   */
+  searchMessages(
+    id: string,
+    query: string,
+    limit = 10,
+    role?: "user" | "assistant",
+  ): Array<{ id: string; role: string; content: string; created_at: string }> {
+    const words = query.split(/\s+/).filter(Boolean).slice(0, 5);
+    if (!words.length) return [];
+    const clauses = words.map(() => "content LIKE ?").join(" OR ");
+    const params: unknown[] = words.map((w) => `%${w}%`);
+    let sql = `SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? AND role IN ('user','assistant') AND (${clauses})`;
+    if (role) {
+      sql += " AND role = ?";
+      params.push(role);
+    }
+    sql += " ORDER BY created_at DESC LIMIT ?";
+    params.push(limit);
+    const rows = this.db.prepare(sql).all(id, ...params) as Array<{
+      id: string;
+      role: string;
+      content: string;
+      created_at: string;
+    }>;
+    return rows.reverse();
+  }
+
+  /**
    * 加载会话的所有消息
    */
   loadSession(id: string): Message[] {
     const rows = this.db
       .prepare(
         `
-      SELECT id, role, content, tool_calls, tool_results, plan_id, tokens, created_at
+      SELECT id, role, content, tool_calls, tool_results, tool_call_id, plan_id, tokens, created_at
       FROM messages
       WHERE conversation_id = ?
       ORDER BY created_at ASC
@@ -658,26 +748,145 @@ export class SessionManager {
       content: string;
       tool_calls: string | null;
       tool_results: string | null;
+      tool_call_id: string | null;
       plan_id: string | null;
       tokens: number;
       created_at: string;
     }>;
 
+    return rows.map((r) => {
+      // #全量审查 H1：单行 tool_calls/tool_results 损坏 JSON 不得拖垮整段会话加载。
+      // 逐行容错（对齐 getActivity/getRoundSummaries 的 per-row 容错范本），解析失败仅丢弃该字段而非抛错。
+      let toolCalls: any;
+      let toolResults: any;
+      try {
+        toolCalls = r.tool_calls ? JSON.parse(r.tool_calls) : undefined;
+      } catch {
+        toolCalls = undefined;
+      }
+      try {
+        toolResults = r.tool_results ? JSON.parse(r.tool_results) : undefined;
+      } catch {
+        toolResults = undefined;
+      }
+      return {
+        role: r.role as Message["role"],
+        content: r.content,
+        tool_calls: toolCalls,
+        id: r.id,
+        toolResults,
+        tool_call_id: r.tool_call_id ?? undefined,
+        planId: r.plan_id ?? undefined,
+        timestamp: new Date(r.created_at).getTime(),
+      };
+    });
+  }
+
+  /**
+   * 写入一条多模态附件元数据（图片/视频）。文件由调用方先行落盘到 <dataPath>/uploads/<sessionId>/，
+   * 本方法只存元数据。返回新生成的附件 id（发送时再回链到消息）。
+   */
+  saveAttachment(
+    sessionId: string,
+    item: { kind: string; mime: string; ext: string; size: number; storedPath: string; messageId?: string | null },
+  ): string {
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO attachments (id, session_id, message_id, kind, mime, ext, size, stored_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, sessionId, item.messageId ?? null, item.kind, item.mime, item.ext, item.size, item.storedPath, new Date().toISOString());
+    return id;
+  }
+
+  /** 把若干附件（上传时 message_id 先为空）回链到某条消息 */
+  linkAttachmentsToMessage(sessionId: string, messageId: string, ids: string[]): void {
+    if (!ids.length) return;
+    const placeholders = ids.map(() => "?").join(",");
+    this.db
+      .prepare(`UPDATE attachments SET message_id = ? WHERE session_id = ? AND id IN (${placeholders})`)
+      .run(messageId, sessionId, ...ids);
+  }
+
+  /** 取某会话（或某条消息）的全部附件元数据，供历史回放渲染缩略图 */
+  getAttachments(sessionId: string, messageId?: string): AttachmentRow[] {
+    const rows = messageId
+      ? (this.db.prepare(`SELECT * FROM attachments WHERE session_id = ? AND message_id = ?`).all(sessionId, messageId) as any[])
+      : (this.db.prepare(`SELECT * FROM attachments WHERE session_id = ?`).all(sessionId) as any[]);
     return rows.map((r) => ({
-      role: r.role as Message["role"],
-      content: r.content,
-      tool_calls: r.tool_calls ? JSON.parse(r.tool_calls) : undefined,
       id: r.id,
-      toolResults: r.tool_results ? JSON.parse(r.tool_results) : undefined,
-      planId: r.plan_id ?? undefined,
-      timestamp: new Date(r.created_at).getTime(),
+      sessionId: r.session_id,
+      messageId: r.message_id ?? undefined,
+      kind: r.kind,
+      mime: r.mime,
+      ext: r.ext,
+      size: r.size,
+      storedPath: r.stored_path,
     }));
+  }
+
+  /** 按附件 id 精确取回一条附件元数据（取回端点用，仅持 id 不持 sessionId）。 */
+  getAttachmentById(id: string): AttachmentRow | null {
+    const r = this.db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(id) as any;
+    if (!r) return null;
+    return {
+      id: r.id,
+      sessionId: r.session_id,
+      messageId: r.message_id ?? undefined,
+      kind: r.kind,
+      mime: r.mime,
+      ext: r.ext,
+      size: r.size,
+      storedPath: r.stored_path,
+    };
   }
 
   /**
    * 更新单条消息的 content 和 tool_results
    */
-  updateMessage(sessionId: string, messageId: string, content: string, toolResults?: any[]): void {
+  /**
+   * 更新一条消息的正文、工具结果与工具调用。
+   *
+   * #42-4 修复：旧实现只写 content/tool_results/tokens，**从不回写 tool_calls**。
+   * 而 tool_calls 仅在消息创建时写入，轮次收尾调用本方法后该列便永久为空 →
+   * 重开会话时 loadSessionHistoryInto 还原出的 tool 消息找不到 parent assistant
+   * （OpenAI 协议要求 tool 消息必须紧跟其 parent 的 tool_calls），成为孤儿消息、
+   * 被严格端点判为非法序列或静默忽略。
+   *
+   * @param sessionId 会话 ID
+   * @param messageId 消息 ID
+   * @param content 最新正文
+   * @param toolResults 工具结果列表（可选）
+   * @param toolCalls 工具调用列表（可选；传入时覆盖原值，缺省则保持原值不变）
+   */
+  updateMessage(
+    sessionId: string,
+    messageId: string,
+    content: string,
+    toolResults?: any[],
+    toolCalls?: any[],
+  ): void {
+    // toolCalls 缺省时不动该列（避免旧调用方把已有 tool_calls 清成 NULL）
+    if (toolCalls && toolCalls.length > 0) {
+      this.db
+        .prepare(
+          `
+      UPDATE messages
+      SET content = ?, tool_results = ?, tool_calls = ?, tokens = ?
+      WHERE id = ? AND conversation_id = ?
+    `,
+        )
+        .run(
+          content,
+          toolResults ? JSON.stringify(toolResults) : null,
+          JSON.stringify(toolCalls),
+          Math.ceil(content.length / 3.5),
+          messageId,
+          sessionId,
+        );
+      return;
+    }
     this.db
       .prepare(
         `
@@ -878,6 +1087,14 @@ export class SessionManager {
     totalComplexity?: number;
     estimatedDuration?: string;
   }): void {
+    // #108：同一会话保存新计划时，把历史 running/pending 计划置为 cancelled——
+    // 否则旧计划永远停在 running，前端快照 planRunning 恒真，每次打开会话都误触发 resumeWS/轮询（假运行根因之一）。
+    this.db
+      .prepare(
+        `UPDATE task_plans SET status = 'cancelled', completed_at = ?
+         WHERE session_id = ? AND id != ? AND status IN ('running','pending')`,
+      )
+      .run(new Date().toISOString(), plan.sessionId, plan.id);
     // 用 UPSERT 替代 INSERT OR REPLACE:task_plans 是 task_steps/task_tool_calls 的父表
     // (ON DELETE CASCADE),REPLACE 会先删父行→级联清子表;本方法只重插计划行、不重插步骤,
     // 复用同 id 重新保存计划时会丢失已记录的执行步骤/工具调用。UPSERT 不删旧行,保留子表。
@@ -959,6 +1176,16 @@ export class SessionManager {
         status = excluded.status
     `);
     const now = new Date().toISOString();
+    // #107：入库前按 DB CHECK 词表逐字段清洗（safe/risky/dangerous、simple/moderate/complex）。
+    // 防御性兜底：上游（agent-service/规划器）漏归一时，单步坏值只降级该步，不再令整批 steps 事务回滚。
+    const normSafety = (v: unknown): string => {
+      const t = String(v || "").toLowerCase();
+      if (t === "danger" || t === "dangerous" || t === "high") return "dangerous";
+      if (t === "caution" || t === "moderate" || t === "medium" || t === "risky") return "risky";
+      return "safe";
+    };
+    const normCx = (v: unknown): string =>
+      (["simple", "moderate", "complex"].includes(String(v)) ? String(v) : "simple");
     const insertAll = this.db.transaction(() => {
       for (const step of steps) {
         stmt.run(
@@ -970,8 +1197,8 @@ export class SessionManager {
           step.index,
           step.title,
           step.description,
-          step.safety,
-          step.complexity,
+          normSafety(step.safety),
+          normCx(step.complexity),
           JSON.stringify(step.dependencies),
           now,
         );
@@ -1061,10 +1288,6 @@ export class SessionManager {
       sets.push("error_message = ?");
       vals.push(updates.errorMessage);
     }
-    if (updates.toolCallsJson !== undefined) {
-      sets.push("tool_calls_json = ?");
-      vals.push(updates.toolCallsJson);
-    }
     if (updates.thinking !== undefined) {
       sets.push("thinking = ?");
       vals.push(updates.thinking);
@@ -1095,44 +1318,61 @@ export class SessionManager {
   }
 
   /**
-   * 批量插入步骤产生的工具调用记录（task_tool_calls 表）。
+   * 记录一次工具调用到规范的 tool_calls 表（唯一真相源）。
    *
-   * 单事务写入，用于审计与回放每一步执行了哪些工具。
+   * 幂等：以稳定 id（event.toolCallId）为主键 + INSERT OR IGNORE 去重；
+   * HITL 二次触发会使 tool_start 重发，此时 toolCallId 相同 → 不会重复落行。
+   * session_id 必填（NOT NULL）；message_id/plan_id/step_id/turn 可空（直连模式为 NULL）。
    */
-  batchInsertToolCalls(
-    calls: Array<{
-      id: string;
-      stepId: string;
-      planId: string;
-      toolName: string;
-      requestJson: string;
-      responseJson: string;
-      status: string;
-      durationMs: number;
-    }>,
-  ): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO task_tool_calls (id, step_id, plan_id, tool_name, request_json,
-        response_json, status, duration_ms, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const now = new Date().toISOString();
-    const insertAll = this.db.transaction(() => {
-      for (const c of calls) {
-        stmt.run(
-          c.id,
-          c.stepId,
-          c.planId,
-          c.toolName,
-          c.requestJson,
-          c.responseJson,
-          c.status,
-          c.durationMs,
-          now,
-        );
-      }
-    });
-    insertAll();
+  recordToolCall(call: {
+    id: string;
+    sessionId: string;
+    messageId?: string | null;
+    stepId?: string | null;
+    planId?: string | null;
+    turn?: number | null;
+    toolName: string;
+    requestJson: string;
+    responseJson: string;
+    status?: string;
+    errorText?: string | null;
+    durationMs?: number | null;
+  }): void {
+    this.db
+      .prepare(`
+        INSERT OR IGNORE INTO tool_calls
+          (id, session_id, message_id, plan_id, step_id, turn, tool_name, request_json, response_json, status, error_text, duration_ms, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        call.id,
+        call.sessionId,
+        call.messageId ?? null,
+        call.planId ?? null,
+        call.stepId ?? null,
+        call.turn ?? null,
+        call.toolName,
+        call.requestJson,
+        call.responseJson,
+        call.status ?? 'success',
+        call.errorText ?? null,
+        call.durationMs ?? null,
+        new Date().toISOString(),
+      );
+  }
+
+  /** 按步骤查询工具调用（步骤级展示），索引点查。 */
+  getToolCallsByStep(stepId: string): unknown[] {
+    return this.db
+      .prepare(`SELECT * FROM tool_calls WHERE step_id = ? ORDER BY created_at ASC`)
+      .all(stepId) as unknown[];
+  }
+
+  /** 按消息查询工具调用（聊天气泡展开），索引点查。 */
+  getToolCallsByMessage(messageId: string): unknown[] {
+    return this.db
+      .prepare(`SELECT * FROM tool_calls WHERE message_id = ? ORDER BY created_at ASC`)
+      .all(messageId) as unknown[];
   }
 
   /**
@@ -1177,17 +1417,22 @@ export class SessionManager {
   /**
    * 更新一条 HITL 中断交互的响应与状态（§4.6.4）。
    *
+   * #183：只允许 pending → resolved 的一次翻转。超时自动关闭已经把这条写成终态，
+   * 迟到的用户响应若再进来会覆盖掉「自动关闭」的审计痕迹，甚至让同一次授权出现两个响应。
+   *
    * @param id 中断 id
    * @param response 用户响应（已脱敏：mask 类应传入占位符而非明文）
+   * @returns 实际被更新的行数；0 表示该中断已是终态（迟到响应），调用方据此提示
    */
-  resolveTaskInterrupt(id: string, response: string): void {
-    this.db
+  resolveTaskInterrupt(id: string, response: string): number {
+    const info = this.db
       .prepare(
         `
-      UPDATE task_interrupts SET status = 'resolved', response = ?, resolved_at = ? WHERE id = ?
+      UPDATE task_interrupts SET status = 'resolved', response = ?, resolved_at = ? WHERE id = ? AND status = 'pending'
     `,
       )
       .run(response, new Date().toISOString(), id);
+    return info.changes;
   }
 
   /**
@@ -1424,7 +1669,7 @@ export class SessionManager {
    */
   getTaskToolCalls(planId: string): unknown[] {
     return this.db
-      .prepare(`SELECT * FROM task_tool_calls WHERE plan_id = ? ORDER BY created_at ASC`)
+      .prepare(`SELECT * FROM tool_calls WHERE plan_id = ? ORDER BY created_at ASC`)
       .all(planId) as unknown[];
   }
 
@@ -1863,13 +2108,19 @@ export class SessionManager {
   }
 
   /**
-   * 分页查询某会话的能力 B 轨迹（按时间升序）。
+   * 分页查询某会话最近的能力 B 轨迹（返回**升序**数组，但取的是「最新一页」）。
+   *
+   * 【#162 真修】旧实现 `ORDER BY ts ASC LIMIT ? OFFSET ?` 在 offset=0 时取到的是
+   * **最旧**的一页：会话轨迹超过 limit 后，最新轮次被整段截掉，表现为「刷新后前几日的
+   * 轨迹不再展示」（DB 2275 条 / 接口只回 1000 条，断点恰好在 10-06 16:43:27）。
+   * 现改为按 ts 倒序取 limit 条再反转，语义与「最近 N 条」一致。
+   * 排序走 idx_agent_trace_session(session_id, ts)，EXPLAIN 确认无 filesort。
    *
    * @param sessionId 会话 ID
    * @param kind 可选按 kind 过滤（context / llm_request / llm_response / tool）
    * @param limit 每页条数（默认 200）
-   * @param offset 偏移（默认 0）
-   * @returns TraceEntry[]
+   * @param offset 向历史方向的偏移（默认 0 = 最新一页）
+   * @returns TraceEntry[]（按 ts 升序，= 该页内时间正序）
    */
   getTracePage(
     sessionId: string,
@@ -1882,15 +2133,125 @@ export class SessionManager {
         ? (this.db
             .prepare(
               `SELECT entry_json FROM agent_trace WHERE session_id = ? AND kind = ?
-               ORDER BY ts ASC, turn ASC LIMIT ? OFFSET ?`,
+               ORDER BY ts DESC, turn DESC LIMIT ? OFFSET ?`,
             )
             .all(sessionId, kind, limit, offset) as any[])
         : (this.db
             .prepare(
               `SELECT entry_json FROM agent_trace WHERE session_id = ?
-               ORDER BY ts ASC, turn ASC LIMIT ? OFFSET ?`,
+               ORDER BY ts DESC, turn DESC LIMIT ? OFFSET ?`,
             )
             .all(sessionId, limit, offset) as any[]);
+      return rows
+        .map((r) => JSON.parse(r.entry_json) as TraceEntry)
+        .reverse();
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 按轮聚合某会话的轨迹「组头」（能力 B，#162 两层加载的第一层）。
+   *
+   * 只回聚合行、不含 entry_json：组头体积 KB 级，明细由 getTraceDetail 懒取。
+   * 分组键与前端 TracePanel 口径保持一致——有 roundId 用 roundId，老数据回退
+   * `day#turn#userQuestion`，避免老库（无 roundId 字段）被并成一个 NULL 组。
+   * token 汇总同样在此算出，修掉「统计条只统计已加载部分」的长期偏小。
+   *
+   * @param sessionId 会话 ID
+   * @param limit 最多返回多少轮（默认 500，倒序=最新优先）
+   */
+  getTraceRounds(sessionId: string, limit = 500): TraceRoundHeader[] {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT
+             COALESCE(
+               NULLIF(json_extract(entry_json, '$.roundId'), ''),
+               substr(ts, 1, 10) || '#' || turn || '#' ||
+                 COALESCE(NULLIF(json_extract(entry_json, '$.userQuestion'), ''), '')
+             ) AS grp_key,
+             MAX(NULLIF(json_extract(entry_json, '$.roundId'), '')) AS round_id,
+             MAX(COALESCE(json_extract(entry_json, '$.round'), turn)) AS round_no,
+             MIN(substr(ts, 1, 10)) AS day,
+             MAX(NULLIF(json_extract(entry_json, '$.userQuestion'), '')) AS question,
+             COUNT(*) AS total,
+             SUM(CASE WHEN kind = 'tool' THEN 1 ELSE 0 END) AS tools,
+             SUM(CASE WHEN kind = 'tool'
+                      AND json_extract(entry_json, '$.success') = 0 THEN 1 ELSE 0 END) AS failed,
+             SUM(CASE WHEN kind = 'context' THEN 1 ELSE 0 END) AS n_context,
+             SUM(CASE WHEN kind = 'llm_request' THEN 1 ELSE 0 END) AS n_request,
+             SUM(CASE WHEN kind = 'llm_response' THEN 1 ELSE 0 END) AS n_response,
+             MAX(ts) AS last_ts,
+             SUM(COALESCE(json_extract(entry_json, '$.tokenUsage.prompt'), 0)) AS tok_prompt,
+             SUM(COALESCE(json_extract(entry_json, '$.tokenUsage.completion'), 0)) AS tok_completion,
+             SUM(COALESCE(json_extract(entry_json, '$.tokenUsage.cache'), 0)) AS tok_cache,
+             SUM(COALESCE(json_extract(entry_json, '$.tokenUsage.total'), 0)) AS tok_total
+           FROM agent_trace
+           WHERE session_id = ?
+           GROUP BY grp_key
+           ORDER BY last_ts DESC
+           LIMIT ?`,
+        )
+        .all(sessionId, limit) as any[];
+      return rows.map((r) => ({
+        key: String(r.grp_key),
+        roundId: r.round_id ? String(r.round_id) : null,
+        round: Number(r.round_no) || 0,
+        day: String(r.day || ""),
+        question: String(r.question || ""),
+        total: Number(r.total) || 0,
+        tools: Number(r.tools) || 0,
+        failed: Number(r.failed) || 0,
+        byKind: {
+          context: Number(r.n_context) || 0,
+          llm_request: Number(r.n_request) || 0,
+          llm_response: Number(r.n_response) || 0,
+          tool: Number(r.tools) || 0,
+        },
+        lastTs: String(r.last_ts || ""),
+        tokens: {
+          prompt: Number(r.tok_prompt) || 0,
+          completion: Number(r.tok_completion) || 0,
+          cache: Number(r.tok_cache) || 0,
+          total: Number(r.tok_total) || 0,
+        },
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 拉取单轮轨迹明细（#162 两层加载的第二层：展开某轮时才调用）。
+   *
+   * 有 roundId 按 roundId 精确取；老数据无 roundId 时按 (day, turn) 取，
+   * 与 getTraceRounds 的回退分组键对应。
+   *
+   * @param sessionId 会话 ID
+   * @param q roundId 优先；缺 roundId 时给 day + turn
+   * @returns TraceEntry[]（按 ts 升序）
+   */
+  getTraceDetail(
+    sessionId: string,
+    q: { roundId?: string | null; day?: string; turn?: number },
+  ): TraceEntry[] {
+    try {
+      const rows = q.roundId
+        ? (this.db
+            .prepare(
+              `SELECT entry_json FROM agent_trace
+               WHERE session_id = ? AND json_extract(entry_json, '$.roundId') = ?
+               ORDER BY ts ASC, turn ASC`,
+            )
+            .all(sessionId, q.roundId) as any[])
+        : (this.db
+            .prepare(
+              `SELECT entry_json FROM agent_trace
+               WHERE session_id = ? AND substr(ts, 1, 10) = ? AND turn = ?
+               ORDER BY ts ASC, turn ASC`,
+            )
+            .all(sessionId, q.day || "", Number(q.turn) || 0) as any[]);
       return rows.map((r) => JSON.parse(r.entry_json) as TraceEntry);
     } catch {
       return [];
@@ -1997,6 +2358,97 @@ export class SessionManager {
       return out;
     } catch {
       return {};
+    }
+  }
+
+  /**
+   * 落库某会话最近一次「上下文占用快照」（context_usage 事件同源 JSON，主键 session_id）。
+   * 每轮下发 context_usage 时由 web 端 best-effort 调用；打开会话时经 /task-state 回放
+   * （#上下文持久化：修复「切回已完成会话上下文显示 0 / 窗口上限」）。
+   *
+   * @param sessionId 会话 ID
+   * @param usage 上下文用量快照对象（historyTokens/retrievedTokens/contextTokens/totalTokens/...）
+   */
+  saveContextUsage(sessionId: string, usage: unknown): void {
+    try {
+      if (!sessionId || usage == null) return;
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO context_usage (session_id, usage_json, updated_at)
+           VALUES (?, ?, ?)`,
+        )
+        .run(sessionId, JSON.stringify(usage), new Date().toISOString());
+    } catch {
+      /* 快照落库失败不致命，不影响主流程 */
+    }
+  }
+
+  /**
+   * 查询某会话最近一次「上下文占用快照」。
+   *
+   * @param sessionId 会话 ID
+   * @returns 快照对象；无记录或 JSON 损坏时返回 null
+   */
+  getContextUsage(sessionId: string): unknown | null {
+    try {
+      const row = this.db
+        .prepare(`SELECT usage_json FROM context_usage WHERE session_id = ?`)
+        .get(sessionId) as { usage_json: string } | undefined;
+      if (!row) return null;
+      try {
+        return JSON.parse(row.usage_json);
+      } catch {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  /** #114：读某模型元数据（无记录返回 null）。model_id 统一小写键。 */
+  getModelMeta(modelId: string): { modelId: string; contextWindow: number; source: string; updatedAt: string } | null {
+    try {
+      if (!modelId) return null;
+      const row = this.db
+        .prepare(`SELECT model_id, context_window, source, updated_at FROM model_meta WHERE model_id = ?`)
+        .get(String(modelId).toLowerCase()) as any;
+      if (!row) return null;
+      return { modelId: row.model_id, contextWindow: row.context_window, source: row.source, updatedAt: row.updated_at };
+    } catch {
+      return null;
+    }
+  }
+
+  /** #114：Upsert 模型元数据（幂等；contextWindow 必须为正数）。 */
+  upsertModelMeta(modelId: string, contextWindow: number, source: "catalog" | "runtime" | "override"): void {
+    try {
+      const id = String(modelId || "").toLowerCase();
+      if (!id || !(contextWindow > 0)) return;
+      // #115-5：来源优先级护栏（catalog < runtime < override）——低优先级来源不得覆盖高优先级记录。
+      // 防并发竞态：目录命中落库与厂商 /v1/models 返回窗口可能交错到达，catalog 不得冲掉 runtime；手填 override 永远最高。
+      const RANK: Record<string, number> = { catalog: 0, runtime: 1, override: 2 };
+      const existing = this.getModelMeta(id);
+      if (existing && RANK[source] < RANK[existing.source]) return;
+      this.db
+        .prepare(
+          `INSERT INTO model_meta (model_id, context_window, source, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(model_id) DO UPDATE SET context_window = excluded.context_window, source = excluded.source, updated_at = excluded.updated_at`,
+        )
+        .run(id, Math.round(contextWindow), source, new Date().toISOString());
+    } catch {
+      /* 元数据落库失败不致命 */
+    }
+  }
+
+  /** #114：全量列出模型元数据（前端启动回灌 runtime 层用）。 */
+  listModelMeta(): Array<{ modelId: string; contextWindow: number; source: string; updatedAt: string }> {
+    try {
+      const rows = this.db
+        .prepare(`SELECT model_id, context_window, source, updated_at FROM model_meta ORDER BY model_id`)
+        .all() as any[];
+      return rows.map((r) => ({ modelId: r.model_id, contextWindow: r.context_window, source: r.source, updatedAt: r.updated_at }));
+    } catch {
+      return [];
     }
   }
 
@@ -2107,6 +2559,10 @@ export class SessionManager {
  */
 let _sessionManager: SessionManager | null = null;
 
+/**
+ * 获取 SessionManager 单例：首次调用时确保 ~/.mofang 目录存在并建库，后续复用同一连接。
+ * @returns 全局唯一的 SessionManager 实例
+ */
 export function getSessionManager(): SessionManager {
   if (!_sessionManager) {
     const dir = path.dirname(DB_PATH);
@@ -2120,3 +2576,4 @@ export function getSessionManager(): SessionManager {
   }
   return _sessionManager;
 }
+

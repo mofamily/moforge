@@ -1,3 +1,8 @@
+/**
+ * Config persistence。
+ *
+ * 导出符号：ConfigPersistence, configStore。
+ */
 import { promises as fs } from "fs";
 import path from "path";
 import os from "os";

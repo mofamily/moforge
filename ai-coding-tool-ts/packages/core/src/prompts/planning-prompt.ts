@@ -36,11 +36,18 @@ export function buildPlanPrompt(intent: TaskIntent): string {
 [{
   "index": 1,
   "description": "步骤描述",
+  "expectedOutcome": "预期产出（产物/验收标准，与描述不同）",
   "safety": "safe/caution/danger",
   "complexity": 3,
   "dependencies": [],
+  "delegateable": false,
+  "subagentAsync": true,
   "subSteps": []
-}]`;
+}]
+
+说明：
+- delegateable(可选布尔)：若该步骤可独立并行、尤其长耗时（如编译/测试/长检索）或低风险重复子任务，可标记 true，主代理将委派「弱化子代理」后台执行（子代理工具集受限、不面向用户、深度上限 1）。默认 false（主代理亲身执行）。
+- subagentAsync(可选布尔)：委派时是否异步（主代理派发后挂起等待唤醒），默认 true。`;
 }
 
 /**
@@ -66,11 +73,18 @@ ${currentSteps}
 [{
   "index": 1,
   "description": "步骤描述",
+  "expectedOutcome": "预期产出（产物/验收标准，与描述不同）",
   "safety": "safe/caution/danger",
   "complexity": 3,
   "dependencies": [],
+  "delegateable": false,
+  "subagentAsync": true,
   "subSteps": []
-}]`;
+}]
+
+说明：
+- delegateable(可选布尔)：若该步骤可独立并行、尤其长耗时（如编译/测试/长检索）或低风险重复子任务，可标记 true，主代理将委派「弱化子代理」后台执行（子代理工具集受限、不面向用户、深度上限 1）。默认 false（主代理亲身执行）。
+- subagentAsync(可选布尔)：委派时是否异步（主代理派发后挂起等待唤醒），默认 true。`;
 }
 
 /**

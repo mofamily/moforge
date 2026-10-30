@@ -27,7 +27,9 @@ export const DEFAULT_CONFIG: AppConfig = {
     excludePatterns: ["node_modules/**", ".git/**", "dist/**", "build/**", "*.lock"],
   },
   agent: {
-    maxTurns: 30,
+    // #187：默认不限制轮次（0）。这是 CLI 等「无设置界面」入口的唯一取值来源，
+    // 与 Web 端设置默认值保持同一产品口径；安全兜底见熔断/停滞告警/用户中断。
+    maxTurns: 0,
     toolTimeout: 120000, // 120 秒（毫秒）
   },
   security: {
