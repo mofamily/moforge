@@ -3,7 +3,7 @@
  *
  * 通过 HTTP POST /api/chat/send 发起 Agent 请求，
  * 通过 WebSocket /ws/chat 接收实时事件流。
- * 后端由 packages/server 的 Express 服务提供（端口 3001）。
+ * 后端由 packages/web/server 的 Express 服务提供（端口 3001）。
  * Vite 开发模式下通过 proxy 转发，Tauri 生产模式下通过 localhost 直连。
  */
 import { ref, readonly } from "vue";
@@ -35,15 +35,24 @@ export function useAgent() {
   let currentWS: ReturnType<typeof createChatWS> | null = null;
   let activeToolCallId: string | null = null;
 
-  // 将用户的工具审批结果回传给后端；只有存在待确认项时才发送，避免误放行。
+  // 将用户对一次中断（HITL）的响应回传给后端；只有存在待确认项时才发送，避免误放行。
+  // 后端 chat-ws 按 interrupt_result 解包：{ interruptId, result: InterruptResponse }
   function confirmResponse(approved: boolean) {
     const confirm = chatStore.pendingConfirmation;
     if (currentWS && confirm) {
-      currentWS.send(JSON.stringify({ type: "tool_approval_response", approved, confirmId: confirm.confirmId }));
+      currentWS.send(JSON.stringify({
+        type: "interrupt_result",
+        interruptId: confirm.confirmId,
+        result: { kind: "confirm", approved, remember: false },
+      }));
     }
     chatStore.setPendingConfirmation(null);
   }
 
+/**
+ * 发送一条用户消息并触发 Agent 运行（desktop 版）。
+ * @param content 消息内容
+ */
   async function sendMessage(content: string) {
     if (isRunning.value) return;
 
@@ -73,13 +82,25 @@ export function useAgent() {
         case "text":
           chatStore.appendToLastAssistant(msg.content || "");
           break;
-        case "tool_approval_request":
-          chatStore.setPendingConfirmation({
-            confirmId: msg.confirmId || crypto.randomUUID(),
-            message: msg.message || "Allow this tool to run?",
-            toolName: msg.toolName,
-            riskLevel: msg.riskLevel || "safe",
-          });
+        case "interrupt":
+          // 统一 HITL 中断（§4.6）：工具授权/choice/input/batch 共用 interrupt 事件。
+          // 用 pendingConfirmation 驱动 ConfirmDialog 渲染，回传时映射为 interrupt_result。
+          if (msg.interruptId) {
+            chatStore.setPendingConfirmation({
+              confirmId: msg.interruptId,
+              message: msg.title || msg.message || "需要你的确认",
+              toolName: msg.toolName,
+              riskLevel: msg.riskLevel,
+              kind: msg.kind || "confirm",
+              title: msg.title,
+            });
+          }
+          break;
+        case "interrupt_closed":
+          // #57：超时/断线自动拒绝广播——关闭仍挂着的授权卡
+          if (chatStore.pendingConfirmation?.confirmId === msg.interruptId) {
+            chatStore.setPendingConfirmation(null);
+          }
           break;
         case "tool_start":
           activeToolCallId = chatStore.addToolCall(msg.toolName || "");
@@ -130,8 +151,8 @@ export function useAgent() {
           break;
         case "file_changed":
           projectStore.loadFileTree();
-          if (msg.filePath) {
-            projectStore.loadFileContent(msg.filePath);
+          if (msg.path) {
+            projectStore.loadFileContent(msg.path);
           }
           break;
       }
@@ -175,6 +196,9 @@ export function useAgent() {
     }
   }
 
+/**
+ * 取消当前运行中的 Agent 请求。
+ */
   function cancelRequest() {
     if (currentWS) {
       currentWS.sendCancel();
@@ -186,10 +210,16 @@ export function useAgent() {
     chatStore.setStreaming(false);
   }
 
+/**
+ * 清除当前错误状态。
+ */
   function clearError() {
     error.value = null;
   }
 
+/**
+ * 初始化组合式：加载设置/会话并建立与后端的连接。
+ */
   function initialize() {
     isReady.value = true;
   }

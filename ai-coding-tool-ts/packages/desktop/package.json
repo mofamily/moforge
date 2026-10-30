@@ -5,7 +5,10 @@
   "description": "墨坊 - Tauri 桌面应用 (Vue 3)",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "predev": "pnpm run build:core",
+    "dev": "concurrently \"pnpm run dev:server\" \"vite\"",
+    "dev:server": "pnpm --filter @ai-tool/web run dev:server",
+    "build:core": "pnpm --filter @ai-tool/core run build",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri"
@@ -23,6 +26,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
     "@vitejs/plugin-vue": "^5.0.0",
+    "concurrently": "^8.2.2",
     "typescript": "^5.5.0",
     "vite": "^5.4.0",
     "vue-tsc": "^2.0.0"
