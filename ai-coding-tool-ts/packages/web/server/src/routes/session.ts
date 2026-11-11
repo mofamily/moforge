@@ -128,33 +128,50 @@ sessionRouter.put("/:id", (req, res) => {
 });
 
 /**
+ * GET /:id/delete-preview — 删除前预览（#191）。
+ *
+ * 返回将被清理的数据量、预计耗时与「不可恢复」标记，供前端在确认弹窗里如实告知用户。
+ */
+sessionRouter.get("/:id/delete-preview", (req, res) => {
+  const id = req.params.id;
+  const meta = sessionManager.getSessionMeta(id);
+  if (!meta) {
+    return res.status(404).json({ error: "会话不存在" });
+  }
+  const stats = sessionManager.getSessionDataStats(id);
+  const totalRows = Object.values(stats).reduce((n, v) => n + v, 0);
+  // 粗略估算：每 500 行约 10ms，下限 30ms（仅用于告知用户「大概多久」）
+  const estimatedMs = Math.max(30, Math.ceil(totalRows / 500) * 10);
+  res.json({
+    sessionId: id,
+    name: meta.name,
+    projectPath: meta.projectPath,
+    stats,
+    totalRows,
+    estimatedMs,
+    irreversible: true,
+  });
+});
+/**
  * DELETE /:id — 删除会话。
  *
- * 同时清理 Agent 运行时状态与工作区映射；若有其他会话共享同一 projectPath，
- * 视为重复会话一并删除，避免遗留孤立的工作区/缓存。
+ * #191：**只删目标会话**。此前会把「同一 projectPath 的其他会话」一并删除（注释称其为重复会话），
+ * 但同目录多会话是合法状态 —— 用户建了两个会话、删其中一个会把另一个也删掉，属于误删数据。
+ * 全量数据清理（运行时状态 + DB 各表 + 向量集合）统一由 `agentService.deleteSessionData` 负责。
  */
-sessionRouter.delete("/:id", (req, res) => {
+sessionRouter.delete("/:id", async (req, res) => {
   const targetId = req.params.id;
   const targetMeta = sessionManager.getSessionMeta(targetId);
   if (!targetMeta) {
     return res.status(404).json({ error: "会话不存在" });
   }
-  sessionManager.deleteSession(targetId);
-  agentService.clearSession(targetId);
-  deleteWorkspaceForSession(targetId);
-
-  const allSessions = sessionManager.listSessions();
-  // 同一 projectPath 可能对应多个会话（如临时工作区），需级联清理避免孤儿数据
-  const duplicates = allSessions.filter(
-    (s) => s.id !== targetId && s.projectPath === targetMeta.projectPath
-  );
-  for (const dup of duplicates) {
-    sessionManager.deleteSession(dup.id);
-    agentService.clearSession(dup.id);
-    deleteWorkspaceForSession(dup.id);
+  try {
+    await agentService.deleteSessionData(targetId);
+    deleteWorkspaceForSession(targetId);
+    logger.info("session", `删除会话 ${targetId}（${targetMeta.name}，目录=${targetMeta.projectPath || "-"}）`);
+    res.json({ status: "deleted", count: 1 });
+  } catch (err: any) {
+    logger.error("session", `删除会话 ${targetId} 失败`, err);
+    res.status(500).json({ error: err?.message || String(err) });
   }
-
-  // #60:关键操作日志——删除会话（含级联数）
-  logger.info("session", `删除会话 ${targetId}（${targetMeta.name}，级联 ${duplicates.length} 个同目录会话）`);
-  res.json({ status: "deleted", count: 1 + duplicates.length });
 });

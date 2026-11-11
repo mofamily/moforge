@@ -847,21 +847,6 @@ export class AgentService extends EventEmitter {
    *
    * @param sessionId 会话 ID
    */
-  /**
-   * F2 辅助：统计当前仍有其他会话绑定到同一目录（projectPath）的数量。
-   * 用于「释放目录 agent 缓存」前判断是否有别处在用——有则不可释放，避免殃及同目录其他会话。
-   */
-  private sessionsSharingProject(projectPath: string, exceptSessionId?: string): number {
-    if (!projectPath) return 0;
-    const key = normalizeProjectPath(projectPath);
-    let count = 0;
-    for (const [sid, p] of this.sessionProjectMap) {
-      if (sid === exceptSessionId) continue;
-      if (normalizeProjectPath(p) === key) count++;
-    }
-    return count;
-  }
-
 /**
  * 清理会话：先取消在途 Agent（触发中断、清空排队），再释放注册表缓存槽位（仅同目录无他用会话时），保证幂等无悬挂执行。
  * @param sessionId 待清理的会话 ID
@@ -871,13 +856,9 @@ export class AgentService extends EventEmitter {
     // 避免「会话已删除但后台 run 仍在向后端写已删会话」的悬挂执行（跨会话串扰 / 内存泄漏）。
     this.cancelAgent(sessionId);
 
-    // F2：清理本会话精确 agent 引用；仅当同目录无其他会话在用时释放注册表缓存槽位
-    // （cancelAgent 已处理 release，这里再删引用保证幂等，无副作用）。
-    const projPath = this.sessionProjectMap.get(sessionId);
+    // F2：清理本会话精确 agent 引用；#192：实例按会话索引，直接释放本会话槽位
     this.sessionAgentMap.delete(sessionId);
-    if (projPath && this.sessionsSharingProject(projPath, sessionId) === 0) {
-      this.agentRegistry.release(projPath);
-    }
+    this.agentRegistry.release(sessionId);
     this.sessionProjectMap.delete(sessionId);
     this.sessionConfigKeys.delete(sessionId);
     this.threadManagers.delete(sessionId);
@@ -899,6 +880,40 @@ export class AgentService extends EventEmitter {
     const mgr = this.getSessionMgr();
     if (mgr) {
       mgr.deleteSession(sessionId);
+    }
+  }
+
+  /**
+   * #191：删除会话的**全量**数据（DB + 向量记忆 + 运行时状态）。
+   *
+   * 与 clearSession 的区别：后者只负责运行时与 DB；向量集合是按 `sessions_<id>` 独立落盘的，
+   * 不随 SQLite 行删除，必须显式 drop，否则磁盘持续增长、同名 id 复用时还会召回旧内容。
+   *
+   * @param sessionId 会话 id
+   */
+  async deleteSessionData(sessionId: string): Promise<void> {
+    // 先取工作区：clearSession 之后 sessionProjectMap 里的映射已被清掉
+    const projectPath =
+      this.sessionProjectMap.get(sessionId) ||
+      String(this.getSessionMgr()?.getSessionMeta(sessionId)?.projectPath || "");
+
+    // 1) 取消在途 run、释放 agent、删除会话行（内部已含全部会话级表的清理）
+    this.clearSession(sessionId);
+
+    // 2) 向量集合：ragService 按工作区分桶，逐个尝试（幂等、失败不阻塞删除）
+    const rags = new Set<any>([this.ragService, ...this.ragServices_.values()]);
+    for (const rag of rags) {
+      if (!rag || typeof rag.dropSessionCollection !== "function") continue;
+      try {
+        await rag.dropSessionCollection(sessionId);
+      } catch {
+        /* 向量清理失败不阻塞会话删除 */
+      }
+    }
+    if (projectPath) {
+      // 该工作区已无其他会话时，顺带清掉它的 RAG 实例缓存，避免空转占用
+      const stillUsed = Array.from(this.sessionProjectMap.values()).includes(projectPath);
+      if (!stillUsed) this.ragServices_.delete(projectPath);
     }
   }
 
@@ -1009,6 +1024,8 @@ export class AgentService extends EventEmitter {
       if (mgr && typeof mgr.saveTaskInterrupt === 'function') {
         mgr.saveTaskInterrupt({
           id: event.interruptId,
+          // #191：带上会话维度，删除会话时才能清理 run 模式的中断
+          sessionId,
           planId: event.planId,
           stepId: event.stepId,
           type: event.kind,
@@ -1526,16 +1543,18 @@ export class AgentService extends EventEmitter {
 
     // 缓存键必须含 workspacePath（§2.4 验收项）：否则切换任务子目录仍复用旧实例、文件落错目录
     const configKey = `${makeConfigKey(config)}|${workspacePath}`;
-    // 层1：目录（projectPath）是 agent 身份锚点——按目录索引注册表，跨任务/跨会话复用同一 agent（§2.2/§3.1）
+    // #192：agent 粒度改为「一会话一实例」。注册表的 key 用 sessionId，
+    // 同目录多会话不再共享实例 —— 共享实例在并发时会被 setSessionId 互相清空上下文（串会话）。
+    // projectPath 仍记录在工作区映射里，用于文件树/RAG 分桶与「项目画像」。
     this.sessionProjectMap.set(sessionId, projectPath);
 
     const cachedKey = this.sessionConfigKeys.get(sessionId);
-    // F1: 优先取本会话上次的精确实例，再回退注册表(按目录单键)；避免多会话同目录时误归因他人 agent
-    let agent: any = this.sessionAgentMap.get(sessionId) || this.agentRegistry.get(projectPath);
+    let agent: any = this.agentRegistry.get(sessionId);
 
     if (agent && cachedKey !== configKey) {
-      // 配置变更（如切换任务子目录）→ 重建该目录 agent，并清理旧上下文编排器
+      // 配置变更（切换模型/执行模式）→ 重建本会话实例，并清理旧上下文编排器
       agent = null;
+      this.agentRegistry.release(sessionId);
       this.contextComposers.delete(sessionId);
     }
 
@@ -1557,8 +1576,8 @@ export class AgentService extends EventEmitter {
       const postProcessor = await this.getOrCreatePostProcessor(sessionId);
 
       // 所有 AgentLoop 经注册表创建（§3.1 硬性约束：禁止业务代码散落 new AgentLoop）
-      agent = this.agentRegistry.acquire(projectPath, {
-        // cacheKey 含 workspacePath（=选中的目录 projectPath，作为 agent 身份锚点），确保同目录不同任务复用同一 agent（§2.4）
+      agent = this.agentRegistry.acquire(sessionId, {
+        // cacheKey 含 workspacePath：同会话切换工作目录时重建实例，避免文件落错目录
         cacheKey: configKey,
         factory: () => {
           const loop = new AgentLoop({
@@ -1609,15 +1628,8 @@ export class AgentService extends EventEmitter {
     this.sessionAgentMap.set(sessionId, agent);
     this.activeAgents.set(sessionId, agent);
 
-    // Issue A：同目录 agent 被跨会话复用时，内部 sessionId 仍是旧会话 → run() 的 round 以旧会话计数累积
-    // （用户反馈 #61/#60），且前端组头会把越界的 round 误渲染成 systemPrompt。运行前把身份锚定到当前会话，
-    // 使 round 从「当前会话第 1 轮」起算。新实例（factory 内已按当前 sessionId 构造）此判断为 false，无副作用。
-    if (typeof agent.getSessionId === "function" && agent.getSessionId() !== sessionId) {
-      agent.setSessionId(sessionId);
-      // 隐藏问题 1：跨会话复用后，按「当前会话」重新载入历史（setSessionId 已清空 messages，
-      // 这里把本会话历史暂存到 historyMessages，下次 run/executePlan 时由 ensureInitialized 注入）
-      this.loadSessionHistoryInto(agent, sessionId);
-    }
+    // #192：实例已按会话隔离，不再需要 setSessionId + 重载历史的「切身份」补丁。
+    // 新实例在 factory 里以当前 sessionId 构造并注入本会话历史；跨会话并发时也互不影响。
 
     // 【#154 真修复·配置热更新】maxTurns / maxContextTokens 不参与 makeConfigKey（改它们不应重建 agent、
     // 丢掉已建立的对话上下文），但目录级常驻 agent 此前会永远沿用创建时的旧值——用户把「最大对话轮次」
@@ -1809,6 +1821,27 @@ export class AgentService extends EventEmitter {
               })),
             };
             useExecutePlan = true;
+
+            // #205：本轮消息与计划的关联回填。
+            // plan 由 TaskPlanner 在 user / assistant 两条消息落库之后才生成（见 :1667 / :1694），
+            // 因此无法在 addMessage 时传 planId；此处在 rawPlan.id 确定后单列 UPDATE 回填，
+            // 只改 plan_id 一列，避开 F6（见 saveSession 注释）指出的 addMessage / updateMessage
+            // 并发全量重存会覆盖流式 content 的竞态。直连模式不进入此分支，plan_id 保持 NULL。
+            try {
+              const mgr = this.getSessionMgr();
+              if (mgr && typeof mgr.linkMessagesToPlan === "function") {
+                const linked = mgr.linkMessagesToPlan(
+                  sessionId,
+                  [userMsgId, assistantMsg.id],
+                  rawPlan.id,
+                );
+                logger.info("agent", `[消息] 会话 ${sessionId} 本轮 ${linked} 条消息已关联计划 planId=${rawPlan.id}`);
+              } else {
+                logger.warn("agent", "linkMessagesToPlan 不可用（core dist 未重建？），本轮消息未关联计划");
+              }
+            } catch (e) {
+              logger.error("agent", "关联本轮消息与计划失败", e);
+            }
 
             // 立即保存计划到数据库（确认前已持久化，历史对话可展示）
             try {
@@ -2754,10 +2787,8 @@ export class AgentService extends EventEmitter {
     // §18.6.4 H4 目的：丢弃被中断的半完成 AgentLoop(含残缺 tool_call)，使其下次运行重建；
     // 但若同目录另有会话在用则保留注册表缓存,不误伤他人(F2 约束优先)。
     this.sessionAgentMap.delete(sessionId);
-    const projPath = this.sessionProjectMap.get(sessionId);
-    if (projPath && this.sessionsSharingProject(projPath, sessionId) === 0) {
-      this.agentRegistry.release(projPath);
-    }
+    // #192：会话级实例 —— 取消即丢弃该会话的半完成 agent，下次运行按 DB 历史重建
+    this.agentRegistry.release(sessionId);
     this.contextComposers.delete(sessionId);
     // P1-3：不再删除 runPromises——删除会令下一 runAgent 误判「无在途」而并发驱动同一 AgentLoop 实例（双跑）。
     // 清理改由 guardedRun 的 p.finally() 在旧 run 真正结束后统一进行；此处仅置 cancelling 标志，

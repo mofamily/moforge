@@ -22,6 +22,128 @@ export const configRouter: Router = Router();
 /** #114：模型元数据存储（model_meta 表，SQLite）——上下文窗口等「第一次获取到就落库」。 */
 const modelMetaMgr = getSessionManager();
 
+/* ==================== #197 官方模型元数据（接口唯一权威） ==================== */
+
+/**
+ * 百炼官方模型接口（国内站 dashscope.aliyuncs.com，非国际站；已用本机 Key 实测 200）。
+ * 该接口返回 output.models[].model_info 的 6 个上下文字段；OpenAI 兼容 /compatible-mode/v1/models
+ * 只返回 id，拿不到窗口，此前的静态目录归类推断因此长期空转。
+ */
+const OFFICIAL_MODELS_ENDPOINT = "https://dashscope.aliyuncs.com/api/v1/models";
+/** 实测 page_size=500 报 10110400（超上限），200 可用；全站 373 条约 2 页。 */
+const OFFICIAL_PAGE_SIZE = 200;
+/** 缓存 5 分钟，避免每次刷新设置页都打 2 次远端接口。 */
+const OFFICIAL_META_TTL_MS = 5 * 60 * 1000;
+
+/** 下发给前端的官方元数据条目（字段与 model_meta 表一一对应）。 */
+export interface OfficialModelMetaPayload {
+  modelId: string;
+  contextWindow: number;
+  maxInputTokens: number | null;
+  maxOutputTokens: number | null;
+  maxReasoningTokens: number | null;
+  reasoningMaxInputTokens: number | null;
+  reasoningMaxOutputTokens: number | null;
+  name: string | null;
+  provider: string | null;
+  capabilities: string[];
+  requestModality: string[];
+  source: "official";
+  updatedAt: string;
+}
+
+let officialMetaCache: { at: number; map: Map<string, OfficialModelMetaPayload> } | null = null;
+
+/** 只用于「选哪个官方接口」，不是按厂商推断窗口值；窗口数值一律来自接口原始字段。 */
+function isDashScope(baseURL: string): boolean {
+  return /dashscope\.aliyuncs\.com/i.test(baseURL || "");
+}
+
+/** 数值字段清洗：只接受接口给的正数，其余写 NULL，绝不猜。 */
+function numOf(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+}
+
+/**
+ * 拉取官方模型元数据全量快照并逐条落库（source=official）。
+ * 铁律：字段原样来自接口；接口不可用时返回空 Map，由前端统一兜底档位接管，
+ * 绝不按千问 / 百炼 / 智谱 / 家族前缀补任何默认窗口值。
+ */
+async function loadOfficialModelMeta(apiKey: string, force = false): Promise<Map<string, OfficialModelMetaPayload>> {
+  if (!force && officialMetaCache && Date.now() - officialMetaCache.at < OFFICIAL_META_TTL_MS) {
+    return officialMetaCache.map;
+  }
+  const map = new Map<string, OfficialModelMetaPayload>();
+  const key = String(apiKey || "").trim();
+  if (!key) return map;
+  for (let page = 1; page <= 5; page++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let json: any;
+    try {
+      const resp = await fetch(
+        `${OFFICIAL_MODELS_ENDPOINT}?page_no=${page}&page_size=${OFFICIAL_PAGE_SIZE}`,
+        { headers: { Authorization: `Bearer ${key}` }, signal: controller.signal },
+      );
+      if (!resp.ok) break;
+      json = await resp.json();
+    } catch {
+      break; // 网络/超时：保留已取到的页，本轮不写缓存以免把半量快照当全量
+    } finally {
+      clearTimeout(timer);
+    }
+    if (json?.success === false) break;
+    const out = json?.output;
+    const rows: any[] = Array.isArray(out?.models) ? out.models : [];
+    if (!rows.length) break;
+    for (const m of rows) {
+      const info = m?.model_info;
+      const cw = numOf(info?.context_window);
+      const id = String(m?.model || "").trim();
+      if (!id || !cw) continue;
+      const rec: OfficialModelMetaPayload = {
+        modelId: id,
+        contextWindow: cw,
+        maxInputTokens: numOf(info.max_input_tokens),
+        maxOutputTokens: numOf(info.max_output_tokens),
+        maxReasoningTokens: numOf(info.max_reasoning_tokens),
+        reasoningMaxInputTokens: numOf(info.reasoning_max_input_tokens),
+        reasoningMaxOutputTokens: numOf(info.reasoning_max_output_tokens),
+        name: m.name ?? null,
+        provider: m.provider ?? null,
+        capabilities: Array.isArray(m.capabilities) ? m.capabilities : [],
+        requestModality: Array.isArray(m.inference_metadata?.request_modality)
+          ? m.inference_metadata.request_modality : [],
+        source: "official",
+        updatedAt: new Date().toISOString(),
+      };
+      map.set(id.toLowerCase(), rec);
+      // #197：获取到之后立即记录到 model_meta 表（用户明确要求）。
+      modelMetaMgr.upsertOfficialModelMeta({
+        modelId: id,
+        contextWindow: cw,
+        maxInputTokens: rec.maxInputTokens,
+        maxOutputTokens: rec.maxOutputTokens,
+        maxReasoningTokens: rec.maxReasoningTokens,
+        reasoningMaxInputTokens: rec.reasoningMaxInputTokens,
+        reasoningMaxOutputTokens: rec.reasoningMaxOutputTokens,
+        name: rec.name,
+        provider: rec.provider,
+        metaJson: JSON.stringify({
+          capabilities: rec.capabilities,
+          requestModality: rec.requestModality,
+          inferenceProvider: m.inference_provider ?? null,
+        }),
+      });
+    }
+    const total = Number(out?.total) || 0;
+    if (page * OFFICIAL_PAGE_SIZE >= total) break;
+  }
+  if (map.size > 0) officialMetaCache = { at: Date.now(), map };
+  logger.info("config", `官方模型元数据拉取完成：${map.size} 条`);
+  return map;
+}
+
 /** 配置目录：~/.mofang */
 const CONFIG_DIR = dataPath();
 /** 配置文件完整路径 */
@@ -29,6 +151,10 @@ const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 
 /** 内置默认配置：包含若干预置 Provider、默认最大轮次/工具超时/字体/主题。 */
 const defaultConfig = {
+  /** #197：接口取不到窗口时的统一兜底档位（token），做成设置项；默认 128k。
+   * 可选档位见前端 modelCatalog.CONTEXT_WINDOW_FALLBACK_TIERS（128k / 512k / 1M）。
+   * 注意：这是「全局统一兜底」，不是按厂商/家族推断出来的模型默认值。 */
+  contextWindowFallback: 131072,
   providers: [
     {
       id: "deepseek",
@@ -260,19 +386,35 @@ configRouter.get("/model-meta", (_req, res) => {
   }
 });
 
-// #114：Upsert 单条模型元数据（source: catalog=目录命中 / runtime=厂商接口返回 / override=用户手填）
+// #197：Upsert 单条模型元数据。official=官方接口全字段快照；catalog/runtime/override 为历史基础写入。
 configRouter.put("/model-meta", (req, res) => {
-  const { modelId, contextWindow, source } = (req.body || {}) as {
-    modelId?: string;
-    contextWindow?: number;
-    source?: string;
-  };
-  if (!modelId || !(Number(contextWindow) > 0)) {
+  const body = (req.body || {}) as any;
+  const modelId = String(body.modelId || "").trim();
+  const cw = Number(body.contextWindow);
+  if (!modelId || !(cw > 0)) {
     return res.status(400).json({ error: "modelId 与正数 contextWindow 必填" });
   }
-  const src = source === "override" || source === "runtime" ? source : "catalog";
+  const wantsOfficial = body.source === "official"
+    || ["maxInputTokens", "maxOutputTokens", "maxReasoningTokens",
+        "reasoningMaxInputTokens", "reasoningMaxOutputTokens"].some((k) => body[k] !== undefined);
   try {
-    modelMetaMgr.upsertModelMeta(modelId, Number(contextWindow), src);
+    if (wantsOfficial) {
+      modelMetaMgr.upsertOfficialModelMeta({
+        modelId,
+        contextWindow: cw,
+        maxInputTokens: numOf(body.maxInputTokens),
+        maxOutputTokens: numOf(body.maxOutputTokens),
+        maxReasoningTokens: numOf(body.maxReasoningTokens),
+        reasoningMaxInputTokens: numOf(body.reasoningMaxInputTokens),
+        reasoningMaxOutputTokens: numOf(body.reasoningMaxOutputTokens),
+        name: body.name ?? null,
+        provider: body.provider ?? null,
+        metaJson: body.metaJson ?? null,
+      });
+    } else {
+      const src = body.source === "override" || body.source === "runtime" ? body.source : "catalog";
+      modelMetaMgr.upsertModelMeta(modelId, cw, src);
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -371,31 +513,72 @@ configRouter.get("/models", async (req, res) => {
         return res.json({ models });
       }
     }
-    // OpenAI 兼容 /v1/models
+    // OpenAI 兼容 /v1/models（只返回 id，不含窗口；窗口一律由官方接口提供）
     const headers: Record<string, string> = {};
     if (provider.apiKey && provider.apiKey !== "ollama") {
       headers["Authorization"] = `Bearer ${provider.apiKey}`;
     }
+    const force = req.query.refresh === "1" || req.query.refresh === "true";
     const modelRes = await fetch(`${baseURL}/models`, { headers });
     if (modelRes.ok) {
       const data = await modelRes.json() as any;
-      const remoteModels = (data.data || []).map((m: any) => ({
-        id: m.id,
-        name: m.id,
-        // 启发式判断 vision 能力
-        isVision: /vl|vision|4v|gpt-4o|glm-4v|gemini|claude|qwen-?vl|deepseek-?vl|internvl|pixtral|llava|minicpm-?v/i.test(m.id),
-        // Q2：透传 provider 返回的真实上下文窗口（不同厂商字段名不一，尽量兼容）
-        contextLength: m.context_length ?? m.context_window ?? m.contextLength ?? undefined,
-      }));
+      // #197：官方接口元数据（唯一权威）。失败时 officialMap 为空 → 前端统一兜底，绝不归类推断。
+      let officialMap = new Map<string, OfficialModelMetaPayload>();
+      if (isDashScope(baseURL) && provider.apiKey && !isMaskedKey(provider.apiKey)) {
+        try {
+          officialMap = await loadOfficialModelMeta(String(provider.apiKey).trim(), force);
+        } catch { /* 官方接口失败不阻断模型列表 */ }
+      }
+      const remoteModels = (data.data || []).map((m: any) => {
+        // #197：模型 id 可能带尾随空白（本机 qwen 配置实测为 "qwen3.8-flash\t"），先 trim 再精确匹配。
+        const id = String(m?.id ?? "").trim();
+        return {
+          id,
+          name: id,
+          // 启发式判断 vision 能力（与窗口无关，不参与上下文口径）
+          isVision: /vl|vision|4v|gpt-4o|glm-4v|gemini|claude|qwen-?vl|deepseek-?vl|internvl|pixtral|llava|minicpm-?v/i.test(id),
+          // 只接受接口返回的窗口字段：官方接口优先，其次兼容 /v1/models 的 context_length。
+          contextLength: numOf(m?.context_length) ?? numOf(m?.context_window) ?? numOf(m?.contextLength) ?? undefined,
+        };
+      });
+      // 兼容 /v1/models 若真回了 context_length，也落库为 runtime（同为接口数据，非推断）。
+      for (const m of remoteModels) {
+        if (m.contextLength && m.contextLength > 0) {
+          modelMetaMgr.upsertModelMeta(m.id, m.contextLength, "runtime");
+        }
+      }
       // 合并远端与内置，去重
       const builtin = builtinDefaults[providerId] || [];
-      const seen = new Set(remoteModels.map((m: any) => m.id));
-      const merged = [...remoteModels, ...builtin.filter((b) => !seen.has(b.id))];
-      return res.json({ models: merged });
+      const seen = new Set(remoteModels.map((m: any) => m.id.toLowerCase()));
+      // 当前激活模型即使不在列表里，只要有官方元数据也补一条，保证用户手上的模型一定有真实窗口。
+      const activeId = String(provider.model || "").trim();
+      if (activeId && !seen.has(activeId.toLowerCase()) && officialMap.has(activeId.toLowerCase())) {
+        remoteModels.push({ id: activeId, name: activeId, isVision: false, contextLength: undefined });
+      }
+      const merged = [...remoteModels, ...builtin.filter((b) => !seen.has(b.id.toLowerCase()))].map((m: any) => {
+        const om = officialMap.get(String(m.id).trim().toLowerCase());
+        return om
+          ? { ...m, contextLength: om.contextWindow, officialMeta: om, metaSource: "official" as const }
+          : { ...m, metaSource: m.contextLength ? ("runtime" as const) : ("none" as const) };
+      });
+      return res.json({
+        models: merged,
+        meta: {
+          officialAvailable: officialMap.size > 0,
+          officialCount: officialMap.size,
+          fetchedAt: officialMap.size > 0 ? new Date().toISOString() : null,
+        },
+      });
     }
-    // 远端拉取失败 → 返回内置
-    return res.json({ models: builtinDefaults[providerId] || [{ id: provider.model, name: provider.model }] });
+    // 远端拉取失败 → 返回内置，且不携带任何窗口值（由前端统一兜底档位接管）
+    return res.json({
+      models: builtinDefaults[providerId] || [{ id: String(provider.model || "").trim(), name: String(provider.model || "").trim() }],
+      meta: { officialAvailable: false, officialCount: 0, fetchedAt: null },
+    });
   } catch {
-    return res.json({ models: builtinDefaults[providerId] || [{ id: provider.model, name: provider.model }] });
+    return res.json({
+      models: builtinDefaults[providerId] || [{ id: String(provider.model || "").trim(), name: String(provider.model || "").trim() }],
+      meta: { officialAvailable: false, officialCount: 0, fetchedAt: null },
+    });
   }
 });

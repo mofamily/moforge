@@ -21,9 +21,9 @@ import { authMiddleware } from "./auth.js";
 import { setupWebSocket } from "./ws/chat-ws.js";
 import { logger } from "./logger.js";
 
-/** 前端构建产物（dist）目录，用于托管静态资源与兜底 HTML。 */
+/** 前端构建产物（dist）目录，用于托管静态资源与兜底 HTML。#216：桌面端可用 AI_TOOL_STATIC_DIR 覆盖（指向 element 构建产物）。 */
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const distPath = join(__dirname, "..", "..", "dist");
+const distPath = process.env.AI_TOOL_STATIC_DIR || join(__dirname, "..", "..", "dist");
 
 /**
  * 创建并配置 Express 应用与 HTTP 服务。

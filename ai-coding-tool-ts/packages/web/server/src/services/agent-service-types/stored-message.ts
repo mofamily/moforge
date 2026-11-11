@@ -25,6 +25,8 @@ export interface StoredMessage {
   }[];
   /** 多模态附件引用（用户消息可携带图片/视频） */
   attachments?: AttachmentMeta[];
+  /** #205：产出该消息的任务计划 id（计划模式由 server 在 rawPlan.id 确定后事后回填；直连模式恒为空） */
+  planId?: string;
   /** 时间戳（毫秒） */
   timestamp: number;
 }
