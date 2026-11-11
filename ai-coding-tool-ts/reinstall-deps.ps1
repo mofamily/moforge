@@ -6,7 +6,8 @@
 .DESCRIPTION
   删除范围（精确白名单，绝不触碰源码/配置）：
     - 根目录及所有子包的 node_modules（含 .pnpm 虚拟 store、.vite 缓存）
-    - [-Deep] 额外清理构建产物：各包 dist、*.tsbuildinfo（重装后 dev:web 的 predev 会自动重建）
+    - 所有 packages/**/*.tsbuildinfo（TS 增量编译账本，**默认清理**，见下方说明）
+    - [-Deep] 额外清理各包 dist 构建产物（重装后 dev:web 的 predev 会自动重建）
 
   绝不触碰：package.json / pnpm-lock.yaml / pnpm-workspace.yaml / 源码 / .git / docs / .workbuddy
 
@@ -14,15 +15,15 @@
   只列出将被删除的清单，不做任何删除/安装（预览用）。
 
 .PARAMETER Deep
-  额外清理构建产物（dist、*.tsbuildinfo）。
+  额外清理构建产物（各包 dist）。
 
 .PARAMETER Yes
   跳过确认提示（谨慎使用）。
 
 .EXAMPLE
-  .\reinstall-deps.ps1                # 交互：清 node_modules + 重装
+  .\reinstall-deps.ps1                # 交互：清 node_modules + TS 增量账本 + 重装
   .\reinstall-deps.ps1 -ScanOnly      # 只预览清单
-  .\reinstall-deps.ps1 -Deep          # 额外清构建产物
+  .\reinstall-deps.ps1 -Deep          # 额外清各包 dist 构建产物
 #>
 param(
   [switch]$ScanOnly,
@@ -60,11 +61,21 @@ $scan = Get-ChildItem -LiteralPath $root -Recurse -Directory -Filter "node_modul
 foreach ($d in ($scan | Sort-Object { $_.FullName.Length })) {
   $p = $d.FullName
   $insideExisting = $false
-  foreach ($t in $targets) {
+  foreach ($t in $targetsRaw) {
     if ($p.StartsWith($t + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { $insideExisting = $true; break }
   }
   if (-not $insideExisting) { $targetsRaw.Add($p) }
 }
+
+# ---------- TS 增量编译账本（默认清理，修 /api 500 的关键一步） ----------
+# tsconfig.tsbuildinfo 是 tsc 的「增量编译账本」。dist 被清空后若账本还在，
+# tsc 可能判定「源文件没变、无需输出」，导致 dist/types/index.js 等产物缺失，
+# server 启动即报 Cannot find module './types' → /api 代理失败 → 500。
+# 删账本 = 让编译器失忆，下次 dev:web 的 predev 会做一次全量 core 重建。
+$buildInfos = Get-ChildItem -LiteralPath $root -Recurse -File -Filter "*.tsbuildinfo" -ErrorAction SilentlyContinue |
+  # 排除 node_modules 与打包产物目录内的文件
+  Where-Object { $_.FullName -notmatch "\\(node_modules|release|build|out)\\" }
+foreach ($f in $buildInfos) { $targetsRaw.Add($f.FullName) }
 
 # ---------- [-Deep] 构建产物（排除 node_modules 内的产物） ----------
 if ($Deep) {
@@ -72,9 +83,6 @@ if ($Deep) {
     # 排除 node_modules 内部与打包产物目录（release/build/out 里的 dist 是发布产物，不属于依赖）
     Where-Object { $_.FullName -notmatch "\\(node_modules|release|build|out)\\" }
   foreach ($d in $buildDirs) { $targetsRaw.Add($d.FullName) }
-  $buildInfos = Get-ChildItem -LiteralPath $root -Recurse -File -Filter "*.tsbuildinfo" -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch "\\(node_modules|release|build|out)\\" }
-  foreach ($f in $buildInfos) { $targetsRaw.Add($f.FullName) }
 }
 
 # ---------- 去重（双保险：防同一路径重复删除导致误报失败） ----------
@@ -152,4 +160,5 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host ""
 Write-Host "=== DONE ===" -ForegroundColor Green
 Write-Host "deps reinstalled exactly per pnpm-lock.yaml."
+Write-Host "TS incremental cache (*.tsbuildinfo) cleared; next dev:web does a FULL core rebuild." -ForegroundColor Green
 Write-Host "next: pnpm run dev:web   (predev hook rebuilds core automatically)"

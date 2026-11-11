@@ -2,10 +2,12 @@ packages:
   - "packages/core"
   - "packages/cli"
   - "packages/desktop"
+  - "packages/desktop-electron"
   - "packages/web"
 allowBuilds:
   '@zvec/zvec': true
   better-sqlite3: true
+  electron: true
   esbuild: true
   tree-sitter: true
   vue-demi: true

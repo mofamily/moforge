@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter @ai-tool/cli run dev",
     "dev:desktop": "pnpm --filter @ai-tool/desktop run dev",
+    "dev:desktop-electron": "pnpm --filter @ai-tool/desktop-electron run dev",
     "dev:web": "pnpm --filter @ai-tool/web run dev",
     "dev:web:doc": "concurrently -n web,docs -c blue,green \"pnpm --filter @ai-tool/web run dev\" \"cd ../docs && pnpm exec vitepress dev --port 5173\"",
     "dev:docs": "cd ../docs && pnpm exec vitepress dev --port 5173",
@@ -14,6 +15,8 @@
     "build:all": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/cli run build && pnpm --filter @ai-tool/desktop run build && pnpm --filter @ai-tool/web run build",
     "build:core": "pnpm --filter @ai-tool/core run build",
     "build:desktop": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/desktop run build",
+    "build:desktop-electron": "pnpm --filter @ai-tool/desktop-electron run build",
+    "dist:desktop": "pnpm --filter @ai-tool/desktop-electron run dist",
     "build:web": "pnpm --filter @ai-tool/core run build && pnpm --filter @ai-tool/web run build",
     "test": "pnpm --filter @ai-tool/core run test",
     "format": "prettier --write \"packages/**/*.{ts,tsx,vue,js,json}\"",
