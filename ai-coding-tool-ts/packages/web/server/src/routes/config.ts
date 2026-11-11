@@ -76,6 +76,8 @@ async function loadOfficialModelMeta(apiKey: string, force = false): Promise<Map
   const map = new Map<string, OfficialModelMetaPayload>();
   const key = String(apiKey || "").trim();
   if (!key) return map;
+  // 仅当全量取完才写缓存：中途失败时保留已取页供本次响应，但不缓存，下次刷新重试失败页。
+  let complete = true;
   for (let page = 1; page <= 5; page++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
@@ -85,14 +87,15 @@ async function loadOfficialModelMeta(apiKey: string, force = false): Promise<Map
         `${OFFICIAL_MODELS_ENDPOINT}?page_no=${page}&page_size=${OFFICIAL_PAGE_SIZE}`,
         { headers: { Authorization: `Bearer ${key}` }, signal: controller.signal },
       );
-      if (!resp.ok) break;
+      if (!resp.ok) { complete = false; break; }
       json = await resp.json();
     } catch {
-      break; // 网络/超时：保留已取到的页，本轮不写缓存以免把半量快照当全量
+      complete = false; // 网络/超时：保留已取到的页供本次响应，但不缓存，下次刷新重试
+      break;
     } finally {
       clearTimeout(timer);
     }
-    if (json?.success === false) break;
+    if (json?.success === false) { complete = false; break; }
     const out = json?.output;
     const rows: any[] = Array.isArray(out?.models) ? out.models : [];
     if (!rows.length) break;
@@ -138,8 +141,9 @@ async function loadOfficialModelMeta(apiKey: string, force = false): Promise<Map
     }
     const total = Number(out?.total) || 0;
     if (page * OFFICIAL_PAGE_SIZE >= total) break;
+    if (page === 5) complete = false; // 分页触顶仍未取完，视为半量
   }
-  if (map.size > 0) officialMetaCache = { at: Date.now(), map };
+  if (complete && map.size > 0) officialMetaCache = { at: Date.now(), map };
   logger.info("config", `官方模型元数据拉取完成：${map.size} 条`);
   return map;
 }
