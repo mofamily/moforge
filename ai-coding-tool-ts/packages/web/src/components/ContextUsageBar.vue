@@ -8,12 +8,14 @@
           </span>
           <span class="ctx-text">
             上下文 {{ formatTokens(total) }} / {{ formatTokens(ctxWin) }}
+            <em class="ctx-src" :class="{ 'is-fallback': windowSource === 'fallback' }" :title="sourceHint">{{ sourceTag }}</em>
           </span>
         </button>
       </template>
 
       <div class="ctx-detail">
         <div class="ctx-detail-title">上下文窗口占用</div>
+        <div class="ctx-hint">窗口分母：{{ sourceHint }}（{{ formatTokens(ctxWin) }}）</div>
         <div class="ctx-row">
           <span>历史对话</span><b>{{ formatTokens(history) }}</b>
         </div>
@@ -68,8 +70,23 @@ const agent = useAgent();
 const sessionStore = useSessionStore();
 const settingsStore = useSettingsStore();
 
-/** 当前模型的有效上下文窗口上限（token）：覆盖 > 档位 > 运行期真实值 > 静态目录（Q2/Q3 修复） */
+/** #197：当前模型的有效窗口上限：手动覆盖 > 接口值 > 统一兜底档位（不再读静态目录） */
 const ctxWin = computed(() => settingsStore.effectiveContextWindow || DEFAULT_CONTEXT_WINDOW);
+
+/** #197：窗口分母的数据出处，页面明示「接口 / 兜底 / 手填」，避免把兜底值误当实测值。 */
+const windowSource = computed(() => settingsStore.activeWindowSource || "fallback");
+const sourceTag = computed(() => ({
+  official: "官方接口",
+  runtime: "接口",
+  override: "手填",
+  fallback: "兜底",
+} as Record<string, string>)[windowSource.value] || "兜底");
+const sourceHint = computed(() => ({
+  official: "来自百炼官方 /api/v1/models，已写入 model_meta 表",
+  runtime: "来自厂商 /v1/models 回传，已写入 model_meta 表",
+  override: "由用户在设置中手动覆盖",
+  fallback: "接口未取到窗口，使用全局统一兜底档位",
+} as Record<string, string>)[windowSource.value] || "");
 
 /** 取 context_usage 事件累积的用量（字段缺省为 0） */
 const usage = computed(() => agent.contextUsage.value);
@@ -221,5 +238,20 @@ async function onCompact() {
 }
 .ctx-hint-warn {
   color: var(--el-color-warning, #e6a23c);
+}
+
+/* #197 窗口分母来源角标 */
+.ctx-src {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 4px;
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+}
+.ctx-src.is-fallback {
+  background: var(--bg-input);
+  color: var(--text-muted);
 }
 </style>

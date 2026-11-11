@@ -2,12 +2,16 @@
  * 模型介绍目录（本地静态目录，不依赖远端 /v1/models 返回的描述）。
  *
  * 远端 OpenAI 兼容的 /v1/models 通常只返回模型 id，没有简介；本目录为已知模型
- * 补齐「人话」介绍、上下文窗口、厂商、能力标签，供：
- *  - ModelSelector 美化下拉（名称 + 简介 + 上下文窗口徽标）；
- *  - ContextUsageBar 计算上下文占用占比（totalTokens / contextWindow）。
+ * 补齐「人话」介绍、厂商、能力标签，供 ModelSelector 美化下拉使用。
  *
- * 说明：远端未知模型（如用户自建 Ollama 模型）走启发式兜底，保证选择器永远有可读文案。
+ * #197 铁律：本目录**不再承载任何上下文窗口数值**。窗口只认接口：
+ *   1. 官方模型接口（/api/v1/models，落 model_meta 表，source=official）；
+ *   2. OpenAI 兼容 /v1/models 真回传 context_length 时（source=runtime）；
+ *   3. 都取不到 → 全局统一兜底档位设置项（128k / 512k / 1M）。
+ * 禁止按千问/百炼/智谱/家族前缀/静态目录推断或补默认窗口值。
  */
+
+import { shallowRef } from "vue";
 
 export interface ModelInfo {
   /** 模型 id（与远端 /v1/models 返回的 id 对齐） */
@@ -19,8 +23,10 @@ export interface ModelInfo {
   /** 真实简介：仅本地目录命中的已知模型有值；启发式/未知兜底不携带。
    *  UI（ModelSelector）据此决定是否渲染简介行——避免「暂无本地简介」占位文案刷屏。(#52) */
   blurb?: string;
-  /** 上下文窗口上限（token），用于上下文占比进度条 */
+  /** 上下文窗口上限（token）：由 resolveContextWindow 从接口值/统一兜底算出，静态目录不再提供 */
   contextWindow: number;
+  /** #197：窗口数值的来源标注，供 UI 明示「接口 / 兜底 / 手填」 */
+  contextWindowSource?: ContextWindowSource;
   /** 厂商 / 系列 */
   vendor: string;
   /** 能力标签（编码 / 推理 / 视觉 / 中文 等） */
@@ -33,12 +39,12 @@ export interface ModelInfo {
 }
 
 /** 已知模型的静态目录（key 统一小写，便于不区分大小写命中） */
-const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
+type CatalogEntry = Omit<ModelInfo, "id" | "contextWindow" | "contextWindowSource">;
+const CATALOG: Record<string, CatalogEntry> = {
   // —— DeepSeek ——
   "deepseek-chat": {
     name: "DeepSeek Chat (V3)",
     description: "DeepSeek 通用对话模型，编码与中文能力强、性价比高，适合日常编程助手与问答。",
-    contextWindow: 64000,
     vendor: "DeepSeek",
     tags: ["通用", "编码", "中文"],
     vision: false,
@@ -46,7 +52,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "deepseek-reasoner": {
     name: "DeepSeek Reasoner (R1)",
     description: "DeepSeek 推理模型，擅长复杂逻辑、数学与多步规划，思考过程更长、回答更严谨。",
-    contextWindow: 64000,
     vendor: "DeepSeek",
     tags: ["推理", "数学", "规划"],
     vision: false,
@@ -54,7 +59,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "deepseek-coder": {
     name: "DeepSeek Coder",
     description: "DeepSeek 代码专用模型，补全与仓库级理解见长，适合纯编码场景。",
-    contextWindow: 32000,
     vendor: "DeepSeek",
     tags: ["编码", "补全"],
     vision: false,
@@ -63,7 +67,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen-plus": {
     name: "通义千问 Plus",
     description: "阿里通义千问中端模型，能力均衡、价格适中，中文与工具调用表现稳定。",
-    contextWindow: 128000,
     vendor: "阿里云",
     tags: ["通用", "中文", "长上下文"],
     vision: false,
@@ -71,7 +74,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen-turbo": {
     name: "通义千问 Turbo",
     description: "通义千问轻量模型，速度快、成本低，适合简单问答与高频调用。",
-    contextWindow: 1000000,
     vendor: "阿里云",
     tags: ["轻量", "高速", "中文"],
     vision: false,
@@ -79,7 +81,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen-max": {
     name: "通义千问 Max",
     description: "通义千问旗舰模型，综合能力强，复杂任务与 agent 编排表现更佳。",
-    contextWindow: 128000,
     vendor: "阿里云",
     tags: ["通用", "旗舰", "中文"],
     vision: false,
@@ -91,7 +92,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen3.8": {
     name: "通义千问 3.8（家族）",
     description: "通义千问 3.8 家族兜底条目：未单独收录的 qwen3.8-* 快照 id 按此窗口与能力处理。",
-    contextWindow: 128000,
     vendor: "阿里云",
     tags: ["通用", "家族兜底", "中文"],
     vision: false,
@@ -99,7 +99,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen3.8-max": {
     name: "通义千问 3.8 Max",
     description: "通义千问 3.8 旗舰模型，复杂任务与 agent 编排表现更佳。",
-    contextWindow: 128000,
     vendor: "阿里云",
     tags: ["通用", "旗舰", "中文"],
     vision: false,
@@ -109,7 +108,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen3.8-max-0902": {
     name: "通义千问 3.8 Max (0902)",
     description: "通义千问 3.8 旗舰快照版本，能力与主版本一致。",
-    contextWindow: 128000,
     vendor: "阿里云",
     tags: ["通用", "旗舰", "中文"],
     vision: false,
@@ -120,7 +118,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen3.8-2.4t-a95b": {
     name: "通义千问 3.8 Max (2.4t)",
     description: "通义千问 3.8 旗舰快照版本，能力与主版本一致。",
-    contextWindow: 128000,
     vendor: "阿里云",
     tags: ["通用", "旗舰", "中文"],
     vision: false,
@@ -128,7 +125,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen-long": {
     name: "通义千问 Long",
     description: "超长上下文版本，专长为百万字级文档理解与检索问答。",
-    contextWindow: 1000000,
     vendor: "阿里云",
     tags: ["长上下文", "文档", "中文"],
     vision: false,
@@ -136,7 +132,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen-vl-plus": {
     name: "通义千问 VL Plus",
     description: "通义千问视觉语言模型，支持图片理解、图表识别与多模态对话。",
-    contextWindow: 32000,
     vendor: "阿里云",
     tags: ["视觉", "多模态", "中文"],
     vision: true,
@@ -144,7 +139,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "qwen2.5-vl": {
     name: "Qwen2.5-VL",
     description: "通义千问开源视觉语言模型，支持图像/视频理解与视觉定位。",
-    contextWindow: 32000,
     vendor: "阿里云",
     tags: ["视觉", "多模态", "开源"],
     vision: true,
@@ -153,7 +147,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "gpt-4o": {
     name: "GPT-4o",
     description: "OpenAI 旗舰多模态模型，文本/图像/语音统一，通用与工具调用极强。",
-    contextWindow: 128000,
     vendor: "OpenAI",
     tags: ["通用", "多模态", "工具调用"],
     vision: true,
@@ -161,7 +154,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "gpt-4o-mini": {
     name: "GPT-4o mini",
     description: "OpenAI 轻量多模态模型，成本低、延迟小，适合高频简单任务。",
-    contextWindow: 128000,
     vendor: "OpenAI",
     tags: ["轻量", "多模态", "高速"],
     vision: true,
@@ -169,7 +161,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "gpt-4-turbo": {
     name: "GPT-4 Turbo",
     description: "OpenAI 上代旗舰，长上下文与强推理，适合复杂分析。",
-    contextWindow: 128000,
     vendor: "OpenAI",
     tags: ["通用", "推理", "长上下文"],
     vision: false,
@@ -177,7 +168,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "o1": {
     name: "OpenAI o1",
     description: "OpenAI 推理模型，内置长链思考，擅长科研、数学与代码难题。",
-    contextWindow: 200000,
     vendor: "OpenAI",
     tags: ["推理", "数学", "科研"],
     vision: false,
@@ -185,7 +175,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "o3-mini": {
     name: "OpenAI o3-mini",
     description: "OpenAI 轻量推理模型，性价比高的 STEM 与代码推理。",
-    contextWindow: 200000,
     vendor: "OpenAI",
     tags: ["推理", "代码", "STEM"],
     vision: false,
@@ -194,8 +183,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "claude-3-5-sonnet": {
     name: "Claude 3.5 Sonnet",
     description: "Anthropic 主力模型，编码与长文档理解出色，agent 工作流表现稳定。",
-    contextWindow: 200000,
-    contextTiers: [200000, 1000000],
     vendor: "Anthropic",
     tags: ["通用", "编码", "长文档"],
     vision: true,
@@ -203,8 +190,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "claude-3-opus": {
     name: "Claude 3 Opus",
     description: "Anthropic 旗舰模型，深度推理与写作质量高，适合复杂任务。",
-    contextWindow: 200000,
-    contextTiers: [200000, 1000000],
     vendor: "Anthropic",
     tags: ["通用", "推理", "写作"],
     vision: true,
@@ -212,8 +197,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "claude-3-haiku": {
     name: "Claude 3 Haiku",
     description: "Anthropic 轻量模型，速度与成本最优，适合简单任务。",
-    contextWindow: 200000,
-    contextTiers: [200000, 1000000],
     vendor: "Anthropic",
     tags: ["轻量", "高速", "低成本"],
     vision: true,
@@ -221,8 +204,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "claude-sonnet-4": {
     name: "Claude Sonnet 4",
     description: "Anthropic 新一代主力模型，编码与 agent 能力更强、上下文更长。",
-    contextWindow: 200000,
-    contextTiers: [200000, 1000000],
     vendor: "Anthropic",
     tags: ["通用", "编码", "agent"],
     vision: true,
@@ -231,7 +212,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "glm-4": {
     name: "智谱 GLM-4",
     description: "智谱 AI 通用大模型，中文与工具调用均衡，支持长上下文。",
-    contextWindow: 128000,
     vendor: "智谱 AI",
     tags: ["通用", "中文", "工具调用"],
     vision: false,
@@ -239,7 +219,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "glm-4-plus": {
     name: "智谱 GLM-4 Plus",
     description: "智谱 GLM-4 增强版，综合能力与长上下文进一步升级。",
-    contextWindow: 128000,
     vendor: "智谱 AI",
     tags: ["通用", "旗舰", "中文"],
     vision: false,
@@ -247,7 +226,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "glm-4v": {
     name: "智谱 GLM-4V",
     description: "智谱视觉模型，支持图像理解与多模态对话。",
-    contextWindow: 32000,
     vendor: "智谱 AI",
     tags: ["视觉", "多模态", "中文"],
     vision: true,
@@ -256,8 +234,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "gemini-1.5-pro": {
     name: "Gemini 1.5 Pro",
     description: "Google 旗舰多模态模型，超长上下文，文档/视频理解见长。",
-    contextWindow: 1000000,
-    contextTiers: [1000000, 2000000],
     vendor: "Google",
     tags: ["多模态", "长上下文", "文档"],
     vision: true,
@@ -265,8 +241,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "gemini-1.5-flash": {
     name: "Gemini 1.5 Flash",
     description: "Google 轻量多模态模型，速度快、成本低，适合高频调用。",
-    contextWindow: 1000000,
-    contextTiers: [1000000, 2000000],
     vendor: "Google",
     tags: ["轻量", "多模态", "高速"],
     vision: true,
@@ -274,8 +248,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "gemini-2.0-flash": {
     name: "Gemini 2.0 Flash",
     description: "Google 新一代轻量多模态模型，推理与速度兼顾。",
-    contextWindow: 1000000,
-    contextTiers: [1000000, 2000000],
     vendor: "Google",
     tags: ["轻量", "多模态", "高速"],
     vision: true,
@@ -284,7 +256,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "moonshot-v1-8k": {
     name: "Kimi (Moonshot) 8K",
     description: "月之暗面 Kimi 模型，中文长文本理解强，适合文档问答。",
-    contextWindow: 8000,
     vendor: "Moonshot",
     tags: ["中文", "长文本"],
     vision: false,
@@ -292,7 +263,6 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "moonshot-v1-128k": {
     name: "Kimi (Moonshot) 128K",
     description: "月之暗面 Kimi 长上下文版，超长文档与代码库理解。",
-    contextWindow: 128000,
     vendor: "Moonshot",
     tags: ["中文", "长上下文", "文档"],
     vision: false,
@@ -300,18 +270,87 @@ const CATALOG: Record<string, Omit<ModelInfo, "id">> = {
   "kimi-k2": {
     name: "Kimi K2",
     description: "月之暗面新一代大模型，编码与 agent 能力突出。",
-    contextWindow: 128000,
     vendor: "Moonshot",
     tags: ["通用", "编码", "agent"],
     vision: false,
   },
 };
 
-/** 未知模型的兜底上下文窗口（保守值，避免进度条失真） */
-// #140：未知/未收录模型的兜底窗口 32k → 256k——32k 是 2023 年口径，现代旗舰普遍 128k~1M；
-// 256k 取现代中位数偏保守档。溢出保护仍有三层兜底：校准因子 EMA（实测/估算自适应）、
-// measured 实测优先显示、API 超窗报错兜底；主流模型已由目录/家族/覆盖三层精确覆盖。
-export const DEFAULT_CONTEXT_WINDOW = 262144;
+/** #197：统一兜底窗口默认值 128k（接口取不到时用；可在设置页切 128k / 512k / 1M）。 */
+export const DEFAULT_CONTEXT_WINDOW = 131072;
+
+/** 统一兜底档位（用户举例的 128 / 512 / 1M），全局设置项，不按模型区分。 */
+export const CONTEXT_WINDOW_FALLBACK_TIERS = [131072, 524288, 1048576] as const;
+
+/** 窗口数值来源：official=官方接口 / runtime=兼容接口回传 / fallback=统一兜底 / override=用户手填 */
+export type ContextWindowSource = "official" | "runtime" | "fallback" | "override";
+
+/** 接口返回的模型窗口元数据（与服务端 officialMeta / model_meta 行对齐）。 */
+export interface OfficialWindowMeta {
+  modelId: string;
+  contextWindow: number;
+  maxInputTokens?: number | null;
+  maxOutputTokens?: number | null;
+  maxReasoningTokens?: number | null;
+  reasoningMaxInputTokens?: number | null;
+  reasoningMaxOutputTokens?: number | null;
+  name?: string | null;
+  provider?: string | null;
+  capabilities?: string[];
+  requestModality?: string[];
+  source: "official" | "runtime";
+  updatedAt?: string;
+}
+
+/** 接口元数据缓存：精确 id 匹配，不做任何家族前缀回退（用户明确禁止归类推断）。 */
+const interfaceModelMeta = new Map<string, OfficialWindowMeta>();
+/**
+ * #197：响应式版本号。接口元数据/兜底档位都是模块级普通变量，若不留依赖锚点，
+ * Vue 的 computed（effectiveContextWindow / ModelSelector.enriched）拿到数据后不会重算。
+ * 所有读取口都先读一次 metaVersion，写口自增，从而建立订阅关系。
+ */
+const metaVersion = shallowRef(0);
+/** 全局统一兜底档位（由 settings store 从配置下发）。 */
+let contextWindowFallback: number = DEFAULT_CONTEXT_WINDOW;
+
+/** 灌入接口元数据（启动回灌 model_meta / fetchModels 返回 officialMeta 时调用）。增量写入，official 优先于 runtime。 */
+export function setOfficialModelMeta(list: OfficialWindowMeta[]): void {
+  let changed = false;
+  for (const m of list || []) {
+    const id = String(m?.modelId || "").trim().toLowerCase();
+    const cw = Number(m?.contextWindow);
+    if (!id || !(cw > 0)) continue;
+    const prev = interfaceModelMeta.get(id);
+    if (prev && prev.source === "official" && m.source !== "official") continue;
+    interfaceModelMeta.set(id, { ...m, modelId: id, contextWindow: cw });
+    changed = true;
+  }
+  if (changed) metaVersion.value++;
+}
+
+/** 精确取某模型的接口元数据；没有返回 null（绝不按前缀/厂商猜）。 */
+export function getOfficialModelMeta(id: string): OfficialWindowMeta | null {
+  void metaVersion.value; // 建立响应式依赖
+  const key = String(id || "").trim().toLowerCase();
+  return key ? interfaceModelMeta.get(key) ?? null : null;
+}
+
+/** 设置全局统一兜底档位（仅接受正数）。 */
+export function setContextWindowFallback(n?: number): void {
+  const v = Number(n);
+  contextWindowFallback = v > 0 ? Math.round(v) : DEFAULT_CONTEXT_WINDOW;
+  metaVersion.value++;
+}
+
+export function getContextWindowFallback(): number {
+  void metaVersion.value; // 建立响应式依赖
+  return contextWindowFallback > 0 ? contextWindowFallback : DEFAULT_CONTEXT_WINDOW;
+}
+
+/** 统一兜底档位列表（供设置页下拉）。 */
+export function getContextWindowFallbackTiers(): number[] {
+  return [...CONTEXT_WINDOW_FALLBACK_TIERS];
+}
 
 /**
  * 按 id 命中模型介绍；未命中时走启发式兜底（厂商前缀 / 视觉关键词 / 本地模型）。
@@ -320,11 +359,11 @@ export const DEFAULT_CONTEXT_WINDOW = 262144;
  * @param fallbackName 可选展示名（远端给的 name），命中目录时覆盖为更可读的 name
  */
 /**
- * #139：家族前缀匹配——厂商快照/日期后缀的模型 id（qwen3.8-max → qwen3.8-max-0902 → qwen3.8-2.4t-a95b…）
- * 演进频繁，逐个补目录不可持续。未精确命中时按「- 分段递减前缀」收敛查目录
- *（qwen3.8-2.4t-a95b → qwen3.8-2.4t → qwen3.8），命中家族条目即继承其窗口/厂商/能力信息。
+ * #139：家族前缀匹配——厂商快照/日期后缀的模型 id（qwen3.8-max → qwen3.8-max-0902 → …）
+ * 演进频繁，逐个补目录不可持续。未精确命中时按「- 分段递减前缀」收敛查目录。
+ * #197：只用于继承展示名 / 简介 / 厂商 / 能力标签，**窗口数值一律不继承**（禁止归类推断）。
  */
-function matchByFamily(key: string): Omit<ModelInfo, "id"> | null {
+function matchByFamily(key: string): CatalogEntry | null {
   if (!key) return null;
   const parts = key.split("-");
   for (let take = parts.length - 1; take >= 1; take--) {
@@ -359,7 +398,13 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
   const key = (id || "").toLowerCase();
   const hit = CATALOG[key];
   if (hit) {
-    return { id, ...hit, blurb: hit.description };
+    return {
+      id,
+      ...hit,
+      contextWindow: resolveContextWindow(id),
+      contextWindowSource: getContextWindowSource(id),
+      blurb: hit.description,
+    };
   }
 
   // #139：家族前缀命中——继承家族条目；id 自带视觉关键词（-vl/vision 等）时覆盖 vision 判定
@@ -376,7 +421,8 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
       description: isPlaceholder
         ? `通义千问 3.8 家族模型（${id}），按家族窗口与能力处理。`
         : family.description,
-      contextWindow: family.contextWindow,
+      contextWindow: resolveContextWindow(id),
+      contextWindowSource: getContextWindowSource(id),
       vendor: family.vendor,
       tags: family.tags,
       vision,
@@ -408,7 +454,8 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
       id,
       name: fallbackName || id,
       description: `由 ${rule.vendor} 提供的模型${vision ? "（支持图像输入）" : ""}，暂无本地简介，可在设置中替换为已知模型以获得详细介绍。`,
-      contextWindow: DEFAULT_CONTEXT_WINDOW,
+      contextWindow: resolveContextWindow(id),
+      contextWindowSource: getContextWindowSource(id),
       vendor: rule.vendor,
       tags: vision ? ["多模态"] : ["通用"],
       vision,
@@ -421,7 +468,8 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
       id,
       name: fallbackName || id,
       description: "本地运行的模型（Ollama 等），数据不出本机，适合隐私场景；具体能力取决于所拉取的模型权重。",
-      contextWindow: DEFAULT_CONTEXT_WINDOW,
+      contextWindow: resolveContextWindow(id),
+      contextWindowSource: getContextWindowSource(id),
       vendor: "本地",
       tags: ["本地", "隐私"],
       vision: /vl|vision|llava|minicpm/i.test(id),
@@ -438,7 +486,8 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
         id,
         name: fallbackName,
         description: `由 ${v} 提供的模型，暂无本地简介，可在设置中替换为已知模型以获得详细介绍。`,
-        contextWindow: DEFAULT_CONTEXT_WINDOW,
+        contextWindow: resolveContextWindow(id),
+        contextWindowSource: getContextWindowSource(id),
         vendor: v,
         tags: vision ? ["多模态"] : ["通用"],
         vision,
@@ -451,7 +500,8 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
     id,
     name: fallbackName || id,
     description: "未知模型，暂无本地简介。",
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    contextWindow: resolveContextWindow(id),
+    contextWindowSource: getContextWindowSource(id),
     vendor: "未知",
     tags: ["通用"],
     vision: false,
@@ -459,50 +509,53 @@ export function describeModel(id: string, fallbackName?: string): ModelInfo {
 }
 
 /**
- * 取模型上下文窗口（token 上限），供上下文占比进度条使用。
- * 未知模型返回保守默认值，避免进度条失真。
+ * 取模型上下文窗口（token 上限）：等价于 resolveContextWindow(id)，仅为兼容旧调用保留。
  */
 export function getContextWindow(id: string): number {
-  return describeModel(id).contextWindow;
+  return resolveContextWindow(id);
 }
 
 /**
- * 运行期从 provider /v1/models 拉取到的真实上下文窗口（provider 返回 context_length 时填充）。
- * 优先级高于静态目录，使未知/自建模型也能获得准确窗口，无需手填。
+ * #197 兼容入口：把「兼容 /v1/models 回传的 context_length」灌进接口元数据缓存（source=runtime）。
+ * 这仍是接口数据，不是推断；官方接口值（source=official）优先级更高。
  */
-const runtimeContextWindows = new Map<string, number>();
-
-/** 记录某模型运行期获取到的真实上下文窗口（由前端 fetchModels 缓存调用）。 */
 export function setRuntimeContextWindow(id: string, n?: number): void {
-  if (id && n && n > 0) runtimeContextWindows.set(id.toLowerCase(), n);
-}
-
-/** 取模型支持的上下文窗口档位（如 Claude 200k/1M、Gemini 1M/2M）；无多档返回 null。 */
-export function getContextTiers(id: string): number[] | null {
-  // #49 防御：id 可能为 undefined（localStorage/后端旧配置里的厂商缺 model 字段，
-  // 经 SettingsModelTab.effectiveWindowOf 直接传入）。与 describeModel 的 (id || "") 同口径。
-  // #139：精确未命中时走家族前缀匹配（多档窗口随家族继承）
-  const entry = id ? CATALOG[id.toLowerCase()] ?? matchByFamily(id.toLowerCase()) : undefined;
-  const t = entry?.contextTiers;
-  return t && t.length ? t : null;
+  const cw = Number(n);
+  if (!id || !(cw > 0)) return;
+  setOfficialModelMeta([{ modelId: id, contextWindow: cw, source: "runtime" }]);
 }
 
 /**
- * 解析「有效上下文窗口」——覆盖 > 档位 > 运行期真实值 > 静态目录 > 兜底默认值。
+ * #197：模型专属档位已废除（原档位来自静态目录，属于按模型归类推窗口值）。
+ * 统一兜底档位请用 getContextWindowFallbackTiers()。保留本导出仅为兼容旧调用。
+ */
+export function getContextTiers(_id: string): number[] | null {
+  return null;
+}
+
+/** 当前有效窗口的来源标注，供 UI 明示「接口 / 兜底 / 手填」。 */
+export function getContextWindowSource(id: string, opts?: { override?: number }): ContextWindowSource {
+  if (opts?.override) return "override";
+  const m = getOfficialModelMeta(id);
+  if (m) return m.source === "official" ? "official" : "runtime";
+  return "fallback";
+}
+
+/**
+ * #197 解析「有效上下文窗口」——只有三级，且不含任何归类推断：
+ *   1. override：用户在设置面板手动填写（最高优先，人工显式裁决）；
+ *   2. 接口值：official（官方 /api/v1/models） > runtime（兼容 /v1/models 回传），**精确 id 匹配**；
+ *   3. 全局统一兜底档位（128k / 512k / 1M，做成设置项）。
  *
- * 这是 Q2/Q3 的核心：此前显示分母只用静态目录、且与实际预算(maxContextTokens)脱节；
- * 现在统一由本函数给出「当前应展示、且应驱动裁剪预算」的窗口值。
- *
- * @param id 模型 id
- * @param opts.override 用户在设置面板手动填写的覆盖值（最高优先）
- * @param opts.tier 选中的档位下标（指向 getContextTiers 返回的数组）
+ * 已移除：静态 CATALOG 窗口、contextTiers 模型专属档位、家族前缀回退、runtime 家族前缀回退。
+ * 这些都属于「按千问/百炼/智谱等归类补默认值」，与「接口唯一权威」冲突。
  */
 export function resolveContextWindow(
   id: string,
   opts?: { override?: number; tier?: number },
 ): number {
   // #150：override 单位启发——用户按「k」心智填 128（意为 128k），此前直接当 128 token
-  // 导致分母显示「128」无 k、裁剪预算 115 token 的灾难口径。规则：字符串带 k/M 后缀按后缀解析；
+  // 导致分母显示「128」无 k、裁剪预算 115 token 的灾难口径。规则：带 k/M 后缀按后缀解析；
   // 纯数字 <10000 视为 k 单位（×1000）；>=10000 视为 token 原值。
   if (opts?.override) {
     const raw = opts.override as unknown;
@@ -519,24 +572,10 @@ export function resolveContextWindow(
     const n = Number(raw);
     if (n > 0) return n < 10000 ? Math.floor(n * 1000) : Math.floor(n);
   }
-  const tiers = getContextTiers(id);
-  if (tiers && tiers.length) {
-    const idx = Math.min(Math.max(opts?.tier ?? 0, 0), tiers.length - 1);
-    return tiers[idx];
-  }
-  // #49 防御：id 为空时跳过 runtime 查找（同 getContextTiers 口径），直接走目录默认值。
-  const rt = id ? runtimeContextWindows.get(id.toLowerCase()) : undefined;
-  if (rt) return rt;
-  // #139：runtime 家族回退——同家族其他快照的实测窗口（最长前缀）作为兜底
-  if (id) {
-    const key = id.toLowerCase();
-    let best: { len: number; v: number } | null = null;
-    for (const [k, v] of runtimeContextWindows) {
-      if (key.startsWith(k) && (!best || k.length > best.len)) best = { len: k.length, v };
-    }
-    if (best) return best.v;
-  }
-  return getContextWindow(id);
+  // 只做精确 id 匹配；未命中一律交给全局统一兜底，不做任何前缀/厂商归类。
+  const m = getOfficialModelMeta(id);
+  if (m && m.contextWindow > 0) return m.contextWindow;
+  return getContextWindowFallback();
 }
 
 /** 把 token 数格式化为可读文案（如 1.2k / 64k / 1.0M） */

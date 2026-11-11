@@ -82,31 +82,52 @@
       </div>
     </SettingRow>
 
-    <SettingRow title="上下文窗口" desc="决定进度条分母与裁剪预算；支持档位切换或手动覆盖">
-      <div class="vc-ctx-row">
-        <span class="vc-ctx-effective">有效窗口 {{ formatTokens(effectiveWindowOf(provider)) }}</span>
-        <el-select
-          v-if="contextTiersOf(provider.model).length > 1"
-          class="modern-el-select vc-ctx-tier"
-          :model-value="provider.contextWindowTier ?? 0"
-          @update:model-value="(v) => updateField(provider.id, 'contextWindowTier', String(v))"
-        >
-          <el-option
-            v-for="(t, i) in contextTiersOf(provider.model)"
-            :key="i"
-            :label="formatTokens(t)"
-            :value="i"
+    <SettingRow title="上下文窗口" desc="窗口数据以官方模型接口为准；取不到时使用统一兜底档位">
+      <div class="vc-ctx-wrap">
+        <div class="vc-ctx-row">
+          <span class="vc-ctx-effective">有效窗口 {{ formatTokens(effectiveWindowOf(provider)) }}</span>
+          <span class="vc-ctx-source" :class="sourceClass">{{ sourceLabel }}</span>
+          <el-select
+            class="modern-el-select vc-ctx-tier"
+            :model-value="settingsStore.settings.contextWindowFallback || 131072"
+            @update:model-value="(v) => settingsStore.setContextWindowFallbackValue(Number(v))"
+          >
+            <el-option
+              v-for="t in settingsStore.contextWindowFallbackTiers"
+              :key="t"
+              :label="`兜底 ${formatTokens(t)}`"
+              :value="t"
+            />
+          </el-select>
+          <input
+            class="modern-input vc-ctx-override"
+            type="number"
+            min="0"
+            step="1000"
+            :value="provider.contextWindowOverride ?? ''"
+            placeholder="手动覆盖"
+            @input="(e) => updateField(provider.id, 'contextWindowOverride', (e.target as HTMLInputElement).value)"
           />
-        </el-select>
-        <input
-          class="modern-input vc-ctx-override"
-          type="number"
-          min="0"
-          step="1000"
-          :value="provider.contextWindowOverride ?? ''"
-          placeholder="手动覆盖"
-          @input="(e) => updateField(provider.id, 'contextWindowOverride', (e.target as HTMLInputElement).value)"
-        />
+          <button
+            type="button"
+            class="vc-refresh vc-ctx-refresh"
+            title="强制刷新官方模型接口元数据"
+            :disabled="loadingModelsOf(provider.id)"
+            @click="settingsStore.refreshModelMeta(provider.id)"
+          >↻</button>
+        </div>
+
+        <div v-if="metaFields.length" class="vc-ctx-meta">
+          <span v-for="f in metaFields" :key="f.label">{{ f.label }} {{ formatTokensMaybe(f.value) }}</span>
+        </div>
+        <div v-else class="vc-ctx-meta vc-ctx-empty">未获取到官方接口数据，当前使用统一兜底档位。</div>
+
+        <div class="vc-ctx-foot">
+          <span>来源：{{ sourceDetail }}</span>
+          <span v-if="metaUpdatedAt">更新 {{ metaUpdatedAt }}</span>
+          <span v-if="settingsStore.modelMetaStatus.count">接口共 {{ settingsStore.modelMetaStatus.count }} 个模型</span>
+          <span v-if="!settingsStore.modelMetaStatus.available" class="vc-ctx-warn">官方接口不可用</span>
+        </div>
       </div>
     </SettingRow>
   </SettingCard>
@@ -118,7 +139,7 @@ import { useSettingsStore } from "../stores/settings";
 import type { ProviderConfig } from "../stores/settings";
 import SettingCard from "./SettingCard.vue";
 import SettingRow from "./SettingRow.vue";
-import { formatTokens, getContextTiers, resolveContextWindow } from "../config/modelCatalog";
+import { formatTokens, getContextWindowSource, resolveContextWindow } from "../config/modelCatalog";
 
 /**
  * VendorConfigCard —— 单个厂商的完整配置卡（#128 从 SettingsModelTab 抽出）。
@@ -189,12 +210,59 @@ function updateField(
   settingsStore.saveToServer();
 }
 
-/** 某模型支持的上下文窗口档位（无则空数组，UI 据此决定是否显示档位下拉） */
-function contextTiersOf(model: string): number[] {
-  return getContextTiers(model) || [];
+/** #197：取该厂商当前模型在 model_meta 表里的接口元数据（精确 id，不做归类推断）。 */
+function modelMetaOf(model: string) {
+  const id = String(model || "").trim().toLowerCase();
+  if (!id) return null;
+  return settingsStore.modelMeta.find((m) => String(m.modelId).toLowerCase() === id) ?? null;
 }
 
-/** 当前厂商的有效上下文窗口（token）：手动覆盖 > 档位 > 运行期获取 > 目录默认 */
+/** #197：官方接口 6 个上下文字段的展示项；接口没给的字段显示「—」。 */
+const metaFields = computed(() => {
+  const m = modelMetaOf(props.provider.model);
+  if (!m) return [] as Array<{ label: string; value?: number | null }>;
+  return [
+    { label: "窗口", value: m.contextWindow },
+    { label: "最大输入", value: m.maxInputTokens },
+    { label: "最大输出", value: m.maxOutputTokens },
+    { label: "最大思维链", value: m.maxReasoningTokens },
+    { label: "思考输入", value: m.reasoningMaxInputTokens },
+    { label: "思考输出", value: m.reasoningMaxOutputTokens },
+  ];
+});
+
+function formatTokensMaybe(v?: number | null): string {
+  return typeof v === "number" && v > 0 ? formatTokens(v) : "—";
+}
+
+/** 当前有效窗口的来源（接口 / 兜底 / 手填），用于页面明示数据出处。 */
+const windowSource = computed(() =>
+  getContextWindowSource(String(props.provider.model || "").trim(), {
+    override: props.provider.contextWindowOverride,
+  }),
+);
+const sourceLabel = computed(() => ({
+  official: "官方接口",
+  runtime: "兼容接口",
+  fallback: "统一兜底",
+  override: "手动覆盖",
+} as Record<string, string>)[windowSource.value] || "统一兜底");
+const sourceClass = computed(() => "is-" + windowSource.value);
+const sourceDetail = computed(() => {
+  const m = modelMetaOf(props.provider.model);
+  if (windowSource.value === "override") return "用户在右侧手动填写（最高优先）";
+  if (m?.source === "official") return "百炼官方 /api/v1/models（已写入 model_meta 表）";
+  if (m?.source === "runtime") return "厂商 /v1/models 回传（已写入 model_meta 表）";
+  return `全局统一兜底档位（${formatTokens(settingsStore.settings.contextWindowFallback || 131072)}）`;
+});
+const metaUpdatedAt = computed(() => {
+  const iso = modelMetaOf(props.provider.model)?.updatedAt;
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("zh-CN", { hour12: false });
+});
+
+/** 当前厂商的有效上下文窗口：手动覆盖 > 接口值 > 统一兜底（#197） */
 function effectiveWindowOf(p: ProviderConfig): number {
   return resolveContextWindow(p.model, {
     override: p.contextWindowOverride,
@@ -367,5 +435,60 @@ function effectiveWindowOf(p: ProviderConfig): number {
   flex: 1 1 auto;
   min-width: 0;
   height: 32px;
+}
+
+/* #197 官方接口窗口元数据展示 */
+.vc-ctx-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.vc-ctx-source {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+}
+.vc-ctx-source.is-fallback {
+  background: var(--bg-input);
+  color: var(--text-muted);
+}
+.vc-ctx-source.is-override {
+  background: rgba(229, 160, 85, 0.16);
+  color: #d9963f;
+}
+.vc-ctx-refresh {
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
+}
+.vc-ctx-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.vc-ctx-meta span {
+  white-space: nowrap;
+}
+.vc-ctx-empty {
+  color: var(--text-muted);
+}
+.vc-ctx-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.vc-ctx-warn {
+  color: #d9963f;
 }
 </style>

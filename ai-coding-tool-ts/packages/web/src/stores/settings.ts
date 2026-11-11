@@ -12,7 +12,16 @@ import { ref, computed, watch } from "vue";
 import { getAuthHeaders } from "../api/auth";
 
 
-import { getContextWindow, resolveContextWindow, setRuntimeContextWindow } from "../config/modelCatalog";
+import {
+  resolveContextWindow,
+  setRuntimeContextWindow,
+  setOfficialModelMeta,
+  setContextWindowFallback,
+  getOfficialModelMeta,
+  getContextWindowFallbackTiers,
+  getContextWindowSource,
+  type OfficialWindowMeta,
+} from "../config/modelCatalog";
 
 
 
@@ -370,6 +379,13 @@ export const useSettingsStore = defineStore("settings", () => {
 
 
     maxContextTokens: 8192,
+    /** #197：接口取不到窗口时的全局统一兜底档位（默认 128k） */
+    contextWindowFallback: 131072,
+
+    /** #210：历史加载上限（消息/轨迹轮次/会话列表）；#213 默认由 20/20/50 统一调整为 30/30/30 */
+    historyMessageLimit: 30,
+    historyTraceLimit: 30,
+    historySessionLimit: 30,
 
 
     // #187：轮末总结输出预算（token）；长报告可调高，0 视为未配置回落 8192
@@ -519,46 +535,67 @@ export const useSettingsStore = defineStore("settings", () => {
 
   });
 
-  // #114：模型元数据落库（「第一次获取到就落库」）——runtime=厂商接口返回 / catalog=目录命中。
-  const modelMetaKnown = new Set<string>();
+  // #197：模型窗口元数据「接口唯一权威」——启动时从 model_meta 表回灌接口值。
+  // 已彻底移除「按静态目录 catalog 落库」：那是归类推断出来的默认值，与接口唯一权威冲突。
+  const modelMeta = ref<OfficialWindowMeta[]>([]);
+  const modelMetaStatus = ref({ available: false, count: 0, fetchedAt: "" });
   void (async () => {
     try {
       const res = await fetch("/api/config/model-meta", { headers: { ...getAuthHeaders() } });
       if (res.ok) {
-        const metas = (await res.json()) as Array<{ modelId: string; contextWindow: number; source: string }>;
-        for (const m of metas) {
-          modelMetaKnown.add(String(m.modelId).toLowerCase());
-          // #160：仅回灌 runtime 源（厂商 /v1/models 实测窗口），跳过 catalog 源——
-
-          // catalog 源是首次查询时的兜底值快照（可能已是过时的 32k 等），若灌入 runtime 缓存会
-
-          // 压制 CATALOG 静态修正值，导致上下文分母不随所选模型窗口动态更新。未知模型无 runtime
-
-          // 值时，resolveContextWindow 会自动回退到 getContextWindow 默认值，结果一致。
-
-          if (m.source === "runtime") setRuntimeContextWindow(m.modelId, m.contextWindow);
-        }
+        const rows = (await res.json()) as any[];
+        const list: OfficialWindowMeta[] = (rows || [])
+          .filter((r) => r && (r.source === "official" || r.source === "runtime") && Number(r.contextWindow) > 0)
+          .map((r) => ({
+            modelId: String(r.modelId),
+            contextWindow: Number(r.contextWindow),
+            maxInputTokens: r.maxInputTokens ?? null,
+            maxOutputTokens: r.maxOutputTokens ?? null,
+            maxReasoningTokens: r.maxReasoningTokens ?? null,
+            reasoningMaxInputTokens: r.reasoningMaxInputTokens ?? null,
+            reasoningMaxOutputTokens: r.reasoningMaxOutputTokens ?? null,
+            name: r.name ?? null,
+            provider: r.provider ?? null,
+            source: (r.source === "official" ? "official" : "runtime") as "official" | "runtime",
+            updatedAt: r.updatedAt,
+          }));
+        modelMeta.value = list;
+        setOfficialModelMeta(list);
       }
     } catch { /* 回灌失败不影响启动 */ }
-    // 目录命中的模型落库一次（catalog 源）；已有记录（runtime/override）跳过，避免低优先级覆盖高优先级。
-    watch(
-      () => activeProvider.value?.model,
-      (mid) => {
-        if (!mid) return;
-        const key = String(mid).toLowerCase();
-        if (modelMetaKnown.has(key)) return;
-        const cw = getContextWindow(mid);
-        if (!(cw > 0)) return;
-        modelMetaKnown.add(key);
-        void fetch("/api/config/model-meta", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-          body: JSON.stringify({ modelId: mid, contextWindow: cw, source: "catalog" }),
-        }).catch(() => {});
-      },
-      { immediate: true },
-    );
   })();
+
+  // #197：统一兜底档位配置变化时同步到 modelCatalog（接口取不到时的唯一兜底）。
+  watch(
+    () => settings.value.contextWindowFallback,
+    (n) => setContextWindowFallback(n),
+    { immediate: true },
+  );
+
+  // #197：当前激活模型的接口元数据与窗口来源（供设置页 / 上下文条展示）。
+  const activeModelMeta = computed(() => {
+    const id = String(activeProvider.value?.model || "").trim();
+    return id ? getOfficialModelMeta(id) : null;
+  });
+  const activeWindowSource = computed(() =>
+    getContextWindowSource(String(activeProvider.value?.model || "").trim(), {
+      override: activeProvider.value?.contextWindowOverride,
+    }),
+  );
+  const contextWindowFallbackTiers = getContextWindowFallbackTiers();
+
+  /** 修改全局统一兜底档位（接口取不到时才生效）并立即落盘。 */
+  function setContextWindowFallbackValue(n: number) {
+    const v = Number(n);
+    settings.value.contextWindowFallback = v > 0 ? Math.round(v) : 131072;
+    setContextWindowFallback(settings.value.contextWindowFallback);
+    void saveToServer();
+  }
+
+  /** 强制绕过服务端 5 分钟缓存，重新拉官方接口元数据。 */
+  function refreshModelMeta(providerId?: string) {
+    return fetchModels(providerId, true);
+  }
 
 
 
@@ -1508,7 +1545,7 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
    */
 
 
-  async function fetchModels(providerId?: string) {
+  async function fetchModels(providerId?: string, force = false) {
 
 
     const pid = providerId || settings.value.activeProvider;
@@ -1538,7 +1575,7 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
     try {
 
 
-      const res = await fetch(`/api/config/models?providerId=${encodeURIComponent(pid)}`, {
+      const res = await fetch(`/api/config/models?providerId=${encodeURIComponent(pid)}${force ? "&refresh=1" : ""}`, {
 
 
         headers: { ...getAuthHeaders() },
@@ -1556,33 +1593,42 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
         const models = data.models || [];
 
 
-        // Q2：把厂商返回的真实上下文窗口缓存下来，供 resolveContextWindow 在「无档位/无覆盖」时回退使用
-
-
+        // #197：窗口元数据以接口为唯一权威——服务端已落库，前端只灌进解析缓存与展示状态。
+        const metas: OfficialWindowMeta[] = [];
         for (const m of models) {
-
-
-          if (m.contextLength && m.contextLength > 0) {
-
-
-            setRuntimeContextWindow(m.id, m.contextLength);
-
-
-            // #114：「第一次获取到就落库」——厂商 /v1/models 返回的真实窗口持久化 model_meta，刷新后由启动回灌恢复
-            void fetch("/api/config/model-meta", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-              body: JSON.stringify({ modelId: m.id, contextWindow: m.contextLength, source: "runtime" }),
-            }).catch(() => {});
-
-
+          const om = m.officialMeta;
+          if (om && Number(om.contextWindow) > 0) {
+            metas.push({ ...om, modelId: String(m.id).trim(), source: "official" });
+          } else if (Number(m.contextLength) > 0) {
+            // 兼容 /v1/models 真回传的 context_length：同为接口数据，source=runtime
+            setRuntimeContextWindow(m.id, Number(m.contextLength));
+            metas.push({ modelId: String(m.id).trim(), contextWindow: Number(m.contextLength), source: "runtime" });
           }
-
-
+        }
+        if (metas.length) {
+          setOfficialModelMeta(metas);
+          const merged = new Map(modelMeta.value.map((x) => [x.modelId.toLowerCase(), x]));
+          for (const x of metas) merged.set(x.modelId.toLowerCase(), x);
+          modelMeta.value = [...merged.values()];
+        }
+        if (data.meta) {
+          modelMetaStatus.value = {
+            available: !!data.meta.officialAvailable,
+            count: Number(data.meta.officialCount) || 0,
+            fetchedAt: String(data.meta.fetchedAt || ""),
+          };
         }
 
 
-        updateProvider(pid, { models });
+        // #197：只把模型清单写进 provider.models（=config.json），不要把 officialMeta 快照一起落盘，
+        // 否则几百个模型的接口元数据会把配置文件撑大；展示用的完整元数据在 modelMeta / model_meta 表里。
+        updateProvider(pid, {
+          models: (models as any[]).map((m) => ({
+            id: String(m.id || "").trim(),
+            name: m.name || String(m.id || "").trim(),
+            isVision: !!m.isVision,
+          })),
+        });
 
 
       } else if (res.status === 404) {
@@ -1664,6 +1710,13 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
 
     effectiveContextWindow,
+    modelMeta,
+    modelMetaStatus,
+    activeModelMeta,
+    activeWindowSource,
+    contextWindowFallbackTiers,
+    setContextWindowFallbackValue,
+    refreshModelMeta,
 
 
     contextBudget,

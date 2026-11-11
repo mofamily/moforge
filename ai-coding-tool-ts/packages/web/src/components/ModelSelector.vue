@@ -21,7 +21,7 @@
           <span v-if="m.vendor && m.vendor !== '未知'" class="model-opt-vendor">{{ m.vendor }}</span>
           <span class="model-opt-name">{{ m.name }}</span>
           <span class="model-opt-modality" :class="m.vision ? 'is-multi' : 'is-text'" :title="m.vision ? '支持文本 + 图像输入（多模态）' : '仅支持文本输入'">{{ m.vision ? '多模态' : '文本' }}</span>
-          <span class="model-opt-ctx">上下文 {{ formatTokens(m.contextWindow) }}</span>
+          <span class="model-opt-ctx" :title="sourceHint(m.contextWindowSource)">上下文 {{ formatTokens(m.contextWindow) }}<em class="model-opt-src" :class="{ 'is-fallback': !m.contextWindowSource || m.contextWindowSource === 'fallback' }">{{ sourceTag(m.contextWindowSource) }}</em></span>
         </div>
         <div v-if="m.blurb" class="model-opt-desc">{{ m.blurb }}</div>
       </div>
@@ -62,6 +62,21 @@ const emit = defineEmits<{ select: [value: string] }>();
 const enriched = computed(() =>
   (props.models || []).map((m) => describeModel(m.id, m.name)),
 );
+
+/** #197：窗口数值出处徽标——官方接口 / 兼容接口 / 手填 / 统一兜底。 */
+function sourceTag(s?: string): string {
+  if (s === "official") return "官方";
+  if (s === "runtime") return "接口";
+  if (s === "override") return "手填";
+  return "兜底";
+}
+
+function sourceHint(s?: string): string {
+  if (s === "official") return "来自百炼官方 /api/v1/models（已写入 model_meta 表）";
+  if (s === "runtime") return "来自厂商 /v1/models 回传（已写入 model_meta 表）";
+  if (s === "override") return "用户在设置中手动覆盖";
+  return "接口未取到窗口，使用全局统一兜底档位";
+}
 
 /** 受控回调：el-select 的 update:model-value 值类型宽松，统一归一为字符串 id 上抛 */
 function onChange(v: unknown) {
@@ -157,5 +172,18 @@ function onChange(v: unknown) {
   height: auto;
   white-space: normal;
   padding: 6px 12px;
+}
+.model-opt-src {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 4px;
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+}
+.model-opt-src.is-fallback {
+  background: var(--bg-input);
+  color: var(--text-muted);
 }
 </style>

@@ -71,4 +71,11 @@ export interface AppSettings {
    * 缺省不存在；配置后 Agent 即可调用 anysearch 工具做可溯源实时检索。
    */
   anysearch?: { apiKey?: string; keyConfigured?: boolean };
+  /** #197：接口取不到窗口时的全局统一兜底档位（token），设置项，默认 128k。 */
+  contextWindowFallback?: number;
+  /** #210：历史数据前端加载上限。长会话/长轨迹一次性全量渲染会卡死前端，
+   *  改为只渲染最近 N 条，超出部分由「加载更多」按需取；这三个数字也是各区域总量统计口径。 */
+  historyMessageLimit?: number;
+  historyTraceLimit?: number;
+  historySessionLimit?: number;
 }
