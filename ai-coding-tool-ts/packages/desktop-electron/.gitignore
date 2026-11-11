@@ -1,0 +1,7 @@
+node_modules/
+dist-electron/
+element/dist/
+element/auto-imports.d.ts
+element/components.d.ts
+.stage/
+release/

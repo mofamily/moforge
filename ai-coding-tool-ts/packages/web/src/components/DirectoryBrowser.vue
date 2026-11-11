@@ -97,6 +97,15 @@ async function pickSystemDir() {
   if (sysPicking.value) return;
   sysPicking.value = true;
   try {
+    // #216：桌面端优先走 Electron 原生对话框（带父窗口、可新建目录），无桥回退 server PowerShell 方案。
+    if (window.mofangDesktop) {
+      const picked = await window.mofangDesktop.pickDirectory();
+      if (picked) {
+        emit("update:modelValue", picked);
+        ElMessage.success("已选择工作目录");
+      }
+      return;
+    }
     const res = await fetch("/api/system/pick-directory", {
       method: "POST",
       headers: { ...getAuthHeaders() },

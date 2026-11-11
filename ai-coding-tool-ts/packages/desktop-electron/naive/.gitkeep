@@ -1,0 +1,2 @@
+# naive 套（Naive UI 版桌面界面）预留目录。
+# 按 #216 决策：element 套（复用 web V3）完成后再开发此套，独立接入同一 Electron 壳与后端 API。
