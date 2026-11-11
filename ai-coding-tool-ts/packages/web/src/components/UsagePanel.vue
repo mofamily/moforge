@@ -181,7 +181,9 @@ watch(agent.isRunning, (running) => {
 .usage-panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  /* #200 B：现在由 ChatPanelV3 header 的 Popover 承载，不再撑满右栏底部 */
+  max-height: 60vh;
+  min-width: 320px;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 10px 12px;

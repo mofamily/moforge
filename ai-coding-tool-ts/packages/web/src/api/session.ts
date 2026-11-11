@@ -56,4 +56,30 @@ export const sessionApi = {
     api.put<SessionInfo>(`/workspaces/${id}`, data),
   /** 按 id 删除会话 */
   delete: (id: string) => api.delete(`/workspaces/${id}`),
+  /** #191：删除前预览（将被清理的数据量、预计耗时、不可恢复） */
+  previewDelete: (id: string) => api.get<SessionDeletePreview>(`/workspaces/${id}/delete-preview`),
 };
+
+/** 删除会话的影响范围（#191）：前端用它在确认弹窗里如实告知用户 */
+export interface SessionDeletePreview {
+  sessionId: string;
+  name: string;
+  projectPath: string;
+  stats: {
+    messages: number;
+    plans: number;
+    steps: number;
+    toolCalls: number;
+    interrupts: number;
+    traces: number;
+    events: number;
+    activities: number;
+    summaries: number;
+    trustGrants: number;
+    goodThoughts: number;
+    usageRows: number;
+  };
+  totalRows: number;
+  estimatedMs: number;
+  irreversible: boolean;
+}

@@ -9,7 +9,7 @@ export interface SegMeta {
   kind: "meta";
   /** 稳定 id（同一语义复用时覆盖，如 context / planning / step:<id>） */
   id: string;
-  tag: "context" | "plan" | "step";
+  tag: "context" | "plan" | "step" | "llm";
   label: string;
   target?: string;
   status?: SegStatus;

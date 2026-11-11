@@ -168,7 +168,7 @@ const rawItems = computed(() => {
   const allowed = props.roleFilter === "all" || !props.roleFilter
     ? null
     : new Set(props.roleFilter);
-  return props.messages.slice().reverse()
+  const items = props.messages.slice().reverse()
     .map((m) => {
       // #50 防御：DB 旧消息 content 理论上非空，但历史数据/异常消息可能为 null/undefined
       const clean = cleanContent(m.content || "");
@@ -184,13 +184,21 @@ const rawItems = computed(() => {
       };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
+  // #217：全量建项供搜索使用；只在「无查询的展示」环节截断（#215 误把 cap 加在数据源上，导致搜索范围被砍）
+  return items;
+});
+
+/** #217：无查询时展示最近 N 条（与对话区口径一致）；有查询时 filtered 基于全量 rawItems 过滤。 */
+const displayItems = computed(() => {
+  const cap = settingsStore.settings.historyMessageLimit || 30;
+  return rawItems.value.length > cap ? rawItems.value.slice(0, cap) : rawItems.value;
 });
 
 const filtered = computed(() => {
   // P1-5 语义模式：优先使用后端语义检索结果，降级/无结果时回退关键词
   if (mode.value === "semantic") {
     const q = query.value.trim().toLowerCase();
-    if (!q) return rawItems.value;
+    if (!q) return displayItems.value;
     if (semanticDegraded.value || semanticResults.value.length === 0) {
       return rawItems.value.filter((it) => it.content.toLowerCase().includes(q));
     }
@@ -203,7 +211,7 @@ const filtered = computed(() => {
     }));
   }
   const q = query.value.trim().toLowerCase();
-  if (!q) return rawItems.value;
+  if (!q) return displayItems.value;
   return rawItems.value.filter((it) => it.content.toLowerCase().includes(q));
 });
 

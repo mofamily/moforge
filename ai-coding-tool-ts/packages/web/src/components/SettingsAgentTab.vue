@@ -52,6 +52,17 @@
         />
       </SettingRow>
     </SettingCard>
+    <SettingCard title="历史加载" desc="长会话/长轨迹只渲染最近 N 条，超出部分点「加载更多」按需取，避免一次渲染全量卡死前端">
+      <SettingRow title="对话消息条数" desc="当前会话对话区一次渲染的最近消息数（默认 20）">
+        <input type="number" class="modern-input" :value="settingsStore.settings.historyMessageLimit || 30" @input="(e) => updateLimit('historyMessageLimit', (e.target as HTMLInputElement).value)" min="5" max="500" />
+      </SettingRow>
+      <SettingRow title="轨迹轮次" desc="Agent 轨迹视图一次渲染的最近轮次（默认 20）">
+        <input type="number" class="modern-input" :value="settingsStore.settings.historyTraceLimit || 30" @input="(e) => updateLimit('historyTraceLimit', (e.target as HTMLInputElement).value)" min="5" max="500" />
+      </SettingRow>
+      <SettingRow title="会话列表数量" desc="侧边栏会话列表显示的最近会话数（默认 50）">
+        <input type="number" class="modern-input" :value="settingsStore.settings.historySessionLimit || 30" @input="(e) => updateLimit('historySessionLimit', (e.target as HTMLInputElement).value)" min="10" max="1000" />
+      </SettingRow>
+    </SettingCard>
   </div>
 </template>
 
@@ -82,6 +93,12 @@ function handleMaxContextTokensChange(v: string) {
   const n = parseInt(v);
   settingsStore.updateSettings({ maxContextTokens: (Number.isFinite(n) && n >= 2048 ? n : 8192) });
 }
+
+function updateLimit(key: "historyMessageLimit" | "historyTraceLimit" | "historySessionLimit", v: string) {
+  const n = parseInt(v);
+  if (Number.isFinite(n) && n > 0) settingsStore.updateSettings({ [key]: n });
+}
+
 </script>
 
 <style scoped>

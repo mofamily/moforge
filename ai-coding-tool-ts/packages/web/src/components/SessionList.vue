@@ -2,6 +2,9 @@
   <div class="session-list">
     <!-- 顶部搜索过滤（纯前端，按会话名匹配） -->
     <div class="sl-toolbar">
+      <span class="sl-count">{{ searchText.trim()
+        ? "搜索匹配 " + filteredSessions.length + " / 共 " + totalSessionCount + " 个会话"
+        : "共 " + totalSessionCount + " 个会话 · 显示最近 " + historySessionLimit }}</span>
       <div class="sl-search">
         <el-icon class="sl-search-icon"><Search /></el-icon>
         <input
@@ -16,88 +19,104 @@
     </div>
 
     <div class="sl-items">
-      <div
-        v-for="session in filteredSessions"
-        :key="session.id"
-        class="sl-item"
-        :class="[sessionClass(session.id), { 'menu-open': menuOpenId === session.id }]"
-        @click="switchSession(session.id)"
-        @dblclick="startRename(session)"
+      <template
+        v-for="row in rows"
+        :key="row.kind === 'group' ? 'g:' + row.group.key : row.session.id"
       >
-        <div class="sl-item-icon">C</div>
-        <div class="sl-item-info">
-          <div class="sl-item-title-row">
-            <div class="sl-item-name" v-if="renamingId !== session.id">
-              {{ session.name || "未命名会话" }}
-            </div>
-            <input
-              v-else
-              :ref="(el) => { renameInput = el as HTMLInputElement | null }"
-              v-model="renameText"
-              class="sl-item-input"
-              @blur="finishRename(session.id)"
-              @keydown.enter="finishRename(session.id)"
-              @keydown.escape="renamingId = null"
-            />
-            <div
-              v-if="session.id === sessionStore.activeSessionId && hasActivePlan"
-              class="sl-progress-chip"
-              :class="{ 'is-failed': taskState === 'failed', 'is-paused': taskState === 'paused' }"
-            >
-              {{ taskDoneCount }}/{{ taskTotal }}
-            </div>
-          </div>
-          <div class="sl-item-meta">
-            <span class="sl-item-path" :title="session.projectPath || '未绑定目录'">{{ session.projectPath || '未绑定目录' }}</span>
-            <span class="sl-item-count">{{ session.messageCount }} 条消息</span>
-          </div>
-          <div
-            v-if="session.workspaceDir && session.workspaceDir !== session.projectPath"
-            class="sl-item-meta sl-item-taskdir"
-            :title="session.workspaceDir"
-          >
-            └ {{ taskDirName(session) }}
-          </div>
-          <div class="sl-item-time">{{ formatRelativeTime(session.updatedAt) }}</div>
-        </div>
-
-        <!-- 操作区：仅当鼠标移到「⋯」位置时才展开操作菜单（不再整行悬停即展开） -->
-        <div class="sl-actions" @mouseenter="openMenu(session.id)" @mouseleave="closeMenu">
+        <div v-if="row.kind === 'group'" class="sl-group-head" @click.stop="toggleGroup(row.group.key)">
+          <el-icon class="sl-group-arrow" :class="{ collapsed: isGroupCollapsed(row.group.key) }"><ArrowDown /></el-icon>
+          <el-icon class="sl-group-icon"><Folder /></el-icon>
+          <span class="sl-group-name" :title="row.group.path || '未绑定目录'">{{ row.group.name }}</span>
+          <span class="sl-group-count">{{ row.group.sessions.length }}</span>
           <button
-            class="sl-more-btn"
-            :class="{ 'is-open': menuOpenId === session.id }"
-            title="更多操作"
-            @click.stop
-          >⋯</button>
+            v-if="row.group.path"
+            class="sl-group-add"
+            title="在此目录新建会话"
+            @click.stop="createInGroup(row.group)"
+          ><el-icon><Plus /></el-icon></button>
+        </div>
+        <div
+          v-else
+          class="sl-item"
+          :class="[sessionClass(row.session.id), { 'menu-open': menuOpenId === row.session.id }]"
+          @click="switchSession(row.session.id)"
+          @dblclick="startRename(row.session)"
+        >
+          <div class="sl-item-icon">C</div>
+          <div class="sl-item-info">
+            <div class="sl-item-title-row">
+              <div class="sl-item-name" v-if="renamingId !== row.session.id">
+                {{ row.session.name || "未命名会话" }}
+              </div>
+              <input
+                v-else
+                :ref="(el) => { renameInput = el as HTMLInputElement | null }"
+                v-model="renameText"
+                class="sl-item-input"
+                @blur="finishRename(row.session.id)"
+                @keydown.enter="finishRename(row.session.id)"
+                @keydown.escape="renamingId = null"
+              />
+              <div
+                v-if="row.session.id === sessionStore.activeSessionId && hasActivePlan"
+                class="sl-progress-chip"
+                :class="{ 'is-failed': taskState === 'failed', 'is-paused': taskState === 'paused' }"
+              >
+                {{ taskDoneCount }}/{{ taskTotal }}
+              </div>
+            </div>
+            <div class="sl-item-meta">
+              <span class="sl-item-path" :title="row.session.projectPath || '未绑定目录'">{{ row.session.projectPath || '未绑定目录' }}</span>
+              <span class="sl-item-count">{{ row.session.messageCount }} 条消息</span>
+            </div>
+            <div
+              v-if="row.session.workspaceDir && row.session.workspaceDir !== row.session.projectPath"
+              class="sl-item-meta sl-item-taskdir"
+              :title="row.session.workspaceDir"
+            >
+              └ {{ taskDirName(row.session) }}
+            </div>
+            <div class="sl-item-time">{{ formatRelativeTime(row.session.updatedAt) }}</div>
+          </div>
 
-          <!-- 下拉操作菜单 -->
-          <div v-if="menuOpenId === session.id" class="sl-menu" @click.stop>
-            <button class="sl-menu-item" @click.stop="openDir(session)">
-              <el-icon><FolderOpened /></el-icon><span>打开目录</span>
-            </button>
-            <button class="sl-menu-item" @click.stop="startRename(session)">
-              <el-icon><Edit /></el-icon><span>重命名</span>
-            </button>
-            <template v-if="confirmDeleteId !== session.id">
-              <button class="sl-menu-item sl-menu-danger" @click.stop="confirmDeleteId = session.id">
-                <el-icon><Delete /></el-icon><span>删除</span>
+          <!-- 操作区：仅当鼠标移到「⋯」位置时才展开操作菜单（不再整行悬停即展开） -->
+          <div class="sl-actions" @mouseenter="openMenu(row.session.id)" @mouseleave="closeMenu">
+            <button
+              class="sl-more-btn"
+              :class="{ 'is-open': menuOpenId === row.session.id }"
+              title="更多操作"
+              @click.stop
+            >⋯</button>
+
+            <!-- 下拉操作菜单 -->
+            <div v-if="menuOpenId === row.session.id" class="sl-menu" @click.stop>
+              <button class="sl-menu-item" @click.stop="openDir(row.session)">
+                <el-icon><FolderOpened /></el-icon><span>打开目录</span>
               </button>
-            </template>
-            <div v-else class="sl-menu-confirm">
-              <span class="sl-menu-confirm-text">确认删除？</span>
-              <div class="sl-menu-confirm-actions">
-                <button class="sl-menu-confirm-yes" @click.stop="doDelete(session.id)">删除</button>
-                <button class="sl-menu-confirm-no" @click.stop="confirmDeleteId = null">取消</button>
+              <button class="sl-menu-item" @click.stop="startRename(row.session)">
+                <el-icon><Edit /></el-icon><span>重命名</span>
+              </button>
+              <template v-if="confirmDeleteId !== row.session.id">
+                <button class="sl-menu-item sl-menu-danger" @click.stop="confirmDeleteId = row.session.id">
+                  <el-icon><Delete /></el-icon><span>删除</span>
+                </button>
+              </template>
+              <div v-else class="sl-menu-confirm">
+                <span class="sl-menu-confirm-text">确认删除？</span>
+                <div class="sl-menu-confirm-actions">
+                  <button class="sl-menu-confirm-yes" @click.stop="doDelete(row.session.id)">删除</button>
+                  <button class="sl-menu-confirm-no" @click.stop="confirmDeleteId = null">取消</button>
+                </div>
               </div>
             </div>
           </div>
         </div>
-      </div>
+      </template>
 
       <!-- 菜单展开时遮挡其余区域，点击关闭 -->
       <div v-if="menuOpenId" class="sl-menu-backdrop" @click="closeAll"></div>
 
-      <div v-if="filteredSessions.length === 0" class="sl-empty">
+      <div v-if="rows.length === 0" class="sl-empty">
         {{ searchText ? "无匹配的会话" : "暂无会话" }}
       </div>
     </div>
@@ -106,12 +125,13 @@
 
 <script setup lang="ts">
 import { ref, computed, nextTick } from "vue";
-import { ElMessage } from "element-plus";
-import { Search, FolderOpened, Edit, Delete } from "@element-plus/icons-vue";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { Search, FolderOpened, Edit, Delete, ArrowDown, Folder, Plus } from "@element-plus/icons-vue";
 import { useSessionStore } from "../stores/session";
 import { useTaskStore } from "../stores/task";
+import { useSettingsStore } from "../stores/settings";
 import { sessionApi } from "../api/session";
-import type { SessionInfo } from "../api/session";
+import type { SessionInfo, SessionDeletePreview } from "../api/session";
 
 /**
  * 会话列表 — 渲染会话侧边栏：列表项点击切换会话、双击/菜单重命名、菜单删除（带确认）、
@@ -123,6 +143,7 @@ import type { SessionInfo } from "../api/session";
 
 const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
+const settingsStore = useSettingsStore();
 
 /**
  * 取任务隔离子目录（层2）的末级目录名用于展示。
@@ -166,11 +187,93 @@ function sessionClass(id: string) {
 
 /** 顶部搜索关键字（按会话名过滤，纯前端） */
 const searchText = ref("");
+const historySessionLimit = computed(() => settingsStore.settings.historySessionLimit || 30);
+const totalSessionCount = computed(() => sessionStore.sessions.length);
 const filteredSessions = computed(() => {
   const q = searchText.value.trim().toLowerCase();
   if (!q) return sessionStore.sessions;
   return sessionStore.sessions.filter((s) => (s.name || "").toLowerCase().includes(q));
 });
+
+/** 目录分组：一个目录为一个可折叠节点，其下是该目录的会话 */
+interface SessionGroup {
+  key: string;
+  path: string;
+  name: string;
+  sessions: SessionInfo[];
+}
+type SessionRow =
+  | { kind: "group"; group: SessionGroup }
+  | { kind: "session"; session: SessionInfo };
+
+const COLLAPSE_KEY = "mofang-session-groups-collapsed";
+function loadCollapsedGroups(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}") as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+const collapsedGroups = ref<Record<string, boolean>>(loadCollapsedGroups());
+
+function dirName(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || path;
+}
+
+function isGroupCollapsed(key: string): boolean {
+  return !!collapsedGroups.value[key];
+}
+
+function toggleGroup(key: string): void {
+  collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] };
+  try {
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsedGroups.value));
+  } catch {
+    /* 忽略存储失败 */
+  }
+}
+
+/** 拍平为「目录头 + 会话项」的行序列；折叠的目录只保留目录头 */
+const rows = computed<SessionRow[]>(() => {
+  const cap = searchText.value.trim()
+    ? filteredSessions.value
+    : [...filteredSessions.value]
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .slice(0, historySessionLimit.value);
+  const groups = new Map<string, SessionGroup>();
+  for (const session of cap) {
+    const path = (session.projectPath || "").trim();
+    const key = path || "__unbound__";
+    if (!groups.has(key)) {
+      groups.set(key, { key, path, name: path ? dirName(path) : "未绑定目录", sessions: [] });
+    }
+    groups.get(key)!.sessions.push(session);
+  }
+  const out: SessionRow[] = [];
+  for (const group of groups.values()) {
+    out.push({ kind: "group", group });
+    if (isGroupCollapsed(group.key)) continue;
+    for (const session of group.sessions) out.push({ kind: "session", session });
+  }
+  return out;
+});
+
+/** 在某个目录下新建子会话（同目录多会话） */
+async function createInGroup(group: SessionGroup): Promise<void> {
+  if (!group.path) {
+    ElMessage.warning("请先为会话选择工作目录");
+    return;
+  }
+  try {
+    const model = group.sessions[0]?.model || "unknown";
+    const created = await sessionStore.createSession("新会话", group.path, model);
+    collapsedGroups.value = { ...collapsedGroups.value, [group.key]: false };
+    await sessionStore.switchSession(created.id);
+  } catch (e) {
+    ElMessage.error(`新建会话失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 /** 操作菜单 / 删除确认状态 */
 const menuOpenId = ref<string | null>(null);
@@ -210,10 +313,47 @@ async function openDir(session: SessionInfo) {
   }
 }
 
-/** 确认删除：复用已有 deleteSession（走 DELETE /workspaces/:id） */
-function doDelete(id: string) {
-  sessionStore.deleteSession(id);
+/** #191：删除前先拉取影响范围，确认后才真正删除；弹窗里给出条数、耗时与「无法找回」。 */
+async function doDelete(id: string) {
   closeAll();
+  let preview: SessionDeletePreview | null = null;
+  try {
+    preview = await sessionApi.previewDelete(id);
+  } catch {
+    /* 预览失败不阻塞删除，退回普通确认文案 */
+  }
+  let detail: string;
+  if (preview) {
+    const st = preview.stats;
+    const rows = [
+      `消息 ${st.messages} 条`,
+      st.plans ? `任务计划 ${st.plans} 个 / 步骤 ${st.steps} 个` : "",
+      st.toolCalls ? `工具调用 ${st.toolCalls} 次` : "",
+      st.traces ? `执行轨迹 ${st.traces} 条` : "",
+      st.summaries ? `轮末总结 ${st.summaries} 份` : "",
+      st.interrupts ? `授权记录 ${st.interrupts} 条` : "",
+      st.trustGrants ? `授权缓存 ${st.trustGrants} 条` : "",
+    ].filter(Boolean);
+    detail = [
+      `将永久删除会话「${preview.name || "未命名"}」，包括：`,
+      rows.map((r) => `· ${r}`).join("\n"),
+      "",
+      `共约 ${preview.totalRows} 条记录，预计耗时 ${Math.max(0.1, preview.estimatedMs / 1000).toFixed(1)} 秒。`,
+      "删除后无法找回。",
+    ].join("\n");
+  } else {
+    detail = "确定要删除该会话吗？对话历史、执行轨迹与会话记忆索引将被永久删除，且无法找回。";
+  }
+  try {
+    await ElMessageBox.confirm(detail, "删除会话", {
+      confirmButtonText: "永久删除",
+      cancelButtonText: "取消",
+      type: "warning",
+    });
+  } catch {
+    return; // 用户取消
+  }
+  await sessionStore.deleteSession(id);
 }
 
 const renamingId = ref<string | null>(null);
@@ -270,6 +410,59 @@ function formatRelativeTime(iso?: string): string {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* #193：目录 → 子会话 两级结构 */
+.sl-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 4px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.sl-group-head:hover {
+  color: var(--text-primary);
+}
+.sl-group-arrow {
+  transition: transform 0.15s;
+  transform: rotate(0deg);
+}
+.sl-group-arrow.collapsed {
+  transform: rotate(-90deg);
+}
+.sl-group-icon {
+  opacity: 0.8;
+}
+.sl-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.sl-group-count {
+  font-size: 11px;
+  opacity: 0.7;
+}
+.sl-group-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.sl-group-add:hover {
+  background: var(--bg-input);
+  color: var(--text-primary);
 }
 
 .sl-items {
@@ -628,4 +821,15 @@ function formatRelativeTime(iso?: string): string {
   font-size: 13px;
   color: var(--text-muted);
 }
+
+.sl-count {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border-radius: 10px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
 </style>

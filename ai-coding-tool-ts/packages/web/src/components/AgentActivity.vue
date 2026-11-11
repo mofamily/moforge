@@ -2,7 +2,7 @@
   <div v-if="segments.length" class="flow">
     <!-- #185：过程区（可折叠）。工具/思考/文件/元信息/过程旁白都在这里，收起时只收这一区，
          正文（下方 answer）永不随之隐藏 —— 修复「有工具就产卡、卡把正文顶替掉」。 -->
-    <div v-show="!processCollapsed" class="flow-process">
+    <div v-if="!processCollapsed" class="flow-process">
     <!-- 聚合摘要：本轮共执行多少次工具、其中多少次失败（全局折叠开关，保留 #71 P1） -->
     <button v-if="toolStats.total" class="flow-head" :class="{ collapsed: toolsCollapsed }" @click="toolsCollapsed = !toolsCollapsed">
       <el-icon class="fh-caret" :class="{ open: !toolsCollapsed }"><ArrowRight /></el-icon>
@@ -13,13 +13,13 @@
     <template v-for="block in processBlocks" :key="block.kind === 'seg' ? 's' + block.idx : block.gid">
       <!-- ============ 工具折叠组（#76 P1：按文本段为界切分，组内可整体折叠） ============ -->
       <template v-if="block.kind === 'group'">
-        <div v-show="!toolsCollapsed" class="tool-group">
+        <div v-if="!toolsCollapsed" class="tool-group">
           <button class="tg-head" :class="{ collapsed: groupCollapsed[block.gid] }" @click="toggleGroup(block.gid)">
             <el-icon class="tg-caret" :class="{ open: !groupCollapsed[block.gid] }"><ArrowRight /></el-icon>
             <span class="tg-title">工具调用 {{ block.indices.length }} 次</span>
             <span v-if="groupFailed(block.indices)" class="tg-fail">，其中 {{ groupFailed(block.indices) }} 次失败</span>
           </button>
-          <div v-show="!groupCollapsed[block.gid]" class="tg-body">
+          <div v-if="!groupCollapsed[block.gid]" class="tg-body">
             <!-- 组内工具段（沿用 #71 单行样式 + 序号徽标） -->
             <div
               v-for="k in block.indices"
@@ -45,7 +45,7 @@
                   <el-icon class="caret-ic" :class="{ open: expanded['tool:' + toolAt(k).id] }"><ArrowRight /></el-icon>
                 </button>
                 <div v-if="toolSummary(toolAt(k))" class="tool-sub">{{ toolSummary(toolAt(k)) }}</div>
-                <div v-show="expanded['tool:' + toolAt(k).id]" class="tool-detail">
+                <div v-if="expanded['tool:' + toolAt(k).id]" class="tool-detail">
                   <div v-if="toolAt(k).input" class="kv">
                     <div class="kv-h">
                       入参
@@ -80,7 +80,7 @@
         <div v-if="segAt(block.idx).kind === 'text'" class="seg seg-text">
           <span class="gutter"><i class="g-dot text" /></span>
           <div class="body">
-            <div class="markdown-body" v-html="md(segText(block.idx))" />
+            <div class="markdown-body" v-html="renderedTextHtml[block.idx] || ''" />
             <span v-if="segTextStreaming(block.idx)" class="caret" />
           </div>
         </div>
@@ -187,12 +187,21 @@
     </div>
     </div>
 
-    <!-- #185：正文区（交付物）—— 本轮最后一个文本段，始终渲染在过程区下方，不参与折叠。 -->
+    <!-- #185 / #202 D：正文区（交付物）。有结构化总结卡且过程区收起时压成一行摘要，
+         结论已在总结卡里，避免同一内容重复占屏；点击可随时展开原文。
+         无卡 / 过程区展开 / 流式输出时正文照常完整可见。 -->
     <div v-if="answerText" class="seg seg-answer">
       <span class="gutter"><i class="g-dot text" /></span>
       <div class="body">
-        <div class="markdown-body answer-body" v-html="answerHtml" />
-        <span v-if="answerStreaming" class="caret" />
+        <button v-if="foldAnswer" class="answer-fold" @click="answerExpanded = true">
+          <el-icon class="caret-ic"><ArrowRight /></el-icon>
+          <span>本轮正文已收起（结论见下方「本轮执行报告」）· 点击展开原文</span>
+        </button>
+        <template v-else>
+          <div class="markdown-body answer-body" v-html="answerHtml" />
+          <button v-if="foldableAnswer" class="answer-fold-back" @click="answerExpanded = false">收起正文</button>
+          <span v-if="answerStreaming" class="caret" />
+        </template>
       </div>
     </div>
   </div>
@@ -215,7 +224,17 @@ const props = defineProps<{
   streaming?: boolean;
   /** #185：过程区是否收起。只影响过程区，正文（answer 通道）始终可见 */
   processCollapsed?: boolean;
+  /** #202 D：该轮是否存在结构化总结卡（有卡且过程区收起时正文压成摘要条） */
+  hasSummaryCard?: boolean;
 }>();
+
+/** #202 D：正文折叠态（组件级局部状态，各轮次实例互不影响） */
+const answerExpanded = ref(false);
+/** 仅「有总结卡 + 过程区收起 + 非流式」时才允许折叠，保证答案始终可达 */
+const foldableAnswer = computed(
+  () => !!props.hasSummaryCard && !!props.processCollapsed && !props.streaming,
+);
+const foldAnswer = computed(() => foldableAnswer.value && !answerExpanded.value);
 
 /** 段展开状态（可折叠的都是工具/文件/思考，按稳定 key 记忆） */
 const expanded = reactive<Record<string, boolean>>({});
@@ -227,6 +246,12 @@ function toggle(key: string) {
 function md(src: string): string {
   return renderMarkdown(src || "");
 }
+
+/** #201 C：文本段 markdown 结果缓存。此前模板内 md(segText(i)) 每次 patch 都全量
+ *  parseMarkdown，配合 57 段 / 2.7 万字符的执行流，展开收起明显掉帧。 */
+const renderedTextHtml = computed<string[]>(() =>
+  props.segments.map((s) => (s.kind === "text" ? renderMarkdown(s.text || "") : "")),
+);
 
 /** 思考段折叠态的预览（首行/前若干字） */
 function preview(text: string): string {
@@ -1091,4 +1116,31 @@ function toggleGroup(gid: string) {
 :deep(.kw) { color: #9b4fbf; font-weight: 600; }
 :deep(.lit) { color: #c77d00; }
 :deep(.fn) { color: #3572d9; }
+</style>
+
+<style>
+/* #202 D：正文收纳条（独立于既有 scoped 块，teleport/全局均生效） */
+.answer-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  max-width: 100%;
+}
+.answer-fold:hover { color: var(--text-primary); border-color: var(--accent); }
+.answer-fold-back {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.answer-fold-back:hover { color: var(--accent); }
 </style>

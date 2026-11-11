@@ -763,4 +763,5 @@ onUnmounted(() => {
    选择器要求 .dark 落在元素本身，而 applyTheme 把 .dark 写在 <html> 上；且用的是 v4 旧变量名
    （--color-canvas-default 等），github-markdown-css v5 消费的是 --bgColor-* / --fgColor-*。
    深色适配统一由 styles/main-v3.css 的 [data-theme="dark"] .markdown-body 承担。
+ */
 </style>

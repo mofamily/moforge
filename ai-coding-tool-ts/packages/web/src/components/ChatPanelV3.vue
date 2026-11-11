@@ -4,6 +4,17 @@
       <div class="cp-title">
         <el-icon><ChatDotRound /></el-icon>
         <span>{{ sessionStore.activeSessionId ? currentSessionName : "新对话" }}</span>
+        <!-- #199 A：标题行红框位置 —— 点击把中栏切换成全宽 Agent 轨迹视图 -->
+        <button
+          class="cp-trace-btn"
+          :class="{ active: traceViewOpen }"
+          title="在全宽视图中查看 Agent 内部调用链"
+          @click="toggleTraceView()"
+        >
+          <el-icon><Connection /></el-icon>
+          <span>Agent 轨迹</span>
+        </button>
+        <span class="cp-msg-count">{{ visibleMsgCount }} / {{ chatStore.messages.length }} 条</span>
         <!-- 问题7：状态徽章 — 移除重复的 WorkspaceIndicator（输入卡 toolbar 已显示 workspace 路径） -->
       </div>
       <div class="cp-actions">
@@ -11,14 +22,27 @@
           聊天记录
         </el-button>
         <el-button text size="small" :icon="Download" @click="exportOpen = true">导出</el-button>
+        <!-- #200 B：Token 用量从右侧轨迹页底部移到 header，chip 常驻 + 点击看完整明细 -->
+        <el-popover placement="bottom-end" :width="360" trigger="click" popper-class="cp-usage-popper">
+          <template #reference>
+            <button class="cp-usage-chip" title="Token 用量（点击查看本会话 / 全部会话明细）">
+              <i class="cp-usage-dot" />
+              <span>用量</span>
+            </button>
+          </template>
+          <UsagePanel />
+        </el-popover>
       </div>
     </div>
 
     <div class="cp-body">
       <!-- #40：非滚动包裹层 —— 跳顶/跳底按钮挂这里（.cp-messages 内部滚动，按钮不随内容滚走） -->
-      <div class="cp-msgs-wrap">
+      <div v-if="!traceViewOpen" class="cp-msgs-wrap">
       <div class="cp-messages" ref="scrollRef" @scroll="onScroll" @keydown="onKeydown" tabindex="0">
         <!-- 功能 D：后台子代理任务进度卡片（不阻断主对话流） -->
+        <button v-if="visibleMsgCount < chatStore.messages.length" class="cp-loadmore" @click="loadMoreMessages">
+          加载更早的对话（已显示 {{ visibleMsgCount }} / {{ chatStore.messages.length }}）
+        </button>
         <div v-if="subagentList.length" class="subagent-strip">
           <div
             v-for="t in subagentList"
@@ -69,7 +93,7 @@
              每条 assistant 消息若存在执行流（activity store 按消息 id 归类），就渲染交错执行流，
              否则回退 MessageBubbleV2（历史兼容）；工具调用/文件改动随事件自然内联，不再堆在对话末尾。 -->
         <div
-          v-for="m in chatStore.messages"
+          v-for="m in visibleMessages"
           :key="m.id"
           :data-mid="m.id"
           class="cp-msg"
@@ -110,6 +134,7 @@
                 :process-collapsed="hasProcess(m.id) && !!collapsedFlows[m.id]"
                 :segments="activity.get(m.id)"
                 :streaming="m.streaming"
+                :has-summary-card="!!taskStore.roundSummaries.get(m.id)"
               />
             </template>
             <MessageBubbleV2 v-else :msg="cleanMsg(m)" :active-tool-calls="[]" />
@@ -165,21 +190,25 @@
       </div>
 
       <ChatHistoryPanel
-        v-if="historyOpen"
+        v-if="historyOpen && !traceViewOpen"
         :messages="chatStore.messages"
         :role-filter="['user', 'assistant']"
         @toggle="historyOpen = false"
         @jump="scrollToMessage"
       />
+      <!-- #199 A：全宽轨迹视图（与消息流二选一），摆脱右栏 200px 宽度限制 -->
+      <div v-if="traceViewOpen" class="cp-trace-view">
+        <TracePanel />
+      </div>
     </div>
 
     <!-- #24 待发送消息队列：运行中也可累积/指定发送，当前任务结束自动补发 -->
     <MessageQueuePanel
-      v-if="sessionStore.activeSessionId"
+      v-if="sessionStore.activeSessionId" v-show="!traceViewOpen"
       :session-id="sessionStore.activeSessionId"
       @send-now="(id: string) => agent.sendNow(id)"
     />
-    <div class="cp-input" :class="{ 'is-streaming': agent.isRunning.value }">
+    <div v-show="!traceViewOpen" class="cp-input" :class="{ 'is-streaming': agent.isRunning.value }">
       <TaskInputCard
         :model-id="settingsStore.activeProvider?.model || ''"
         :models="modelOptions"
@@ -214,7 +243,7 @@
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { BRAND } from "../config/brand";
 import { ElMessage } from "element-plus";
-import { ChatDotRound, Clock, Download, Top, Bottom, MagicStick, ArrowRight, CircleCheck, CircleClose } from "@element-plus/icons-vue";
+import { ChatDotRound, Clock, Download, Top, Bottom, MagicStick, ArrowRight, CircleCheck, CircleClose, Connection } from "@element-plus/icons-vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import MessageActionMenu from "./MessageActionMenu.vue";
 import ChatHistoryPanel from "./ChatHistoryPanel.vue";
@@ -224,6 +253,9 @@ import WorkspacePicker from "./WorkspacePicker.vue";
 import ExportDialog from "./ExportDialog.vue";
 import InterruptCard from "./InterruptCard.vue";
 import AgentActivity from "./AgentActivity.vue";
+import TracePanel from "./TracePanel.vue";
+import UsagePanel from "./UsagePanel.vue";
+import { traceViewOpen, toggleTraceView } from "../composables/traceView";
 import MessageQueuePanel from "./MessageQueuePanel.vue";
 import { useChatStore } from "../stores/chat";
 import { useSettingsStore } from "../stores/settings";
@@ -248,6 +280,13 @@ type ImgArr = { dataUrl: string }[];
  */
 const chatStore = useChatStore();
 const settingsStore = useSettingsStore();
+// #210：对话区只渲染最近 N 条消息，超出由「加载更早」按需取
+const historyMessageLimit = computed(() => settingsStore.settings.historyMessageLimit || 30);
+const msgLoadMore = ref(1);
+const visibleMsgCount = computed(() =>
+  Math.min(historyMessageLimit.value * msgLoadMore.value, chatStore.messages.length),
+);
+const visibleMessages = computed(() => chatStore.messages.slice(-visibleMsgCount.value));
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
@@ -292,17 +331,35 @@ const collapsedQuestions = reactive<Record<string, boolean>>({});
 function toggleFoldQuestion(id: string) {
   collapsedQuestions[id] = !collapsedQuestions[id];
 }
+/**
+ * #201 C：按消息预计算执行流统计。此前 flowSummary() / hasProcess() 在模板里被多次调用，
+ * 每次都遍历整条 segments（本轮 57 段），叠加流式事件后展开/收起明显卡顿。
+ * 改为依赖 activity.streams 的单个 computed，模板查表 O(1)。
+ * #204 F：56 是「过程片段」不是「执行步骤」，文案同步订正。
+ */
+interface FlowStat { count: number; tools: number; files: number; hasProcess: boolean }
+const flowStats = computed<Record<string, FlowStat>>(() => {
+  const out: Record<string, FlowStat> = {};
+  for (const [id, segs] of Object.entries(activity.streams)) {
+    const proc = segs.filter((s) => !(s.kind === "text" && s.channel !== "process"));
+    out[id] = {
+      count: proc.length,
+      tools: proc.filter((s) => s.kind === "tool").length,
+      files: proc.filter((s) => s.kind === "file").length,
+      hasProcess: proc.length > 0,
+    };
+  }
+  return out;
+});
 function flowSummary(id: string): string {
-  // #188：只统计「过程段」——正文段现在也在 segments 里，算进来会让「已收起 N 个执行步骤」虚高
-  const segs = activity.get(id).filter((s) => !(s.kind === "text" && s.channel !== "process"));
-  const tools = segs.filter((s) => s.kind === "tool").length;
-  const files = segs.filter((s) => s.kind === "file").length;
-  return `已收起 ${segs.length} 个执行步骤 · ${tools} 次工具调用 · ${files} 个文件改动（点击展开查看）`;
+  const s = flowStats.value[id];
+  if (!s) return "已收起 0 个过程片段 · 0 次工具调用 · 0 个文件改动（点击展开查看）";
+  return `已收起 ${s.count} 个过程片段 · ${s.tools} 次工具调用 · ${s.files} 个文件改动（点击展开查看）`;
 }
 
 /** #188：是否存在「过程段」。纯问答轮（只有正文）不显示「Agent 执行过程」折叠头 */
 function hasProcess(id: string): boolean {
-  return activity.get(id).some((s) => !(s.kind === "text" && s.channel !== "process"));
+  return !!flowStats.value[id]?.hasProcess;
 }
 
 /** 本轮执行流是否含「实质执行细节」：工具调用 / 文件改动 / 深度思考。
@@ -354,7 +411,8 @@ watch(
       }
     }
   },
-  { deep: true },
+  // #201 C：去掉 deep:true。历史执行流 load() 是整体替换 streams 引用，仍会触发；
+  // 实时流式轮本就被 m.streaming 跳过，深度遍历只会让每次事件都全量重算。
 );
 
 // 能力 B-2：切会话 / 首屏时从服务端回放历史执行流（刷新不丢「Agent 执行过程」，替代原 localStorage 方案）。
@@ -463,6 +521,11 @@ function onScroll() {
 }
 
 /** 问题13/§4.13：smooth 跳顶/跳底 */
+function loadMoreMessages() {
+  msgLoadMore.value += 1;
+  nextTick(() => jumpToTop());
+}
+
 function jumpToTop() {
   scrollRef.value?.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -611,8 +674,19 @@ function onStub(label: string) {
 
 /** 点击聊天记录条目，定位到对应消息 */
 function scrollToMessage(messageId: string) {
-  const el = scrollRef.value?.querySelector(`[data-mid="${messageId}"]`);
-  if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  // #217：聊天记录面板按「最近 N 个 user/assistant」取，对话区按「最近 N 条全部角色」取，
+  // 两者集合并不重合（中间夹着 system 消息）。若目标未渲染，先扩大可见范围再滚动，避免静默失败。
+  const idx = chatStore.messages.findIndex((m) => m.id === messageId);
+  if (idx >= 0) {
+    const need = chatStore.messages.length - idx;
+    const per = Math.max(1, historyMessageLimit.value);
+    const pages = Math.ceil(need / per);
+    if (pages > msgLoadMore.value) msgLoadMore.value = pages;
+  }
+  nextTick(() => {
+    const el = scrollRef.value?.querySelector(`[data-mid="${messageId}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
 }
 
 /** 历史兼容：执行流缺失（如会话切换后 activity 被 reset）的助手消息回退气泡时，
@@ -711,8 +785,63 @@ function cleanMsg(m: ChatMessage): ChatMessage {
 }
 .cp-actions {
   display: flex;
+  align-items: center;
   gap: 4px;
 }
+/* #199 A：标题行轨迹切换按钮（红框位置） */
+.cp-trace-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 12px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cp-trace-btn:hover { color: var(--text-primary); border-color: var(--accent); }
+.cp-trace-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--bg-tertiary);
+  font-weight: 600;
+}
+/* #200 B：用量 chip */
+.cp-usage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cp-usage-chip:hover { color: var(--text-primary); border-color: var(--accent); }
+.cp-usage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.75;
+}
+/* #199 A：全宽轨迹视图 */
+.cp-trace-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+}
+.cp-trace-view > * { flex: 1; min-width: 0; }
 .cp-body {
   flex: 1;
   display: flex;
@@ -974,4 +1103,28 @@ function cleanMsg(m: ChatMessage): ChatMessage {
 @media (prefers-reduced-motion: reduce) {
   .cp-input.is-streaming::before { animation: none; }
 }
+
+.cp-msg-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border-radius: 10px;
+  padding: 0 6px;
+  line-height: 18px;
+  margin-left: 8px;
+}
+.cp-loadmore {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cp-loadmore:hover { color: var(--text-primary); border-color: var(--accent); }
+
 </style>

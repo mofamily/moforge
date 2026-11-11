@@ -3,7 +3,7 @@
     <!-- 头部两行：第一行 标题/轮数；第二行 查询条件（筛选 / 展开·收起全部 / 清空）——#轨迹布局 -->
     <div class="tp-header">
       <span class="tp-title">Agent 执行轨迹（内部调用链）</span>
-      <span v-if="groupCount" class="tp-count">{{ groupCount }} 轮</span>
+      <span class="tp-count">{{ visibleTraceCount }} / {{ totalRounds }} 轮</span>
     </div>
     <!-- #轨迹布局：查询条件独立成行，不再与「内部调用链」标题挤同一行 -->
     <div class="tp-toolbar">
@@ -61,7 +61,7 @@
         </div>
 
         <!-- 组内：树状节点，每个节点对应一条日志记录（上下文 / 调用 / 游离工具） -->
-        <div v-show="isGroupOpen(g.key)" class="tp-group-body">
+        <div v-if="isGroupOpen(g.key)" class="tp-group-body">
           <!-- #162：明细懒加载占位——组头已在，但该轮明细尚未取回 -->
           <div v-if="isRoundDetailLoading(sessionId, g.key) && g.nodes.length === 0" class="tp-node">
             <div class="tp-node-head"><span class="tp-badge">加载中…</span></div>
@@ -79,11 +79,11 @@
           <!-- #130：Agent 执行过程默认收起（调用/工具/上下文过程节点），结论正文在下方正常展示 -->
           <div class="tp-proc-bar" @click="procToggle(g.key)">
             <span class="tp-badge tag-tool">执行过程</span>
-            <span class="tp-meta">调用 {{ processStatOf(g).calls }} · 工具 {{ processStatOf(g).tools }} 次</span>
+            <span class="tp-meta">模型调用 {{ processStatOf(g).calls }} 次 · 工具 {{ processStatOf(g).tools }} 次</span>
             <span class="tp-proc-hint">{{ procOpen(g.key) ? "点击收起" : "点击展开" }}</span>
             <span class="tp-chevron" :class="{ open: procOpen(g.key) }">▸</span>
           </div>
-          <div v-show="procOpen(g.key)" class="tp-proc-body">
+          <div v-if="procOpen(g.key)" class="tp-proc-body">
           <template v-for="(n, idx) in g.nodes" :key="idx">
             <!-- 上下文节点 -->
             <div v-if="n.kind === 'context'" class="tp-node ctx">
@@ -93,7 +93,7 @@
                 <span class="tp-time">{{ fmtTime(n.entry.ts, n.entry.day) }}</span>
                 <span class="tp-chevron" :class="{ open: isNodeOpen(g.round, idx) }">▸</span>
               </div>
-              <div v-show="isNodeOpen(g.round, idx)" class="tp-node-detail">
+              <div v-if="isNodeOpen(g.round, idx)" class="tp-node-detail">
                 <pre v-if="n.entry.systemPromptPreview" class="tp-pre">{{ n.entry.systemPromptPreview }}</pre>
                 <div v-if="n.entry.tokenBreakdown" class="tp-kv">
                   <span>token 拆解：近期 {{ n.entry.tokenBreakdown.recentMessages }} · 对话召回 {{ n.entry.tokenBreakdown.memoryTurns }} · 系统词 {{ n.entry.tokenBreakdown.systemPrompt }} · 主题 {{ n.entry.tokenBreakdown.topicSummaries }} · 当前 {{ n.entry.tokenBreakdown.currentMessage }} · 合计 {{ n.entry.tokenBreakdown.total }}</span>
@@ -111,7 +111,7 @@
                 <span class="tp-time">{{ fmtTime(n.entry.ts, n.entry.day) }}</span>
                 <span class="tp-chevron" :class="{ open: isNodeOpen(g.round, idx) }">▸</span>
               </div>
-              <div v-show="isNodeOpen(g.round, idx)" class="tp-node-detail">
+              <div v-if="isNodeOpen(g.round, idx)" class="tp-node-detail">
                 <pre v-if="n.entry.params" class="tp-pre sm">{{ n.entry.params }}</pre>
                 <pre v-if="n.entry.result" class="tp-pre sm">{{ n.entry.result }}</pre>
               </div>
@@ -130,7 +130,7 @@
                   <span class="tp-meta tp-meta-sub">{{ n.request?.model || "" }}<template v-if="n.response?.tokenUsage"> · tok {{ n.response.tokenUsage.total }}</template></span>
                 </template>
                 <template v-else>
-                  <span class="tp-badge tag-llm_request">调用</span>
+                  <span class="tp-badge tag-llm_request">调用</span><span v-if="n.response" class="tp-badge" :class="isCallFailed(n) ? 'tag-fail' : 'tag-llm_response'">{{ isCallFailed(n) ? '失败' : '有结果' }}</span><span v-else class="tp-badge tag-fail">无结果</span>
                   <span v-if="n.request" class="tp-meta">{{ n.request.model }} · 工具 {{ n.request.toolsCount ?? 0 }} 个</span>
                   <span v-if="n.response" class="tp-meta">
                     {{ n.response.finishReason }}
@@ -143,7 +143,7 @@
                 <span class="tp-time">{{ fmtTime(n.request?.ts || n.response?.ts || '', n.request?.day || n.response?.day) }}</span>
                 <span class="tp-chevron" :class="{ open: isNodeOpen(g.round, idx) }">▸</span>
               </div>
-              <div v-show="isNodeOpen(g.round, idx)" class="tp-node-detail">
+              <div v-if="isNodeOpen(g.round, idx)" class="tp-node-detail">
                 <!-- #129：工具处理提到最前（先工具，后请求/响应细节） -->
                 <!-- 工具们 -->
                 <div v-for="(t, ti) in n.tools" :key="'t' + ti" class="tp-sub">
@@ -154,6 +154,9 @@
                     <span v-if="t.durationMs != null" class="tp-meta">{{ t.durationMs }}ms</span>
                     <span v-if="t.success === false" class="tp-fail"> · 失败</span>
                   </div>
+                  <pre v-if="t.params" class="tp-pre sm">{{ t.params }}</pre>
+                  <pre v-if="t.result" class="tp-pre sm">{{ t.result }}</pre>
+                </div>
                 <!-- 请求 -->
                 <div v-if="n.request" class="tp-sub">
                   <div class="tp-sub-head"><span class="tp-badge tag-llm_request">请求</span></div>
@@ -196,9 +199,6 @@
                     （本轮无正文输出{{ n.response.toolCallsCount ? `，模型请求调用 ${n.response.toolCallsCount} 个工具` : "" }}）
                   </div>
                 </div>
-                  <pre v-if="t.params" class="tp-pre sm">{{ t.params }}</pre>
-                  <pre v-if="t.result" class="tp-pre sm">{{ t.result }}</pre>
-                </div>
               </div>
             </div>
           </template>
@@ -214,6 +214,9 @@
           </div>
         </div>
       </div>
+      <div v-if="visibleTraceCount < totalRounds" class="tp-loadmore">
+        <button class="tp-btn" @click="loadMoreTrace">加载更多轮次（已显示 {{ visibleTraceCount }} / {{ totalRounds }}）</button>
+      </div>
     </div>
 
       <!-- 跳顶/跳底按钮（§4.13，与对话区一致）：相对 .tp-body-wrap 绝对定位，固定可视不随内容滚动 -->
@@ -225,10 +228,6 @@
       </transition>
     </div>
 
-    <!-- 用量：移出独立标签页、置于轨迹下方，与本会话绑定（用户反馈 2026-09-14） -->
-    <div class="tp-usage">
-      <UsagePanel />
-    </div>
   </div>
 </template>
 
@@ -237,11 +236,12 @@ import { onMounted, ref, computed, reactive, watch, nextTick } from "vue";
 import type { TraceEntry } from "@ai-tool/core";
 import { traceBySession, getTraces, clearTrace, loadTraceRounds, ensureRoundDetail, getRoundHeaders, headerKey, isRoundDetailLoading } from "../composables/traceStore";import type { TraceRoundHeader } from "../composables/traceStore";
 import { useSessionStore } from "../stores/session";
-import { useChatStore } from "../stores/chat";
-import UsagePanel from "./UsagePanel.vue";
+import { useChatStore } from "../stores/chat";
+import { useSettingsStore } from "../stores/settings";
 
 const sessionStore = useSessionStore();
-const chatStore = useChatStore();
+const chatStore = useChatStore();
+const settingsStore = useSettingsStore();
 const kindFilter = ref("all");
 const bodyRef = ref<HTMLElement | null>(null);
 
@@ -313,9 +313,12 @@ const groups = computed<TraceGroup[]>(() => {
   // 明细（nodes）只在已展开/已拉取时由本地缓冲附着。旧实现从明细反推分组，
   // 于是「没加载明细的轮次」在列表里彻底消失——这正是刷新后看不到前几日轨迹的根因。
   const headers = getRoundHeaders(sessionId.value);
+  const visibleHeaders = headers.slice(0, visibleTraceCount.value);
+  const visibleKeys = new Set(visibleHeaders.map((h) => h.key));
   const byKey = new Map<string, TraceEntry[]>();
   for (const e of filteredEntries.value) {
-    const k = headerKey(e);
+    const k = headerKey(e);
+    if (!visibleKeys.has(k)) continue;
     const arr = byKey.get(k);
     if (arr) arr.push(e);
     else byKey.set(k, [e]);
@@ -329,7 +332,7 @@ const groups = computed<TraceGroup[]>(() => {
   };
 
   const out: TraceGroup[] = [];
-  for (const h of headers) {
+  for (const h of visibleHeaders) {
     const count = countOf(h);
     if (count <= 0) continue;
     const entries = byKey.get(h.key) || [];
@@ -372,7 +375,13 @@ const groups = computed<TraceGroup[]>(() => {
   return out;
 });
 
-const groupCount = computed(() => groups.value.length);
+const groupCount = computed(() => groups.value.length);
+const historyTraceLimit = computed(() => settingsStore.settings.historyTraceLimit || 30);
+const totalRounds = computed(() => getRoundHeaders(sessionId.value).length);
+const traceLoadMore = ref(1);
+const visibleTraceCount = computed(() =>
+  Math.min(historyTraceLimit.value * traceLoadMore.value, totalRounds.value),
+);
 
 /** 本会话汇总（§7.4）：轮次 / 工具次数 / token 输入·输出·合计（由各 llm_response 的层1 tokenUsage 累加） */
 const sessionStat = computed(() => {
@@ -424,7 +433,7 @@ function toggleNode(round: number, idx: number) {
 
 /** 展开全部轮次与节点（用户反馈 #5） */
 /** #130：轮内「Agent 执行过程」折叠状态（默认收起；展开全部/收起全部联动） */
-const procExpanded: Record<string, boolean> = {};
+const procExpanded = reactive<Record<string, boolean>>({});
 function procOpen(key: string): boolean {
   // #138b：默认展开（用户反馈工具调用直接可见，不默认收起）；手动收起后按轮记住
   return key in procExpanded ? procExpanded[key] : true;
@@ -458,12 +467,16 @@ function finalAnswerOf(g: TraceGroup): { text: string; ts: string; day?: string 
 }
 
 function expandAll() {
-  // #162：展开全部会一次性懒取所有可见轮的明细（用户显式动作，允许并发拉取）
+  // #201 C：只展开组头、节点保持收起。此前对 267 轮逐个并发懒拉明细 + 展开全部节点，
+  // 一次渲染上千 DOM，点「展开全部」明显卡住；明细改为点具体轮次时按需拉取。
   for (const g of groups.value) {
     groupExpanded[g.key] = true;
     procExpanded[g.key] = true;
-    g.nodes.forEach((_, i) => { nodeExpanded[nodeKey(g.key, i)] = true; });
-    const h = getRoundHeaders(sessionId.value).find((x) => x.key === g.key);
+  }
+  // 仅预取最近 3 轮（用户最可能要看的），其余等点击组头时再拉
+  const headers = getRoundHeaders(sessionId.value);
+  for (const g of groups.value.slice(0, 3)) {
+    const h = headers.find((x) => x.key === g.key);
     if (h) void ensureRoundDetail(sessionId.value, h);
   }
 }
@@ -475,6 +488,14 @@ function collapseAll() {
 }
 
 /** #146：手动刷新当前会话轨迹（重新拉取） */
+let suppressJumpOnLoadMore = false;
+function loadMoreTrace() {
+  // #214：手动/无限滚动加载更老历史轮次时，抑制 groups.length watcher 跳顶
+  suppressJumpOnLoadMore = true;
+  nextTick(() => { suppressJumpOnLoadMore = false; });
+  traceLoadMore.value += 1;
+}
+
 function refreshTrace() {
   if (sessionId.value) loadTraceRounds(sessionId.value);
 }
@@ -540,12 +561,19 @@ function toolToneClass(entry: any): string {
 // 跳顶/跳底（§4.13）
 const showJumpTop = ref(false);
 const showJumpBottom = ref(false);
+const scrollLoadLock = ref(false);
 function onScroll() {
   const el = bodyRef.value;
   if (!el) return;
   const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
   showJumpTop.value = el.scrollTop > 200;
   showJumpBottom.value = distFromBottom > 200;
+  // #211：滚动接近底部自动加载更多轮次（infinite scroll），加锁防连发
+  if (distFromBottom < 120 && visibleTraceCount.value < totalRounds.value && !scrollLoadLock.value) {
+    scrollLoadLock.value = true;
+    loadMoreTrace();
+    setTimeout(() => { scrollLoadLock.value = false; }, 400);
+  }
 }
 function jumpToTop() {
   bodyRef.value?.scrollTo({ top: 0, behavior: "smooth" });
@@ -577,6 +605,11 @@ watch(
   () => groups.value.length,
   (n, o) => {
     if (n > o) {
+      if (suppressJumpOnLoadMore) {
+        // #214：本次 groups 增长来自 loadMoreTrace（加载更老历史轮次），不跳顶，保留滚动位置
+        suppressJumpOnLoadMore = false;
+        return;
+      }
       nextTick(() => jumpToTop());
     }
   },
@@ -661,6 +694,10 @@ void traceBySession;
 .tp-btn:hover {
   color: var(--text-primary);
   border-color: var(--accent);
+}
+.tp-loadmore {
+  text-align: center;
+  padding: 10px 0 4px;
 }
 .tp-legend {
   display: flex;
@@ -966,20 +1003,6 @@ void traceBySession;
 }
 .tp-jump-top { top: 12px; }
 .tp-jump-bottom { bottom: 12px; }
-
-/* 用量区：移出独立标签页、置于轨迹下方，固定高度可滚动，与本会话绑定 */
-.tp-usage {
-  flex-shrink: 0;
-  max-height: 42%;
-  min-height: 0;
-  display: flex;
-  border-top: 1px solid var(--border);
-  background: var(--bg-secondary);
-}
-.tp-usage > * {
-  flex: 1;
-  min-height: 0;
-}
 
 .tp-fade-enter-active, .tp-fade-leave-active { transition: opacity 0.2s; }
 .tp-fade-enter-from, .tp-fade-leave-to { opacity: 0; }

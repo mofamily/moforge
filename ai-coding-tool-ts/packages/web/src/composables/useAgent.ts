@@ -352,6 +352,55 @@ function buildSimpleSummary(assistantId: string): TaskSummary | null {
 function recordSegments(msg: WSMessage, messageId: string) {
   const act = useActivityStore();
   switch (msg.type) {
+    case "trace": {
+      // #208：模型调用结果进对话区执行流。
+      // 此前 trace 事件只 pushTrace 给 TracePanel，recordSegments 完全没接收；
+      // #204 只在 error 分支补一条兜底，正常轮的「调用模型」依旧空白。
+      // agent_trace 实证 llm_request 577 / llm_response 572，响应字段齐全 —— 是展示层缺口。
+      const entry = (msg as any).entry as Record<string, any> | undefined;
+      if (!entry) break;
+      if (entry.kind === "llm_request") {
+        act.upsertMeta(messageId, {
+          kind: "meta",
+          id: `llm:${entry.id || entry.ts || Date.now()}`,
+          tag: "llm",
+          label: "调用模型",
+          target: `${entry.model || "模型"} · 请求已发出`,
+          status: "running",
+        });
+      } else if (entry.kind === "llm_response") {
+        // Agent 循环串行：request → response → tools → 下一次 request，
+        // 因此响应到达时最后一条 running 的 llm: 段就是它对应的请求。
+        const list = act.get(messageId);
+        let idx = -1;
+        for (let i = list.length - 1; i >= 0; i--) {
+          const seg = list[i] as any;
+          if (seg.kind === "meta" && typeof seg.id === "string"
+              && seg.id.startsWith("llm:") && seg.status === "running") {
+            idx = i;
+            break;
+          }
+        }
+        const usage = entry.tokenUsage || {};
+        const bits: string[] = [String(entry.finishReason || "已返回")];
+        if (usage.total) bits.push(`tok ${usage.total}`);
+        if (entry.toolCallsCount) bits.push(`工具调用 ${entry.toolCallsCount}`);
+        if (entry.error) bits.push(`错误 ${String(entry.error).slice(0, 80)}`);
+        else if (entry.completionPreview) bits.push(`正文 ${String(entry.completionPreview).length} 字`);
+        const failed = entry.finishReason === "error" || !!entry.error;
+        const result: any = {
+          kind: "meta",
+          id: idx >= 0 ? (list[idx] as any).id : `llm:orphan:${entry.id || entry.ts || Date.now()}`,
+          tag: "llm",
+          label: "调用模型",
+          target: bits.join(" · "),
+          status: failed ? "error" : "done",
+        };
+        if (idx >= 0) list[idx] = result;
+        else act.upsertMeta(messageId, result);
+      }
+      break;
+    }
     case "injection":
       // #24 运行中实时补充：把「用户中途补充的内容」作为一条元信息段落进执行流，
       // 让对话区可见「这次运行中补了什么」（此前该事件被前端忽略，补充只存在于用户自己的气泡里）。
@@ -512,6 +561,16 @@ function recordSegments(msg: WSMessage, messageId: string) {
         label: msg.type === "task_pause" ? "任务已暂停" : "运行出错",
         target: String(note), status: "error",
       });
+      // #204 F：LLM 调用失败时补一条显式「调用模型」结果段。
+      // agent_trace 里 request/response 其实都已落库且带 error 原文，
+      // 但执行流此前只落「运行出错」一行，用户会误以为模型调用记录没保存。
+      if (msg.type === "error" && /LLM|模型|Model|调用失败|404|401|403|超时|timeout/i.test(String(note))) {
+        act.upsertMeta(messageId, {
+          kind: "meta", id: "llm_call_result", tag: "plan",
+          label: "调用模型",
+          target: "无结果 · " + String(note), status: "error",
+        });
+      }
       break;
     }
     case "subagent_status": {
@@ -1354,6 +1413,8 @@ export function useAgent() {
           timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
           isRunning.value = false;
+          // #216：桌面端窗口不在前台时弹 OS 完成通知（web 无桥即 no-op）
+          window.mofangDesktop?.notifyRunDone();
           currentStreamingAssistantId = null;
           stopElapsedTimer();
           activeToolName.value = "";
@@ -1978,6 +2039,8 @@ export function useAgent() {
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           isRunning.value = false;
+          // #216：桌面端窗口不在前台时弹 OS 完成通知（web 无桥即 no-op）
+          window.mofangDesktop?.notifyRunDone();
           currentStreamingAssistantId = null;
           stopElapsedTimer();
           if (msg.cancelled) chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });

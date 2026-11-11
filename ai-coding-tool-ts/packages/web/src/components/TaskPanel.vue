@@ -1,6 +1,6 @@
 <template>
   <div v-if="taskStore.plan" class="task-panel">
-    <div class="task-header">任务执行<span class="tp-step-count">{{ taskStore.steps.length }} 步 · {{ rootSteps.length }} 组任务</span></div>
+    <div class="task-header">{{ planActive ? "任务执行" : "最近一次任务拆分" }}<span class="tp-step-count">{{ taskStore.steps.length }} 步 · {{ rootSteps.length }} 组任务<template v-if="!planActive"> · {{ planStatusLabel }}</template></span></div>
 
     <div class="task-content">
       <div class="progress-bar">
@@ -85,7 +85,11 @@
     <div class="task-header">任务执行</div>
     <div class="simple-task-card">
       <span class="simple-icon">✓</span>
-      <span class="simple-text">当前任务无需拆解</span>
+      <span class="simple-text">本轮无需拆解</span>
+    </div>
+    <div class="tp-history-hint">
+      本轮由 Agent 直接执行、未生成步骤计划；本会话历史拆分仍保存在数据库。
+      <button class="tp-history-btn" @click="loadHistoryPlan">查看历史计划</button>
     </div>
   </div>
 
@@ -109,6 +113,9 @@ import { computed, reactive } from "vue";
 import { useTaskStore } from "../stores/task";
 import { useAgent } from "../composables/useAgent";
 import { List } from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
+import { chatApi } from "../api/chat";
+import { useSessionStore } from "../stores/session";
 
 /**
  * TaskPanel —— 计划监控面板（侧边栏底部）。
@@ -118,6 +125,40 @@ import { List } from "@element-plus/icons-vue";
  */
 const taskStore = useTaskStore();
 const { planConfirmResponse, isRunning } = useAgent();
+const sessionStore = useSessionStore();
+/** #203 E：区分「本轮正在跑的计划」与「本会话最近一次（已结束）的历史计划」 */
+const planActive = computed(() => taskStore.plan?.status === "running" || taskStore.plan?.status === "pending");
+const planStatusLabel = computed(() => {
+  switch (taskStore.plan?.status) {
+    case "completed": return "已完成";
+    case "cancelled": return "已取消";
+    case "failed": return "失败";
+    default: return taskStore.plan?.status || "已结束";
+  }
+});
+/** #203 E：不刷新页面即可回看本会话历史拆分（接口已返回 35 步 / 7 组） */
+async function loadHistoryPlan() {
+  const sid = sessionStore.activeSessionId;
+  if (!sid) return;
+  try {
+    const snap = await chatApi.getTaskState(sid);
+    if (!snap.plan) { ElMessage.info("该会话暂无历史任务拆分"); return; }
+    taskStore.hydratePlan(
+      { planId: snap.plan.id, status: snap.plan.status },
+      (snap.steps as any[]).map((st: any) => ({
+        id: st.id, title: st.title, description: st.description || "",
+        status: st.status, safety: st.safety, complexity: st.complexity,
+        dependencies: [], detail: st.result_summary || undefined,
+        result: st.result_summary || undefined,
+        parentStepId: st.parent_step_id ?? undefined,
+        depth: st.depth ?? 0, path: st.path ?? "",
+      })),
+      false,
+    );
+  } catch {
+    ElMessage.warning("历史计划加载失败");
+  }
+}
 /** #165：正在运行但还没有 plan = 规划进行中（区别于本轮被判定为简单对话、不会拆步） */
 const planning = computed(() => Boolean(isRunning?.value) && !taskStore.plan);
 const completedCount = computed(() => taskStore.steps.filter((step) => step.status === "completed").length);
@@ -566,4 +607,26 @@ function statusLabel(status: string): string {
   font-weight: 400;
   color: var(--text-muted);
 }
+</style>
+
+<style>
+/* #203 E：历史计划入口说明 */
+.tp-history-hint {
+  padding: 4px 14px 12px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+.tp-history-btn {
+  display: block;
+  margin-top: 8px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.tp-history-btn:hover { border-color: var(--accent); }
 </style>
