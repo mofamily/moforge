@@ -221,25 +221,10 @@ export async function startChatLoop(options: {
       model: currentModel,
       maxTurns: DEFAULT_CONFIG.agent.maxTurns,
       workspacePath,
-      // #171：CLI 没有 interrupt 应答链路（不处理 interrupt 事件、也不调 resolveInterrupt），
-      // 置 false 让授权卡退化为快速拒绝，避免每次都冻结到中断超时（默认 10 分钟）
+      // #171/#177：CLI 无终端交互应答链路（不处理 interrupt 事件、也不调 resolveInterrupt），
+      // 置 interruptCapable:false 让授权卡退化为快速拒绝，避免冻结到中断超时（默认 10 分钟）。
+      // 终端交互应答（readline 作答 + resolveInterrupt）已记为功能事项，待后续实现。
       interruptCapable: false,
-      requestApproval: async (message: string) => {
-        return new Promise<boolean>((resolve) => {
-          process.stdout.write(chalk.yellow(`\n[需要确认] ${message}\n`));
-          process.stdout.write('输入 y 批准，其他任意键拒绝: ');
-/**
- * stdin 数据回调：读取用户输入，y/yes 视为批准，移除监听并 resolve 确认 Promise。
- * @param data 标准输入缓冲区
- */
-          const onData = (data: Buffer) => {
-            const answer = data.toString().trim().toLowerCase();
-            process.stdin.removeListener('data', onData);
-            resolve(answer === 'y' || answer === 'yes');
-          };
-          process.stdin.on('data', onData);
-        });
-      },
       ragService: ragService || undefined,
       sessionId: session.id,
     });
