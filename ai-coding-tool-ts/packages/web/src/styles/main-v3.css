@@ -125,3 +125,26 @@ body {
 [data-theme="light"] .markdown-body {
   color-scheme: light;
 }
+
+/* #13：正文/过程/总结卡代码块语法高亮。markdown-it fence 接 utils/highlight，
+   输出 span.cm|str|num|kw|lit|fn，配色沿用 CodeBlock.vue（Catppuccin），与工具入参/diff 高亮一致。
+   仅作用于 .markdown-body 内的 .code-block，不影响 CodeBlock.vue 自带的 scoped 高亮。 */
+.markdown-body .code-block .kw { color: #cba6f7; }
+.markdown-body .code-block .str { color: #a6e3a1; }
+.markdown-body .code-block .cm { color: #6c7086; font-style: italic; }
+.markdown-body .code-block .num { color: #fab387; }
+.markdown-body .code-block .lit { color: #f38ba8; }
+.markdown-body .code-block .fn { color: #89b4fa; }
+
+/* #13：自建 <details> 折叠块（detailsPlugin 输出 .md-details）。 */
+.markdown-body .md-details {
+  margin: 6px 0;
+  border: 1px solid var(--border, #e4e7ed);
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+.markdown-body .md-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+}

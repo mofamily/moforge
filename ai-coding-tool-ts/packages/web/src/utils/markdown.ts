@@ -1,258 +1,133 @@
 /**
- * 小而美的 Markdown 渲染器（问题2/§4.2）—— 无第三方依赖，覆盖 80% 场景。
+ * Markdown 渲染器（#13 / #172 P2）—— markdown-it 内核。
  *
- * 设计：
- * - 块级分块（code/heading/list/quote/table/hr/paragraph），避免正则回溯爆炸
- * - 行内渲染（粗体/行内代码/链接/删除线/斜体）
- * - 安全：渲染前一律 escapeHtml，链接 href 仅放行 http(s)/mailto，禁止 javascript:/data:
+ * 2026-11-11 由手写正则器换为 markdown-it（项目已有 15.0.2，文件预览 #142 同款内核）。
+ * 换引擎原因：手写器仅覆盖 ~80% 场景——嵌套列表被并进父项、代码块无语法高亮；
+ * markdown-it 提供完整 CommonMark（嵌套列表/表格等），代码块接 utils/highlight 着色。
  *
- * 不上 highlight.js（首版只展示等宽字体 + 边框），后续如需要再引入。
+ * 安全：html:false（模型产出的原始 HTML 一律转义，防脚本注入）；链接经 markdown-it
+ * 默认 validateLink 白名单（拦截 javascript:/data: 等危险协议）；<details>/<summary>
+ * 走自建白名单块规则 detailsPlugin，仅这两个标签可成真实折叠块，其余原始 HTML 仍转义。
+ *
+ * 样式契约：保留手写版的 .code-block / .inline-code / .md-img 类名与元素结构，
+ * 三处消费方（MessageBubbleV2 正文 / AgentActivity 过程 / TaskSummaryCard 总结）的
+ * scoped 样式 + main-v3.css 的 [data-theme] .markdown-body 暗色覆盖全部继续生效，
+ * 不引 github-markdown-css（避免与既有 scoped 样式双重冲突）。
  */
-
-/** 转义 HTML 特殊字符，避免模型输出注入标签 */
-export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-/** Markdown 块级结构类型 */
-export interface MDBlock {
-  type: "code" | "heading" | "list" | "quote" | "table" | "paragraph" | "hr" | "details";
-  lang?: string;
-  level?: number; // heading 1-6
-  ordered?: boolean; // list: true=ol false=ul
-  items?: string[]; // list items (raw inline text)
-  rows?: string[][]; // table rows (first row=header)
-  text: string; // 内部纯文本（已转义）或 code body
-  raw: string; // 原始 markdown
-}
+import MarkdownIt from "markdown-it";
+import type { MarkdownIt as MarkdownItInstance, StateBlock, Token } from "markdown-it";
+import { highlightCode } from "./highlight";
 
 /**
- * 块级分块解析 —— 按行扫描，先切 code fence，再按连续行检测 heading/list/quote/table/hr，剩余归段落。
- * @param src 原始 markdown 文本
- * @returns 块级结构数组
+ * 自建 <details>/<summary> 白名单块规则。html:false 下原始 HTML 会被转义成文本，
+ * 这里把成对的 details 块识别出来，内部按 markdown 递归渲染，输出真实可折叠块。
+ * 按开合计数配对以支持嵌套；无闭合 </details> 时返回 false 交回默认解析（转义成文本），
+ * 不会破坏普通段落。
  */
-export function parseMarkdown(src: string): MDBlock[] {
-  const blocks: MDBlock[] = [];
-  const lines = src.split("\n");
-  let i = 0;
+function detailsPlugin(md: MarkdownItInstance): void {
+  md.block.ruler.before(
+    "paragraph",
+    "details_block",
+    (state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean => {
+      const startPos = state.bMarks[startLine] + state.tShift[startLine];
+      const firstLine = state.src.slice(startPos, state.eMarks[startLine]).trim();
+      if (!/^<details(\s|>|$)/i.test(firstLine)) return false;
+      if (silent) return true;
 
-  while (i < lines.length) {
-    const iStart = i; // 安全阀基准：本次循环若 i 未前进，强制 +1 避免死循环
-    const line = lines[i];
-
-    // 1. code fence: ```lang ... ```
-    const fenceMatch = line.match(/^```(\w*)/);
-    if (fenceMatch) {
-      const lang = fenceMatch[1] || "";
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith("```")) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      i++; // skip closing ```
-      blocks.push({ type: "code", lang, text: escapeHtml(codeLines.join("\n")), raw: line });
-      continue;
-    }
-
-    // 2. heading: # ~ ######
-    const headingMatch = line.match(/^(#{1,6})\s+(.+)/);
-    if (headingMatch) {
-      blocks.push({
-        type: "heading",
-        level: headingMatch[1].length,
-        text: escapeHtml(headingMatch[2].trim()),
-        raw: line,
-      });
-      i++;
-      continue;
-    }
-
-    // 3. hr: --- / *** / ___
-    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
-      blocks.push({ type: "hr", text: "", raw: line });
-      i++;
-      continue;
-    }
-
-    // 4. quote: > ...
-    if (/^>\s?/.test(line)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ""));
-        i++;
-      }
-      blocks.push({ type: "quote", text: escapeHtml(quoteLines.join("\n")), raw: quoteLines.join("\n") });
-      continue;
-    }
-
-    // 5. list: - / * / + / 1.
-    // 注意：捕获组用 .* 而非 .+ —— 允许「marker 后无内容」的行（如裸 "- " / "1. "），
-    // 否则这类行既不被列表分支消费、又被段落分支当块起始排除，会导致 i 不前进而死循环。
-    const ulMatch = line.match(/^[-*+]\s+(.*)/);
-    const olMatch = line.match(/^\d+\.\s+(.*)/);
-    if (ulMatch || olMatch) {
-      const ordered = !!olMatch;
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = ordered ? lines[i].match(/^\d+\.\s+(.*)/) : lines[i].match(/^[-*+]\s+(.*)/);
-        if (m) {
-          items.push(m[1]);
-          i++;
-        } else if (/^\s{2,}\S/.test(lines[i])) {
-          // 缩进续行（子项或续行）—— 首版并入上一项
-          if (items.length) items[items.length - 1] += " " + lines[i].trim();
-          i++;
-        } else {
+      let depth = 0;
+      let nextLine = startLine;
+      let closed = false;
+      for (; nextLine < endLine; nextLine++) {
+        const pos = state.bMarks[nextLine] + state.tShift[nextLine];
+        const text = state.src.slice(pos, state.eMarks[nextLine]);
+        const opens = (text.match(/<details(\s|>)/gi) || []).length;
+        const closes = (text.match(/<\/details>/gi) || []).length;
+        depth += opens - closes;
+        if (depth <= 0 && closes > 0) {
+          closed = true;
           break;
         }
       }
-      blocks.push({ type: "list", ordered, items, text: "", raw: "" });
-      continue;
-    }
+      if (!closed) return false;
 
-    // 6. table: | ... | ... |
-    if (/^\|.+\|/.test(line) && i + 1 < lines.length && /^\|[-:\s|]+\|/.test(lines[i + 1])) {
-      const tableLines: string[][] = [];
-      // header
-      tableLines.push(line.split("|").slice(1, -1).map((c) => c.trim()));
-      i += 2; // skip header + separator
-      while (i < lines.length && /^\|.+\|/.test(lines[i])) {
-        tableLines.push(lines[i].split("|").slice(1, -1).map((c) => c.trim()));
-        i++;
+      const blockStart = state.bMarks[startLine] + state.tShift[startLine];
+      const blockEnd = state.eMarks[nextLine];
+      const full = state.src.slice(blockStart, blockEnd);
+      const inner = full.replace(/^<details[^>]*>/i, "").replace(/<\/details>\s*$/i, "");
+      let summary = "";
+      let body = inner;
+      const sumMatch = inner.match(/<summary>([\s\S]*?)<\/summary>/i);
+      if (sumMatch) {
+        summary = sumMatch[1].trim();
+        body = inner.replace(sumMatch[0], "");
       }
-      blocks.push({ type: "table", rows: tableLines, text: "", raw: "" });
-      continue;
-    }
 
-    // 7. <details>...</details>
-    if (/<details/i.test(line)) {
-      const detailLines: string[] = [];
-      while (i < lines.length && !/<\/details>/i.test(lines[i])) {
-        detailLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length) { detailLines.push(lines[i]); i++; }
-      blocks.push({ type: "details", text: escapeHtml(detailLines.join("\n")), raw: detailLines.join("\n") });
-      continue;
-    }
+      const token = state.push("details_block", "", 0);
+      token.content = body.trim();
+      token.info = summary;
+      token.map = [startLine, nextLine + 1];
+      state.line = nextLine + 1;
+      return true;
+    },
+  );
 
-    // 8. paragraph（连续非空行）
-    if (line.trim() === "") {
-      i++;
-      continue;
-    }
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== "" &&
-      !lines[i].match(/^```/) &&
-      !lines[i].match(/^(#{1,6})\s/) &&
-      !lines[i].match(/^>\s?/) &&
-      !lines[i].match(/^[-*+]\s/) &&
-      !lines[i].match(/^\d+\.\s/) &&
-      !/^\|.+\|/.test(lines[i])
-    ) {
-      paraLines.push(lines[i]);
-      i++;
-    }
-    blocks.push({ type: "paragraph", text: escapeHtml(paraLines.join("\n")), raw: paraLines.join("\n") });
+  md.renderer.rules.details_block = (tokens: Token[], idx: number): string => {
+    const t = tokens[idx];
+    const summary = t.info ? md.renderInline(t.info) : "详情";
+    return `<details class="md-details"><summary>${summary}</summary>${md.render(t.content || "")}</details>`;
+  };
+}
 
-    // 安全阀：任何情况下都保证 i 前进，杜绝个别内容触发的死循环（防御性兜底）
-    if (i === iStart) i++;
+const md = new MarkdownIt({
+  html: false,
+  linkify: true,
+  typographer: true,
+  breaks: true,
+});
+
+md.use(detailsPlugin);
+
+// 代码围栏：接共享 highlightCode 着色，保留 .code-block / language-X 类名契约。
+// token.content 是原始源码（未转义），highlightCode 内部自行转义，避免二次转义。
+md.renderer.rules.fence = (tokens: Token[], idx: number): string => {
+  const token = tokens[idx];
+  const lang = (token.info || "").trim().split(/\s+/)[0].replace(/[^\w-]/g, "");
+  return `<pre class="code-block"><code class="language-${lang}">${highlightCode(token.content, lang)}</code></pre>`;
+};
+
+// 缩进代码块（4 空格）同样着色并保留 .code-block 契约。
+md.renderer.rules.code_block = (tokens: Token[], idx: number): string => {
+  return `<pre class="code-block"><code>${highlightCode(tokens[idx].content, "")}</code></pre>`;
+};
+
+// 行内代码：保留 .inline-code 类名（消费方 scoped 样式据此着色）。
+md.renderer.rules.code_inline = (tokens: Token[], idx: number): string => {
+  return `<code class="inline-code">${md.utils.escapeHtml(tokens[idx].content)}</code>`;
+};
+
+// 图片：自包含渲染（src 已由 markdown-it validateLink 校验，alt 走 renderInlineAsText），
+// 注入 .md-img 类名（消费方据此限宽）。不捕获默认规则，避免依赖其是否存在。
+md.renderer.rules.image = (tokens, idx, options, env, renderer): string => {
+  const token = tokens[idx];
+  const src = String(token.attrGet("src") || "");
+  const alt = renderer.renderInlineAsText(token.children || [], options, env);
+  const title = token.attrGet("title");
+  const titleAttr = title ? ` title="${md.utils.escapeHtml(String(title))}"` : "";
+  return `<img class="md-img" src="${md.utils.escapeHtml(src)}" alt="${md.utils.escapeHtml(alt)}"${titleAttr}>`;
+};
+
+// 链接：link_open 不在 markdown-it 默认 rules 里（走 renderToken 兜底），不能捕获默认函数。
+// 对外链 http(s)/mailto 用 attrSet 注入 target/rel，再走 renderToken（href 已经 validateLink 校验）。
+md.renderer.rules.link_open = (tokens, idx, options, env, renderer): string => {
+  const href = tokens[idx].attrGet("href");
+  if (typeof href === "string" && /^(https?:|mailto:)/i.test(href)) {
+    tokens[idx].attrSet("target", "_blank");
+    tokens[idx].attrSet("rel", "noopener noreferrer");
   }
+  return renderer.renderToken(tokens, idx, options);
+};
 
-  return blocks;
-}
-
-/**
- * 行内渲染 —— 粗体/斜体/行内代码/链接/删除线（在已转义的文本上操作）。
- * @param text 已 escapeHtml 的纯文本
- * @returns HTML 片段
- */
-export function renderInline(text: string): string {
-  let t = text;
-  // 行内代码 `code`
-  t = t.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-  // 粗体 **text**
-  t = t.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-  // 斜体 *text* 或 _text_（避免误匹配粗体后的残留）
-  t = t.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
-  t = t.replace(/_([^_]+)_/g, "<em>$1</em>");
-  // 删除线 ~~text~~
-  t = t.replace(/~~(.+?)~~/g, "<del>$1</del>");
-  // 链接 [text](url) —— href 仅放行 http(s)/mailto，禁止 javascript:/data:
-  t = t.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label: string, url: string) => {
-    const safeUrl = /^(https?:|mailto:)/i.test(url) ? url : "#";
-    return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-  });
-  // 图片 ![alt](url)
-  t = t.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt: string, url: string) => {
-    const safeUrl = /^(https?:|mailto:)/i.test(url) ? url : "#";
-    return `<img src="${safeUrl}" alt="${alt}" class="md-img" />`;
-  });
-  // 换行
-  t = t.replace(/\n/g, "<br>");
-  return t;
-}
-
-/**
- * 将块级结构拼成 HTML 字符串。
- * @param blocks parseMarkdown 的输出
- * @returns 完整 HTML
- */
-export function renderToHtml(blocks: MDBlock[]): string {
-  const parts: string[] = [];
-  for (const b of blocks) {
-    switch (b.type) {
-      case "code":
-        parts.push(`<pre class="code-block"><code class="language-${b.lang || ""}">${b.text}</code></pre>`);
-        break;
-      case "heading":
-        parts.push(`<h${b.level}>${renderInline(b.text)}</h${b.level}>`);
-        break;
-      case "list":
-        if (b.ordered) {
-          parts.push(`<ol>${(b.items || []).map((it) => `<li>${renderInline(escapeHtml(it))}</li>`).join("")}</ol>`);
-        } else {
-          parts.push(`<ul>${(b.items || []).map((it) => `<li>${renderInline(escapeHtml(it))}</li>`).join("")}</ul>`);
-        }
-        break;
-      case "quote":
-        parts.push(`<blockquote>${renderInline(b.text)}</blockquote>`);
-        break;
-      case "table": {
-        const rows = b.rows || [];
-        if (rows.length < 1) break;
-        const header = rows[0].map((c) => `<th>${renderInline(escapeHtml(c))}</th>`).join("");
-        const body = rows
-          .slice(1)
-          .map((r) => `<tr>${r.map((c) => `<td>${renderInline(escapeHtml(c))}</td>`).join("")}</tr>`)
-          .join("");
-        parts.push(`<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`);
-        break;
-      }
-      case "hr":
-        parts.push("<hr />");
-        break;
-      case "details":
-        parts.push(`<details>${b.text}</details>`);
-        break;
-      case "paragraph":
-      default:
-        parts.push(`<p>${renderInline(b.text)}</p>`);
-        break;
-    }
-  }
-  return parts.join("");
-}
-
-/** 一站式：markdown 原文 → HTML */
+/** 一站式：markdown 原文 → 安全 HTML（供正文/过程/总结卡 v-html 渲染）。 */
 export function renderMarkdown(src: string): string {
-  return renderToHtml(parseMarkdown(src || ""));
+  return md.render(src || "");
 }
