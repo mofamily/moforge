@@ -377,6 +377,23 @@ export class RagService {
   }
 
   /**
+   * #191：删除某会话的向量记忆集合。
+   *
+   * 会话删除时必须调用：向量库是按 `sessions_<id>` 独立目录存的，不随 SQLite 会话行一起删，
+   * 否则会留下孤儿集合 —— 磁盘持续增长，且同名会话 id 复用时召回旧内容。
+   *
+   * @param sessionId 会话 ID
+   */
+  async dropSessionCollection(sessionId: string): Promise<void> {
+    if (!sessionId) return;
+    try {
+      await this.cm.drop(`sessions_${sessionId}`);
+    } catch {
+      /* 集合不存在或磁盘清理失败不阻塞会话删除 */
+    }
+  }
+
+  /**
    * 语义检索历史对话：将查询向量化后在会话集合中做 Cosine top-K 召回。
    *
    * 失败安全：集合不存在或创建异常时返回空列表，不阻断主流程。

@@ -63,15 +63,22 @@ export { MainAgent, mainAgent } from "./agent/main-agent";
 // ---- Agent 注册表（§3.1，按目录取 agent，替代散落的 new AgentLoop）----
 export { SingleAgentRegistry } from "./agent/agent-registry";
 export type { AgentRegistry, AgentSpec } from "./agent/agent-registry";
-// ---- 目录级用户画像约定（§3.2/3.3/3.4，B 预留，类型 + 纯函数 + 契约）----
+// ---- 目录级用户画像（§3.2/3.3/3.4；#193 起真实落盘并在会话首轮注入 system prompt）----
 export {
   resolveDirectoryProfilePath,
   emptyDirectoryProfile,
+  loadDirectoryProfile,
+  recordDirectoryRound,
+  renderDirectoryProfileForPrompt,
   syncDirectoryProfileToMainAgent,
 } from "./agent/directory-profile";
-export type { DirectoryProfile, DirectoryProfileRole } from "./agent/directory-profile";
+export type {
+  DirectoryProfile,
+  DirectoryProfileRole,
+  DirectoryRoundFacts,
+} from "./agent/directory-profile";
 export { getSessionManager, normalizeProjectPath } from "./session/session-manager";
-export type { SessionMeta } from "./session/session-manager";
+export type { SessionMeta, OfficialModelMetaInput, ModelMetaRow } from "./session/session-manager";
 export {
   encryptApiKey,
   decryptApiKey,

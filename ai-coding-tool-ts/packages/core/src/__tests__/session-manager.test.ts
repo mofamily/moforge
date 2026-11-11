@@ -161,4 +161,21 @@ describe("SessionManager", () => {
       expect(result).toBeNull();
     });
   });
+
+  describe("deleteSession（#191）", () => {
+    it("只删目标会话，同目录其他会话保留，并清掉该会话的统计", () => {
+      const a = sm.generateId();
+      const b = sm.generateId();
+      sm.saveSession(a, "A", [], "/same/dir", "m");
+      sm.saveSession(b, "B", [], "/same/dir", "m");
+      sm.addUsage(a, "m", 10, 20, 0.01);
+
+      expect(sm.deleteSession(a)).toBe(true);
+
+      expect(sm.getSessionMeta(a)).toBeNull();
+      expect(sm.getSessionMeta(b)?.id).toBe(b);
+      // usage_stats 无外键，必须随 deleteSession 显式清理
+      expect(sm.getSessionTokenStats(a).totalTokens).toBe(0);
+    });
+  });
 });

@@ -27,41 +27,72 @@ import { normalizeProjectPath } from "../session/session-manager";
 /** Agent 注册表抽象：按目录维度管理 AgentLoop 实例的生命周期。 */
 
 /**
- * 单进程内按目录索引的 AgentLoop 注册表实现。
+ * 单进程内按 key 索引的 AgentLoop 注册表实现。
  *
- * 内部以「归一化目录路径」为唯一键，存 { agent, cacheKey }。
- * - 同键 + 同 cacheKey → 直接复用（跨任务/跨会话持续学习）；
- * - 同键 + 异 cacheKey（如切换任务子目录）→ 重建（重新 factory）；
- * - `release(projectPath)` 删除该目录所有缓存实例。
+ * #192 起 key 语义从「目录」改为「会话」：一个会话一个 agent 实例。
+ * 同目录多会话不再共享实例 —— 共享实例在并发时会被 setSessionId 互相清空上下文（串会话），
+ * 加目录锁又会让第二个会话排队。目录级的「持续学习」改由项目画像承担，不再靠共用实例。
+ *
+ * - 同键 + 同 cacheKey → 直接复用；
+ * - 同键 + 异 cacheKey（切换模型/执行模式）→ 重建；
+ * - 超过 maxSize → 淘汰最久未使用且不在运行的实例（运行中的不回收）。
  */
 export class SingleAgentRegistry implements AgentRegistry {
-  /** 归一化目录路径 → { agent, cacheKey } */
+  /** 归一化 key → { agent, cacheKey } */
   private agents = new Map<string, { agent: AgentLoop; cacheKey: string }>();
+  /** key → 最近一次使用时间（LRU 淘汰依据） */
+  private lastUsed = new Map<string, number>();
+  /** 常驻实例上限，可由 AI_TOOL_AGENT_CACHE_SIZE 覆盖（默认 12） */
+  private readonly maxSize: number;
 
-  acquire(projectPath: string, spec: AgentSpec): AgentLoop {
-    const key = normalizeProjectPath(projectPath);
-    const entry = this.agents.get(key);
-    // 缓存命中且配置（含任务子目录）未变 → 复用同一 agent
+  constructor(maxSize?: number) {
+    const fromEnv = Number(process.env.AI_TOOL_AGENT_CACHE_SIZE);
+    const n = maxSize ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 12);
+    this.maxSize = Math.max(1, Math.floor(n));
+  }
+
+  acquire(key: string, spec: AgentSpec): AgentLoop {
+    const k = normalizeProjectPath(key);
+    const entry = this.agents.get(k);
+    // 缓存命中且配置未变 → 复用同一 agent
     if (entry && entry.cacheKey === spec.cacheKey) {
+      this.lastUsed.set(k, Date.now());
       return entry.agent;
     }
-    // 配置变更（如切换任务子目录 workspaceDir）/ 首次创建 → 重建该目录 agent（§2.4）
+    this.evictIfNeeded();
+    // 配置变更 / 首次创建 → 重建
     const agent = spec.factory();
-    this.agents.set(key, { agent, cacheKey: spec.cacheKey });
+    this.agents.set(k, { agent, cacheKey: spec.cacheKey });
+    this.lastUsed.set(k, Date.now());
     return agent;
   }
 
-  get(projectPath?: string): AgentLoop | undefined {
-    return this.agents.get(normalizeProjectPath(projectPath || ""))?.agent;
+  /** 淘汰最久未使用且当前不在运行的实例；全在运行则允许暂时超限 */
+  private evictIfNeeded(): void {
+    if (this.agents.size < this.maxSize) return;
+    const candidates = Array.from(this.agents.keys())
+      .filter((k) => !this.agents.get(k)!.agent.isRunning?.())
+      .sort((a, b) => (this.lastUsed.get(a) ?? 0) - (this.lastUsed.get(b) ?? 0));
+    while (this.agents.size >= this.maxSize && candidates.length > 0) {
+      const victim = candidates.shift()!;
+      this.agents.delete(victim);
+      this.lastUsed.delete(victim);
+    }
   }
 
-  release(projectPath?: string): void {
-    const key = normalizeProjectPath(projectPath || "");
-    if (key) this.agents.delete(key);
+  get(key?: string): AgentLoop | undefined {
+    return this.agents.get(normalizeProjectPath(key || ""))?.agent;
+  }
+
+  release(key?: string): void {
+    const k = normalizeProjectPath(key || "");
+    if (k) {
+      this.agents.delete(k);
+      this.lastUsed.delete(k);
+    }
   }
 
   list(): AgentLoop[] {
     return Array.from(this.agents.values()).map((e) => e.agent);
   }
 }
-

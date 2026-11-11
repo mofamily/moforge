@@ -1,57 +1,46 @@
 /**
- * 目录级用户画像（B 预留，§3.2 / §3.3 / §3.4 v2.1 冻结版）
+ * 目录级用户画像（§3.2 / §3.3 / §3.4）
  *
- * ⚠️ 本模块**本轮只定义约定与契约（类型 + 纯函数 + 注释），不产生任何运行时行为变更**。
- * 真实画像读写与「目录 agent → 总 agent」同步为后续迭代落地，架构在此刻已不锁死单 agent。
+ * #193：从「契约占位」升级为真实实现。
+ * - 存储：`<dataPath>/profiles/<sha1(projectPath)>.json`（写入用户数据目录，不污染项目仓库）；
+ * - 写入：每轮结束由 AgentLoop 从「本轮事实清单」规则化提炼（改动文件类型 → 技术栈，bash 命令 → 常用命令）；
+ * - 注入：会话首次 run() 时把画像注入 system prompt，新会话不必重复学习项目约定；
+ * - 与「会话记忆（sessions_<id>）」「全局用户画像（user_profile）」相互独立。
  *
- * ----------------------------------------------------------------------------
- * §3.2 目录级用户画像（目录 agent 维护）
- * ----------------------------------------------------------------------------
- * 每个目录 agent 维护「目录画像」：该目录下的用户偏好、习惯、行为方式、常用技术栈等。
- * 存储约定：`<projectPath>/.agent/profile.json`（亦可演进为 DB 按 projectPath 分区，
- * 区别于现有 `MainAgent` 用户级单例——后者演进为**总 agent 聚合器**，见 §3.3）。
- *
- * §3.3 总 agent = 用户画像聚合器（不是任务调度器）
- *   数据流（用户设计）：
- *     任务执行 → 目录 agent 学习 → 更新目录画像(.agent/profile.json)
- *              → 同步增量给总 agent → 总 agent 合并 → 全局用户理解越来越清晰
- *   总 agent 不调度任务执行，它是画像聚合/同步中心。
- *   复用现有 `MainAgent` 单例演进为总 agent 聚合器（§决策记录 7），避免重复概念。
- *
- * §3.4 子任务 / 画像同步协议（契约，当前 `subtask_start/end` 仅透传，语义锁定如下）：
- *   - `subtask_start`：目录 agent 向总 agent 提交一次画像增量同步（或未来任务派发）
- *   - `subtask_end`：该同步/子任务完成
- *   - `subtaskId`：同步批次 / 子任务唯一 id
- *   - `parentStepId`：所属目录 agent / 父步骤 id
- *   - `depth`：层级（0=目录 agent→总 agent，1=更深层）
- *   - `name`：agent 角色（如 coder / reviewer / profile-sync）
- *   备选：新增 `profile_sync` 事件类型（更语义化），落地时二选一；契约「目录增量 → 总 agent」现在锁定。
+ * 与 v2.1 冻结设计的差异：原设计把画像写进 `<projectPath>/.agent/profile.json`，
+ * 现改为用户数据目录 —— 不把助手产物写进用户的代码仓库。
  */
-import type { DirectoryProfileRole, DirectoryProfile } from "./directory-profile-types";
-export type { DirectoryProfileRole, DirectoryProfile } from "./directory-profile-types";
+import type { DirectoryProfileRole, DirectoryProfile } from "./directory-profile-types";
+export type { DirectoryProfileRole, DirectoryProfile } from "./directory-profile-types";
 
-import { join } from "path";
+import { createHash } from "crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { basename, join } from "path";
+import { dataPath } from "../config/data-dir";
 import { normalizeProjectPath } from "../session/session-manager";
+import { mainAgent } from "./main-agent";
 
-/** 目录画像的角色统计（可选，用于聚合时去重/权重）。 */
+/** 画像条目上限（超出后保留最近写入） */
+const MAX_ENTRIES = 200;
+/** 单轮最多吸收的命令数 */
+const MAX_COMMANDS_PER_ROUND = 20;
 
-/**
- * 目录级用户画像结构（§3.2）。
- * 当前作为约定类型存在；后续目录 agent 在每次任务结束后把增量写入此结构并落盘 `.agent/profile.json`。
- */
-
-/**
- * 解析目录画像文件路径：`<projectPath>/.agent/profile.json`。
- * 纯路径计算，无副作用（不创建目录/不读盘）。
- */
-export function resolveDirectoryProfilePath(projectPath: string): string {
-  const root = normalizeProjectPath(projectPath) || projectPath;
-  return join(root, ".agent", "profile.json");
+function profileDir(): string {
+  // AI_TOOL_PROFILE_DIR 仅用于测试隔离，生产走用户数据目录
+  return process.env.AI_TOOL_PROFILE_DIR || dataPath("profiles");
 }
 
 /**
- * 构造一个空的目录画像（供目录 agent 首次落地时初始化 `.agent/profile.json`）。
+ * 目录画像文件路径：`<dataPath>/profiles/<sha1(path)>.json`。
+ * 纯路径计算，无副作用（不创建目录/不读盘）。
  */
+export function resolveDirectoryProfilePath(projectPath: string): string {
+  const root = normalizeProjectPath(projectPath) || projectPath || "unknown";
+  const hash = createHash("sha1").update(root.toLowerCase()).digest("hex").slice(0, 16);
+  return join(profileDir(), `${hash}.json`);
+}
+
+/** 构造一个空的目录画像。 */
 export function emptyDirectoryProfile(projectPath: string): DirectoryProfile {
   return {
     projectPath: normalizeProjectPath(projectPath) || projectPath,
@@ -60,16 +49,173 @@ export function emptyDirectoryProfile(projectPath: string): DirectoryProfile {
   };
 }
 
-/**
- * ▶ 预留同步契约（§3.3 / §3.4，本轮不实现，仅定义签名与语义，供后续接入）。
- *
- * 目录 agent 在一次任务结束后调用本函数把本地目录画像增量同步给总 agent（MainAgent 聚合器）。
- * 当前为 NOOP 占位：
- *   - 真实实现应在 `guardedRun` 任务结束处调用 `syncDirectoryProfileToMainAgent(projectPath)`；
- *   - 内部读取 `resolveDirectoryProfilePath(projectPath)` 的本地画像 + 调用 `mainAgent.recordUserBehavior(...)`；
- *   - 同步时机（§决策记录 6）：每次任务结束触发增量同步（亦可扩展为实时）。
- */
-export function syncDirectoryProfileToMainAgent(_projectPath: string): void {
-  // 预留：后续实现见 §3.3 数据流。当前不写盘、不调用 MainAgent，纯契约占位。
+/** 读取目录画像；文件不存在或损坏时返回空画像（不抛错）。 */
+export function loadDirectoryProfile(projectPath: string): DirectoryProfile {
+  const empty = emptyDirectoryProfile(projectPath);
+  try {
+    const file = resolveDirectoryProfilePath(projectPath);
+    if (!existsSync(file)) return empty;
+    const raw = JSON.parse(readFileSync(file, "utf-8")) as Partial<DirectoryProfile>;
+    if (!raw || !Array.isArray(raw.entries)) return empty;
+    return {
+      ...empty,
+      ...raw,
+      entries: raw.entries.filter((e) => e && typeof e.text === "string"),
+      role: { ...empty.role, ...(raw.role || {}) },
+    };
+  } catch {
+    return empty;
+  }
 }
-
+
+function saveDirectoryProfile(profile: DirectoryProfile): void {
+  try {
+    mkdirSync(profileDir(), { recursive: true });
+    writeFileSync(
+      resolveDirectoryProfilePath(profile.projectPath),
+      JSON.stringify(profile, null, 2),
+      "utf-8",
+    );
+  } catch {
+    /* 画像写盘失败不影响主流程 */
+  }
+}
+
+/** 文件扩展名 → 技术栈（覆盖当前项目常见栈） */
+const EXT_TECH: Record<string, string> = {
+  ".java": "Java",
+  ".kt": "Kotlin",
+  ".ts": "TypeScript",
+  ".tsx": "React",
+  ".vue": "Vue",
+  ".js": "JavaScript",
+  ".jsx": "React",
+  ".py": "Python",
+  ".go": "Go",
+  ".rs": "Rust",
+  ".cs": "C#",
+  ".php": "PHP",
+  ".rb": "Ruby",
+  ".sql": "SQL",
+  ".sh": "Shell",
+};
+
+/** 命令特征 → 技术栈 */
+const CMD_TECH: Array<[RegExp, string]> = [
+  [/\bmvn\b|\bgradle\b/i, "Maven/Gradle"],
+  [/\bpnpm\b/i, "pnpm"],
+  [/\bnpm\b/i, "npm"],
+  [/\byarn\b/i, "Yarn"],
+  [/\bpnpm\s+(run\s+)?(dev|build|test)/i, "Node.js"],
+  [/\bpython\b|\bpip\b|\bpytest\b/i, "Python"],
+  [/\bgo\b\s+(test|build|run)/i, "Go"],
+  [/\bcargo\b/i, "Rust"],
+  [/\bdocker\b|\bdocker-compose\b/i, "Docker"],
+];
+
+/** 一轮任务可提炼的事实（由 AgentLoop 的轮末事实清单提供） */
+export interface DirectoryRoundFacts {
+  /** 本轮执行过的命令（bash command 首行） */
+  commands?: string[];
+  /** 本轮改动/读取过的文件路径 */
+  files?: string[];
+}
+
+/**
+ * 记录一轮事实到目录画像（规则化提炼，不额外调用 LLM）。
+ * 条目按 (kind, text) 去重；超过上限时保留最近写入的条目。
+ */
+export function recordDirectoryRound(
+  projectPath: string,
+  facts: DirectoryRoundFacts,
+): DirectoryProfile {
+  const profile = loadDirectoryProfile(projectPath);
+  if (!projectPath) return profile;
+  const now = Date.now();
+  const push = (
+    kind: DirectoryProfile["entries"][number]["kind"],
+    text: string,
+  ): void => {
+    const t = (text || "").trim();
+    if (!t) return;
+    if (profile.entries.some((e) => e.kind === kind && e.text === t)) return;
+    profile.entries.push({ kind, text: t, timestamp: now });
+  };
+
+  for (const file of facts.files || []) {
+    const lower = file.toLowerCase();
+    for (const [ext, tech] of Object.entries(EXT_TECH)) {
+      if (lower.endsWith(ext)) push("tech_stack", tech);
+    }
+  }
+
+  for (const command of (facts.commands || []).slice(0, MAX_COMMANDS_PER_ROUND)) {
+    const firstLine = command.split("\n")[0].trim();
+    if (!firstLine) continue;
+    const short = firstLine.length > 60 ? firstLine.slice(0, 60) + "…" : firstLine;
+    for (const [re, tech] of CMD_TECH) {
+      if (re.test(firstLine)) push("tech_stack", tech);
+    }
+    push("habit", short);
+  }
+
+  if (profile.entries.length > MAX_ENTRIES) {
+    profile.entries = profile.entries.slice(profile.entries.length - MAX_ENTRIES);
+  }
+  const techSet = new Set<string>(profile.role?.techStack || []);
+  for (const e of profile.entries) if (e.kind === "tech_stack") techSet.add(e.text);
+  profile.role = {
+    ...(profile.role || {}),
+    techStack: [...techSet].slice(0, 20),
+    entryCount: profile.entries.length,
+    updatedAt: new Date(now).toISOString(),
+  };
+  saveDirectoryProfile(profile);
+  return profile;
+}
+
+/**
+ * 渲染给 system prompt 的目录画像（长度受限，空画像返回空串）。
+ */
+export function renderDirectoryProfileForPrompt(
+  projectPath: string,
+  maxChars = 1200,
+): string {
+  if (!projectPath) return "";
+  const profile = loadDirectoryProfile(projectPath);
+  if (!profile.entries.length) return "";
+  const tech = profile.role?.techStack || [];
+  const habits = profile.entries
+    .filter((e) => e.kind === "habit")
+    .map((e) => e.text)
+    .slice(-12);
+  const preferences = profile.entries
+    .filter((e) => e.kind === "preference")
+    .map((e) => e.text)
+    .slice(-8);
+  const lines = [
+    `[Project profile — ${basename(normalizeProjectPath(projectPath) || projectPath)}]`,
+  ];
+  if (tech.length) lines.push(`- 技术栈：${tech.join("、")}`);
+  if (habits.length) lines.push(`- 常用命令：${habits.join("；")}`);
+  if (preferences.length) lines.push(`- 偏好：${preferences.join("；")}`);
+  lines.push("以下为历史沉淀的项目约定，仅供参考；与用户当前指令冲突时以当前指令为准。");
+  const text = lines.join("\n");
+  return text.length > maxChars ? text.slice(0, maxChars) + "…" : text;
+}
+
+/**
+ * 把目录画像中的「偏好」增量同步给总 agent（MainAgent 聚合器）。
+ * 技术栈/常用命令属于项目事实，不上升为全局用户偏好。
+ */
+export function syncDirectoryProfileToMainAgent(projectPath: string): void {
+  try {
+    const profile = loadDirectoryProfile(projectPath);
+    for (const entry of profile.entries) {
+      if (entry.kind !== "preference") continue;
+      void mainAgent.recordUserBehavior("preference", entry.text);
+    }
+  } catch {
+    /* best-effort */
+  }
+}

@@ -57,7 +57,8 @@ import { ProjectContextManager, type MofangrcConfig } from "../context/project-c
 import { logOperation, addAllowedCommand, addAllowedPath } from "../security/security-manager";
 import { guardBashCommand } from "../security/bash-path-guard";
 import { WorkspaceAuthorizer } from "../security/workspace-auth";
-import { McpManager } from "../mcp/mcp-manager";
+import { McpManager, getSharedMcpManager } from "../mcp/mcp-manager";
+import { recordDirectoryRound, renderDirectoryProfileForPrompt } from "./directory-profile";
 import { AutoConfirmGate } from "../planning/auto-confirm-gate";
 import {
   resolveToolGate,
@@ -263,6 +264,8 @@ export class AgentLoop {
   private didProduceAction = false;
   /** §S2：用户画像是否已注入 system prompt（仅首轮注入一次，避免重复/膨胀） */
   private profileInjected: boolean = false;
+  /** #193：目录/项目画像是否已注入本次会话的 system prompt */
+  private directoryProfileInjected: boolean = false;
   /** §S2：上次偏好提炼时间戳（频率限制，避免每条消息都烧一次 LLM） */
   private lastProfileDigestAt: number = 0;
   /** 上次已沉淀的用户提问文本（问题6 修复：会话内去重，避免同一条提问被反复写入画像） */
@@ -607,7 +610,9 @@ export class AgentLoop {
 
     // MCP 服务器发现与工具注册
     if (!this.mcpManager) {
-      this.mcpManager = new McpManager();
+      // #192：MCP 是软件级能力 —— 所有 agent 共用同一管理器与同一批子进程，
+      // connectAll 对已连接的 server 幂等跳过；会话之间只是各自把工具定义注册进自己的 registry。
+      this.mcpManager = getSharedMcpManager();
       try {
         const configs = this.mcpManager.loadServerConfigs(this.workspacePath);
         if (configs.size > 0) {
@@ -918,6 +923,10 @@ export class AgentLoop {
         /* 画像检索失败非致命，降级为空上下文继续 */
       }
     }
+
+    // #193：目录/项目画像 —— 该目录历史沉淀的技术栈与常用命令，每个会话注入一次。
+    // 与会话记忆（本会话聊过什么）、全局用户画像（用户偏好）是三个独立层级。
+    this.injectDirectoryProfile();
 
     // 会话记忆检索：在首次对话时注入相关历史轮次
     this.turnCounter++;
@@ -1800,6 +1809,9 @@ export class AgentLoop {
     /** #105：流式回调——LLM 边生成 overview 边把「增量片段」回传，供前端打字机展示。传 null 表示丢弃流式。 */
     onDelta?: (delta: string) => void,
   ): Promise<TaskSummary | null> {
+    // #193：轮末把本轮事实沉淀为目录画像（规则化提炼，不额外调用 LLM）。
+    // 放在最前面，保证纯问答轮也能积累（不依赖 needsLlmSummary）。
+    this.recordDirectoryProfile();
     const userQ = (this.currentUserQuestion || this.lastUserMessage || "").trim();
     // #70（B）：纯问答轮跳过二次 LLM 调用——agent 正文本身就是完整答案。
     // #75：纯问答轮**不再产出报告卡**（返回 null）——此前把正文塞进 overview 产卡，
@@ -1919,6 +1931,43 @@ export class AgentLoop {
       p.path ?? p.file_path ?? p.filePath ?? p.command ?? p.pattern ?? p.query ?? p.url ?? p.cwd;
     if (typeof cand !== "string" || !cand.trim()) return "";
     return this.oneLine(cand.split("\n")[0], 80);
+  }
+
+  /**
+   * #193：把目录/项目画像注入 system prompt（每个会话实例只注入一次）。
+   * 与会话记忆、全局用户画像相互独立；读取或注入失败都不影响主流程。
+   */
+  private injectDirectoryProfile(): void {
+    if (this.directoryProfileInjected) return;
+    this.directoryProfileInjected = true;
+    try {
+      const text = renderDirectoryProfileForPrompt(this.workspacePath);
+      if (!text) return;
+      const sys = this.messages[0];
+      if (sys && typeof sys.content === "string") sys.content += "\n\n" + text;
+    } catch {
+      /* 项目画像读取失败非致命 */
+    }
+  }
+
+  /**
+   * #193：把本轮事实沉淀进目录画像。
+   *
+   * 只取「改动的文件」与「bash 命令」，规则化提炼技术栈/常用命令；不调 LLM、失败不影响主流程。
+   */
+  private recordDirectoryProfile(): void {
+    try {
+      if (!this.workspacePath) return;
+      const commands = this.roundToolFacts
+        .filter((f) => f.toolName === "bash")
+        .map((f) => String((f.request as Record<string, unknown>)?.command ?? ""))
+        .filter((c) => !!c.trim());
+      const files = this.roundFileFacts.map((f) => f.path);
+      if (!commands.length && !files.length) return;
+      recordDirectoryRound(this.workspacePath, { commands, files });
+    } catch {
+      /* 画像沉淀失败不影响主流程 */
+    }
   }
 
   /**
@@ -3416,6 +3465,8 @@ export class AgentLoop {
 
     // 1. 确保初始化（与 run() 共用，见 ensureInitialized）：system prompt + 项目规则 + MCP/RAG 工具 + 历史注入
     await this.ensureInitialized();
+    // #193：计划模式不经过 run() 的注入分支，这里补一次目录画像注入
+    this.injectDirectoryProfile();
 
     // 检索增强（§4.7 G10）：计划执行前注入历史对话 / 跨会话用户画像 / 过往任务，
     // 使 agent 越用越理解用户（executePlan 此前完全不检索，是「不理解用户」的根因）。

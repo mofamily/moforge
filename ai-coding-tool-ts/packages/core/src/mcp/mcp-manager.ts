@@ -134,6 +134,13 @@ export class McpManager {
     const connectPromises: Array<Promise<void>> = [];
 
     for (const [name, cfg] of configs) {
+      // #192：MCP 是「软件级」挂载 —— 已连接的同名 server 直接复用，不再重复 spawn。
+      // 会话级 agent 之后，每个会话都会调一次 connectAll；若不跳过，会重连并泄漏旧子进程。
+      const existing = this.clients.get(name);
+      if (existing?.isConnected()) {
+        connected.push(name);
+        continue;
+      }
       // #176：工作区内声明的 MCP server 默认不启动——克隆一个仓库不该就等于在本机拉起任意进程。
       // 放行方式：全局 config.json 的 mcpTrusted（形如 工作目录::名称 或 *::名称），
       // 或环境变量 AI_TOOL_TRUST_PROJECT_MCP=1（用户明确知道自己要全局信任项目级 MCP）。
@@ -296,4 +303,17 @@ export class McpManager {
       .filter(([, c]) => c.isConnected())
       .map(([n]) => n);
   }
+}
+
+/**
+ * #192：进程级共享的 MCP 管理器。
+ *
+ * MCP 属于「软件级能力」：同一台机器上的多个会话不应各自拉起一套 server 子进程。
+ * 共享实例由 AgentLoop 首次初始化时取用，connectAll 对已连接的 server 幂等跳过。
+ */
+let sharedMcpManager: McpManager | null = null;
+
+export function getSharedMcpManager(): McpManager {
+  if (!sharedMcpManager) sharedMcpManager = new McpManager();
+  return sharedMcpManager;
 }

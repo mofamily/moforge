@@ -70,6 +70,57 @@ interface ConversationRow {
 }
 
 /**
+ * #197：官方模型接口返回的窗口元数据输入（server 侧解析官方 /models 后写入）。
+ * 铁律：所有数值均来自接口原始字段，core 层不做任何按厂商/家族的推断或补默认值。
+ */
+export interface OfficialModelMetaInput {
+  modelId: string;
+  contextWindow: number;
+  maxInputTokens?: number | null;
+  maxOutputTokens?: number | null;
+  maxReasoningTokens?: number | null;
+  reasoningMaxInputTokens?: number | null;
+  reasoningMaxOutputTokens?: number | null;
+  name?: string | null;
+  provider?: string | null;
+  metaJson?: string | null;
+}
+
+/** model_meta 行完整视图：基础窗口 + 6 个官方上下文字段 + 来源快照。 */
+export interface ModelMetaRow {
+  modelId: string;
+  contextWindow: number;
+  maxInputTokens: number | null;
+  maxOutputTokens: number | null;
+  maxReasoningTokens: number | null;
+  reasoningMaxInputTokens: number | null;
+  reasoningMaxOutputTokens: number | null;
+  name: string | null;
+  provider: string | null;
+  metaJson: string | null;
+  source: string;
+  updatedAt: string;
+}
+
+/** DB 下划线列 → 驼峰视图（旧库回填行缺列时为 NULL）。 */
+function mapModelMetaRow(r: any): ModelMetaRow {
+  return {
+    modelId: r.model_id,
+    contextWindow: r.context_window,
+    maxInputTokens: r.max_input_tokens ?? null,
+    maxOutputTokens: r.max_output_tokens ?? null,
+    maxReasoningTokens: r.max_reasoning_tokens ?? null,
+    reasoningMaxInputTokens: r.reasoning_max_input_tokens ?? null,
+    reasoningMaxOutputTokens: r.reasoning_max_output_tokens ?? null,
+    name: r.name ?? null,
+    provider: r.provider ?? null,
+    metaJson: r.meta_json ?? null,
+    source: r.source,
+    updatedAt: r.updated_at,
+  };
+}
+
+/**
  * SQLite 会话管理器
  *
  * 数据库表结构：
@@ -278,6 +329,7 @@ export class SessionManager {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS task_interrupts (
         id TEXT PRIMARY KEY,
+        session_id TEXT,
         plan_id TEXT,
         step_id TEXT,
         type TEXT NOT NULL,
@@ -397,14 +449,22 @@ export class SessionManager {
     // #上下文持久化：会话级「上下文占用快照」（每轮 context_usage 事件下发时 best-effort 落库最近一次）。
     // 打开会话时经 /task-state 回放到前端用量条，修复「切回已完成会话上下文显示 0 / 窗口上限」
     // （此前用量仅靠 WS 实时事件在前端内存累计，刷新/切回即丢）。
-    // #114：模型元数据缓存（model_meta）——「第一次获取到模型配置就落库」：
-    // catalog=本地目录命中后由前端落库 / runtime=provider /v1/models 返回 context_length / override=用户手填。
-    // 前端启动时从本表回灌 runtime 层，修复「运行期窗口仅内存态、刷新即丢、未知模型永远兜底 32000」。
+    // #197：模型窗口元数据「接口唯一权威」——表扩列保存官方接口 6 个上下文字段 +
+    // 名称/厂商/原始 JSON 快照/来源。移除 source 的 CHECK 约束以容纳 official 来源。
+    // catalog/runtime/override 为历史来源，仅作兼容保留；新链路只写 official。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS model_meta (
         model_id TEXT PRIMARY KEY,
         context_window INTEGER NOT NULL,
-        source TEXT NOT NULL CHECK (source IN ('catalog','runtime','override')),
+        max_input_tokens INTEGER,
+        max_output_tokens INTEGER,
+        max_reasoning_tokens INTEGER,
+        reasoning_max_input_tokens INTEGER,
+        reasoning_max_output_tokens INTEGER,
+        name TEXT,
+        provider TEXT,
+        meta_json TEXT,
+        source TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
     `);
@@ -431,6 +491,8 @@ export class SessionManager {
     migrate(15, "good_thoughts", "pinned", `ALTER TABLE good_thoughts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
     // #9 修复：messages 表补 tool_call_id 列，落库 tool 消息的真实工具调用 id，重开会话时才能还原 OpenAI 协议要求的 parent 关联（否则 tool 消息孤儿、400）
     migrate(18, "messages", "tool_call_id", `ALTER TABLE messages ADD COLUMN tool_call_id TEXT`);
+    // #191：中断表补会话维度，删除会话时才能定位 run 模式的中断（无 plan/step 可反查）
+    migrate(19, "task_interrupts", "session_id", `ALTER TABLE task_interrupts ADD COLUMN session_id TEXT`);
 
     // 工具调用独立表演进：task_tool_calls → tool_calls（详见 docs/design/data-storage/tool-calls-persistence-design.md）
     migrateRaw(16, () => {
@@ -459,6 +521,34 @@ export class SessionManager {
         FROM agent_trace a
         WHERE a.kind='tool'
           AND a.session_id IN (SELECT id FROM conversations);
+      `);
+    });
+
+    // #197：旧库 model_meta 带 source CHECK 且缺官方字段列——SQLite 不支持 DROP CONSTRAINT，
+    // 只能 RENAME + 重建 + 回填。新库由上面的 DDL 直接建成新结构，此处按列探测幂等跳过。
+    migrateRaw(20, () => {
+      const cols = this.db.prepare(`PRAGMA table_info(model_meta)`).all() as Array<{ name: string }>;
+      if (cols.some((c) => c.name === "max_input_tokens")) return;
+      this.db.exec(`
+        DROP TABLE IF EXISTS model_meta_legacy_20;
+        ALTER TABLE model_meta RENAME TO model_meta_legacy_20;
+        CREATE TABLE model_meta (
+          model_id TEXT PRIMARY KEY,
+          context_window INTEGER NOT NULL,
+          max_input_tokens INTEGER,
+          max_output_tokens INTEGER,
+          max_reasoning_tokens INTEGER,
+          reasoning_max_input_tokens INTEGER,
+          reasoning_max_output_tokens INTEGER,
+          name TEXT,
+          provider TEXT,
+          meta_json TEXT,
+          source TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO model_meta (model_id, context_window, source, updated_at)
+          SELECT model_id, context_window, source, updated_at FROM model_meta_legacy_20;
+        DROP TABLE model_meta_legacy_20;
       `);
     });
 
@@ -905,6 +995,35 @@ export class SessionManager {
   }
 
   /**
+   * #205：把本轮产生的消息关联到它对应的任务计划。
+   *
+   * 背景：P0-2（2026-07-13）只落地了 messages.plan_id 列 + 迁移 + saveSession/loadSession 映射，
+   * 但 plan 由 TaskPlanner 在 user / assistant 两条消息落库之后才生成，写入侧从未传过 planId，
+   * 导致该列全表 NULL。此处提供「事后单列回填」入口，由 server 在 rawPlan.id 确定后调用。
+   *
+   * 只 UPDATE plan_id 一列，不走 saveSession 全量 upsert —— F6（见 saveSession 注释）已指出
+   * addMessage 与工具回调 updateMessage 存在并发竞态，全量重存会覆盖正在流式写入的 content。
+   * plan_id 沿用既有「可空 + 非外键索引列」语义（见 tool-calls-persistence-design.md），
+   * 直连模式不调用本方法，保持 NULL。
+   *
+   * @param sessionId 会话 id（防止跨会话误改）
+   * @param messageIds 本轮消息 id 列表（通常为 user + assistant 两条）
+   * @param planId 计划 id；传 null 表示清除关联
+   * @returns 实际更新的行数
+   */
+  linkMessagesToPlan(sessionId: string, messageIds: string[], planId: string | null): number {
+    const ids = Array.from(
+      new Set((messageIds || []).filter((x) => typeof x === "string" && x.length > 0)),
+    );
+    if (!sessionId || ids.length === 0) return 0;
+    const placeholders = ids.map(() => "?").join(", ");
+    const result = this.db
+      .prepare(`UPDATE messages SET plan_id = ? WHERE conversation_id = ? AND id IN (${placeholders})`)
+      .run(planId ?? null, sessionId, ...ids);
+    return result.changes;
+  }
+
+  /**
    * 更新会话的任务隔离子目录（层2，§2.3）。
    *
    * 说明（F3 注释修正）：建会话时由 `saveSession(...workspaceDir)` 已落库，guardedRun 并不懒生成子目录
@@ -938,11 +1057,124 @@ export class SessionManager {
   }
 
   /**
-   * 删除会话及其所有消息
+   * #191：删除前预览 —— 统计该会话将被清理的数据量。
+   *
+   * 前端用它告诉用户「删掉哪些、多少条、大概多久、不可恢复」，而不是一句笼统的确认。
+   *
+   * @param id 会话 id
+   */
+  getSessionDataStats(id: string): {
+    messages: number;
+    plans: number;
+    steps: number;
+    toolCalls: number;
+    interrupts: number;
+    traces: number;
+    events: number;
+    activities: number;
+    summaries: number;
+    trustGrants: number;
+    goodThoughts: number;
+    usageRows: number;
+  } {
+    const one = (sql: string, ...params: unknown[]): number => {
+      try {
+        const row = this.db.prepare(sql).get(...params) as { c?: number } | undefined;
+        return Number(row?.c ?? 0);
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      messages: one("SELECT COUNT(*) AS c FROM messages WHERE conversation_id = ?", id),
+      plans: one("SELECT COUNT(*) AS c FROM task_plans WHERE session_id = ?", id),
+      steps: one(
+        `SELECT COUNT(*) AS c FROM task_steps ts
+         JOIN task_plans tp ON tp.id = ts.plan_id
+         WHERE tp.session_id = ?`,
+        id,
+      ),
+      toolCalls: one("SELECT COUNT(*) AS c FROM tool_calls WHERE session_id = ?", id),
+      interrupts: one(
+        `SELECT COUNT(*) AS c FROM task_interrupts
+         WHERE session_id = ?
+            OR plan_id IN (SELECT id FROM task_plans WHERE session_id = ?)
+            OR step_id IN (
+                 SELECT ts.id FROM task_steps ts
+                 JOIN task_plans tp ON tp.id = ts.plan_id
+                 WHERE tp.session_id = ?
+               )`,
+        id,
+        id,
+        id,
+      ),
+      traces: one("SELECT COUNT(*) AS c FROM agent_trace WHERE session_id = ?", id),
+      events: one("SELECT COUNT(*) AS c FROM agent_events WHERE session_id = ?", id),
+      activities: one("SELECT COUNT(*) AS c FROM agent_activity WHERE session_id = ?", id),
+      summaries: one("SELECT COUNT(*) AS c FROM round_summaries WHERE session_id = ?", id),
+      trustGrants: one("SELECT COUNT(*) AS c FROM trust_grants WHERE session_id = ?", id),
+      goodThoughts: one("SELECT COUNT(*) AS c FROM good_thoughts WHERE session_id = ?", id),
+      usageRows: one("SELECT COUNT(*) AS c FROM usage_stats WHERE session_id = ?", id),
+    };
+  }
+
+  /**
+   * 删除会话及其**全部**数据。
+   *
+   * 只有 messages / attachments / task_plans / task_steps / tool_calls 通过外键 CASCADE 挂在
+   * conversations 上；其余会话级表（信任、事件、轨迹、用量、总结、上下文快照）都没有外键，
+   * 必须显式清理 —— 否则删会话后全局统计会永久偏大（#191）。
+   * task_interrupts 连 session_id 都没有，只能按所属计划/步骤反查。
+   *
+   * @param id 会话 id
+   * @returns 是否真的删到了会话行
    */
   deleteSession(id: string): boolean {
-    const result = this.db.prepare("DELETE FROM conversations WHERE id = ?").run(id);
-    return result.changes > 0;
+    const tables = [
+      "trust_grants",
+      "agent_events",
+      "good_thoughts",
+      "usage_stats",
+      "agent_trace",
+      "agent_activity",
+      "round_summaries",
+      "context_usage",
+    ];
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `DELETE FROM task_interrupts
+           WHERE session_id = ?
+              OR plan_id IN (SELECT id FROM task_plans WHERE session_id = ?)
+              OR step_id IN (
+                   SELECT ts.id FROM task_steps ts
+                   JOIN task_plans tp ON tp.id = ts.plan_id
+                   WHERE tp.session_id = ?
+                 )`,
+        )
+        .run(id, id, id);
+      for (const table of tables) {
+        this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
+      }
+      return this.db.prepare("DELETE FROM conversations WHERE id = ?").run(id).changes > 0;
+    });
+    return tx();
+  }
+
+  /**
+   * #191：清理过期的原始事件流。
+   *
+   * agent_events 每个事件写一行且没有保留期，长时间使用会让 sessions.db 持续膨胀。
+   * 只清「原始事件」（思考流重放用）；结构化轨迹 agent_trace 与会话总结不受影响。
+   *
+   * @param retentionDays 保留天数（默认 7）
+   * @returns 清理行数
+   */
+  pruneAgentEvents(retentionDays = 7): number {
+    const days = Math.max(1, Math.floor(retentionDays));
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const res = this.db.prepare("DELETE FROM agent_events WHERE created_at < ?").run(cutoff);
+    return res.changes;
   }
 
   /**
@@ -1383,6 +1615,8 @@ export class SessionManager {
    */
   saveTaskInterrupt(rec: {
     id: string;
+    /** #191：会话 id —— 中断表原先没有会话维度，导致删会话时无法定位（run 模式无 plan/step 可反查） */
+    sessionId?: string;
     planId?: string;
     stepId?: string;
     type: string;
@@ -1396,12 +1630,13 @@ export class SessionManager {
       .prepare(
         `
       INSERT OR REPLACE INTO task_interrupts
-        (id, plan_id, step_id, type, prompt, options_json, allow_custom, mask, risk_level, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        (id, session_id, plan_id, step_id, type, prompt, options_json, allow_custom, mask, risk_level, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
     `,
       )
       .run(
         rec.id,
+        rec.sessionId ?? null,
         rec.planId ?? null,
         rec.stepId ?? null,
         rec.type,
@@ -2405,30 +2640,30 @@ export class SessionManager {
     }
   }
 
-  /** #114：读某模型元数据（无记录返回 null）。model_id 统一小写键。 */
-  getModelMeta(modelId: string): { modelId: string; contextWindow: number; source: string; updatedAt: string } | null {
+  /** #197：读某模型完整元数据（含官方接口字段；无记录返回 null）。model_id 统一小写键。 */
+  getModelMeta(modelId: string): ModelMetaRow | null {
     try {
       if (!modelId) return null;
       const row = this.db
-        .prepare(`SELECT model_id, context_window, source, updated_at FROM model_meta WHERE model_id = ?`)
-        .get(String(modelId).toLowerCase()) as any;
-      if (!row) return null;
-      return { modelId: row.model_id, contextWindow: row.context_window, source: row.source, updatedAt: row.updated_at };
+        .prepare(`SELECT * FROM model_meta WHERE model_id = ?`)
+        .get(String(modelId).trim().toLowerCase()) as any;
+      return row ? mapModelMetaRow(row) : null;
     } catch {
       return null;
     }
   }
 
-  /** #114：Upsert 模型元数据（幂等；contextWindow 必须为正数）。 */
+  /** #114：Upsert 基础窗口（幂等；兼容历史 catalog/runtime/override 调用）。 */
   upsertModelMeta(modelId: string, contextWindow: number, source: "catalog" | "runtime" | "override"): void {
     try {
-      const id = String(modelId || "").toLowerCase();
+      const id = String(modelId || "").trim().toLowerCase();
       if (!id || !(contextWindow > 0)) return;
-      // #115-5：来源优先级护栏（catalog < runtime < override）——低优先级来源不得覆盖高优先级记录。
-      // 防并发竞态：目录命中落库与厂商 /v1/models 返回窗口可能交错到达，catalog 不得冲掉 runtime；手填 override 永远最高。
-      const RANK: Record<string, number> = { catalog: 0, runtime: 1, override: 2 };
+      // 来源优先级护栏：catalog < runtime < official < override。
+      // #197：official 是接口权威值，低优先级来源不得覆盖；override 是用户显式人工裁决，永远最高。
+      const RANK: Record<string, number> = { catalog: 0, runtime: 1, official: 2, override: 3 };
       const existing = this.getModelMeta(id);
       if (existing && RANK[source] < RANK[existing.source]) return;
+      // 只更新 4 列：不抹掉同一行上已落库的官方扩展字段。
       this.db
         .prepare(
           `INSERT INTO model_meta (model_id, context_window, source, updated_at) VALUES (?, ?, ?, ?)
@@ -2440,13 +2675,57 @@ export class SessionManager {
     }
   }
 
-  /** #114：全量列出模型元数据（前端启动回灌 runtime 层用）。 */
-  listModelMeta(): Array<{ modelId: string; contextWindow: number; source: string; updatedAt: string }> {
+  /**
+   * #197：写入官方模型接口元数据快照 —— 窗口数据的唯一权威来源。
+   * 所有字段原样来自接口；任一扩展字段缺失写 NULL，绝不推断/猜测。
+   */
+  upsertOfficialModelMeta(meta: OfficialModelMetaInput): void {
     try {
-      const rows = this.db
-        .prepare(`SELECT model_id, context_window, source, updated_at FROM model_meta ORDER BY model_id`)
-        .all() as any[];
-      return rows.map((r) => ({ modelId: r.model_id, contextWindow: r.context_window, source: r.source, updatedAt: r.updated_at }));
+      const id = String(meta.modelId || "").trim().toLowerCase();
+      const cw = Number(meta.contextWindow);
+      if (!id || !(cw > 0)) return;
+      // 用户手填 override 是显式人工裁决，接口数据不得覆盖。
+      const existing = this.getModelMeta(id);
+      if (existing && existing.source === "override") return;
+      const num = (v?: number | null): number | null =>
+        typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+      this.db
+        .prepare(
+          `INSERT INTO model_meta (
+             model_id, context_window, max_input_tokens, max_output_tokens,
+             max_reasoning_tokens, reasoning_max_input_tokens, reasoning_max_output_tokens,
+             name, provider, meta_json, source, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'official', ?)
+           ON CONFLICT(model_id) DO UPDATE SET
+             context_window = excluded.context_window,
+             max_input_tokens = excluded.max_input_tokens,
+             max_output_tokens = excluded.max_output_tokens,
+             max_reasoning_tokens = excluded.max_reasoning_tokens,
+             reasoning_max_input_tokens = excluded.reasoning_max_input_tokens,
+             reasoning_max_output_tokens = excluded.reasoning_max_output_tokens,
+             name = excluded.name,
+             provider = excluded.provider,
+             meta_json = excluded.meta_json,
+             source = 'official',
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          id, Math.round(cw),
+          num(meta.maxInputTokens), num(meta.maxOutputTokens), num(meta.maxReasoningTokens),
+          num(meta.reasoningMaxInputTokens), num(meta.reasoningMaxOutputTokens),
+          meta.name ?? null, meta.provider ?? null, meta.metaJson ?? null,
+          new Date().toISOString(),
+        );
+    } catch {
+      /* 元数据落库失败不致命 */
+    }
+  }
+
+  /** #197：全量列出模型元数据（前端启动回灌官方接口值用）。 */
+  listModelMeta(): ModelMetaRow[] {
+    try {
+      const rows = this.db.prepare(`SELECT * FROM model_meta ORDER BY model_id`).all() as any[];
+      return rows.map(mapModelMetaRow);
     } catch {
       return [];
     }
