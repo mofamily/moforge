@@ -1,5 +1,5 @@
 /**
- * AI Coding Tool - 浏览器版后端服务器
+ * 墨坊 MoForge - 浏览器版后端服务器
  *
  * 架构:
  *   REST API (Express)   - 会话管理、配置、模型、文件浏览

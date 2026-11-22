@@ -68,7 +68,7 @@ echo.
 echo 选项:
 echo   -p, --provider   LLM 服务商 (qwen^|deepseek^|zhipu)  默认: qwen
 echo   -m, --model      模型名称（不传则使用默认模型）
-echo   -k, --key        API Key（也可通过环境变量设置；注意：-k 会暴露密钥到进程列表/Shell 历史，建议用环境变量 AI_TOOL_API_KEY）
+echo   -k, --key        API Key（也可通过环境变量设置；注意：-k 会暴露密钥到进程列表/Shell 历史，建议用环境变量 MOFANG_API_KEY）
 echo   -h, --help       显示帮助
 echo.
 echo 环境变量:
@@ -97,7 +97,7 @@ if not exist "node_modules" (
 REM 构建参数
 set ARGS=chat -p %PROVIDER%
 if not "%MODEL%"=="" set ARGS=%ARGS% -m %MODEL%
-REM 警告：-k 会暴露密钥到进程列表/Shell 历史，建议改用环境变量 AI_TOOL_API_KEY
+REM 警告：-k 会暴露密钥到进程列表/Shell 历史，建议改用环境变量 MOFANG_API_KEY
 if not "%API_KEY%"=="" set ARGS=%ARGS% -k %API_KEY%
 
 echo ============================================

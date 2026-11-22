@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <!-- 墨坊 · 默认形态（应用图标 / 品牌主视觉）：朱砂底 + 宣纸墨滴，方印孔寓意「器出于墨」 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#AB4A2C"/>
+      <stop offset="1" stop-color="#8C3620"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="21.6" fill="url(#bg)"/>
+  <path fill-rule="evenodd" d="M48 18 C42 32 24 46 24 63 C24 77 34 86 48 86 C62 86 72 77 72 63 C72 46 54 32 48 18 Z M40 57 H56 V72 H40 Z" fill="#F6EFE4"/>
+</svg>

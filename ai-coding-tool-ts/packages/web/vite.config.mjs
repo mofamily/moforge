@@ -67,9 +67,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(__dirname, "index.html"),
-        mainV1: resolve(__dirname, "src/versions/v1/index-v1.html"),
-        mainV2: resolve(__dirname, "src/versions/v2/index-v2.html"),
-        mainV3: resolve(__dirname, "index-v3.html"),
       },
     },
   },

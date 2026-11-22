@@ -9,11 +9,11 @@
     "dev": "concurrently -k -n server,element,electron -c blue,green,yellow \"pnpm run dev:server\" \"pnpm run dev:element\" \"pnpm run dev:electron\"",
     "dev:server": "cross-env PORT=3101 pnpm --filter @ai-tool/web run dev:server",
     "dev:element": "vite --config element/vite.config.ts",
-    "dev:electron": "cross-env MOFANG_DEV_URL=http://localhost:1422 electron .",
+    "dev:electron": "node scripts/dev-electron.mjs",
     "build:core": "pnpm --filter @ai-tool/core run build",
     "build:server": "pnpm --filter @ai-tool/web run build:server",
     "build:element": "vite build --config element/vite.config.ts",
-    "build:main": "tsc -p tsconfig.electron.json",
+    "build:main": "tsc -p tsconfig.electron.json && node -e \"require('fs').writeFileSync('dist-electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2))\"",
     "build": "pnpm run build:core && pnpm run build:server && pnpm run build:element && pnpm run build:main",
     "start": "electron .",
     "dist": "pnpm run build && node scripts/stage.mjs && electron-builder --config electron-builder.yml"

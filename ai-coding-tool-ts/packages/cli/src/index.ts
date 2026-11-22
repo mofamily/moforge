@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * AI Coding Tool - CLI Entry Point
+ * 墨坊 MoForge - CLI Entry Point
  *
  * 命令行入口，使用 Commander.js 解析命令行参数。
  *
@@ -15,7 +15,7 @@
 
 import { Command } from 'commander';
 import { startChatLoop } from './chat-loop';
-import { type LLMProviderName, configStore } from '@ai-tool/core';
+import { type LLMProviderName, brandEnv, configStore } from '@ai-tool/core';
 
 const program = new Command();
 
@@ -29,13 +29,13 @@ program
   .description('启动交互式对话 (REPL)')
   .option('-p, --provider <provider>', 'LLM 服务商 (qwen|deepseek|zhipu|moonshot|openai|ollama|anthropic)')
   .option('-m, --model <model>', '模型名称（不传则使用服务商默认模型）')
-  .option('-k, --key <key>', 'API Key。注意：--key 会把密钥暴露到进程列表与 Shell 历史，建议改用环境变量 AI_TOOL_API_KEY 或交互输入')
+  .option('-k, --key <key>', 'API Key。注意：--key 会把密钥暴露到进程列表与 Shell 历史，建议改用环境变量 MOFANG_API_KEY（旧 AI_TOOL_API_KEY 兼容）或交互输入')
   .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
   .option('--rag', '启用 RAG 语义代码搜索和会话记忆')
   .action(async (options) => {
     // 优先级：命令行参数 > 环境变量 > 配置文件 (~/.mofang/config.json)
     let providerName = (options.provider || null) as LLMProviderName | null;
-    let apiKey = options.key || process.env.AI_TOOL_API_KEY || null;
+    let apiKey = options.key || brandEnv("API_KEY") || null;
     let model = options.model || null;
     let baseURL = options.baseUrl || null;
 

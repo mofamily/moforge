@@ -1,5 +1,5 @@
 {
-  "name": "ai-coding-tool-ts",
+  "name": "mofang",
   "version": "0.1.0",
   "private": true,
   "description": "墨坊 - TypeScript 实现（本地 AI 编程工坊，后续封装 Tauri 桌面应用）",
