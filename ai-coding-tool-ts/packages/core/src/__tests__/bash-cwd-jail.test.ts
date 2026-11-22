@@ -37,7 +37,7 @@ describe("evaluateBashSandbox cwd jail（#169 L0）", () => {
   it("拒绝原因里给出可操作的放行方式", () => {
     const v = run("cd ..");
     expect(v.blockReason).toContain("cwd 越狱被拒绝");
-    expect(v.blockReason).toContain("AI_TOOL_ALLOWED_DIRS");
+    expect(v.blockReason).toContain("MOFANG_ALLOWED_DIRS");
   });
 
   it("网络出口判定未被本轮改动影响", () => {

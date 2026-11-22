@@ -4,7 +4,7 @@
  * 管理多个 MCP 服务器连接，将远程工具代理为 ToolRegistry 兼容的工具定义。
  *
  * 配置来源 (优先级):
- * 1. .aitoolrc 文件中的 # MCP Servers 段
+ * 1. 项目规则文件（.mofangrc 优先，兼容 .aitoolrc/.cursorrules）中的 # MCP Servers 段
  * 2. ~/.mofang/config.json 中的 mcpServers 字段
  *
  * 配置格式:
@@ -15,7 +15,7 @@
  *
  * 用法:
  *   const manager = new McpManager();
- *   await manager.loadFromConfig();              // 从 .aitoolrc 加载
+ *   await manager.loadFromConfig();              // 从项目规则文件加载（.mofangrc 优先）
  *   await manager.connectAll();                  // 连接所有服务器
  *   const tools = manager.getProxyToolDefs();    // 获取代理工具定义
  *   toolRegistry.registerAll(tools);             // 注册到工具系统
@@ -29,6 +29,7 @@ import type { ToolDefinition, McpServerConfig } from "./mcp-types";
 import type { Tool, ToolContext } from "../types";
 import { logOperation } from "../security/security-manager";
 import { dataPath } from "../config/data-dir";
+import { brandEnv } from "../config/env";
 
 /** 代理工具名前缀，避免与内置工具冲突 */
 const PROXY_PREFIX = "mcp_";
@@ -38,14 +39,14 @@ export class McpManager {
   private clients: Map<string, McpClient> = new Map();
 
   /**
-   * 从 .aitoolrc 或 ~/.mofang/config.json 解析 MCP 服务器配置。
+   * 从项目规则文件（.mofangrc 优先，兼容 .aitoolrc/.cursorrules）或 ~/.mofang/config.json 解析 MCP 服务器配置。
    */
   loadServerConfigs(workspacePath?: string): Map<string, McpServerConfig> {
     const configs = new Map<string, McpServerConfig>();
 
-    // 1. 从项目 .aitoolrc 加载（#176：标记来源，默认不自动连接，见 connectAll）
+    // 1. 从项目规则文件加载（.mofangrc 优先；#176：标记来源，默认不自动连接，见 connectAll）
     if (workspacePath) {
-      const ruleFiles = [".aitoolrc", ".cursorrules"];
+      const ruleFiles = [".mofangrc", ".aitoolrc", ".cursorrules"]; // .mofangrc = 新品牌规则文件，最前优先
       for (const file of ruleFiles) {
         try {
           const content = readFileSync(path.join(workspacePath, file), "utf-8");
@@ -81,7 +82,7 @@ export class McpManager {
   }
 
   /**
-   * 解析 .aitoolrc 中的 MCP 服务器配置段。
+   * 解析规则文件中的 MCP 服务器配置段（段格式沿用 .aitoolrc 时代定义，未变）。
    *
    * 格式:
    *   # MCP Servers
@@ -143,12 +144,12 @@ export class McpManager {
       }
       // #176：工作区内声明的 MCP server 默认不启动——克隆一个仓库不该就等于在本机拉起任意进程。
       // 放行方式：全局 config.json 的 mcpTrusted（形如 工作目录::名称 或 *::名称），
-      // 或环境变量 AI_TOOL_TRUST_PROJECT_MCP=1（用户明确知道自己要全局信任项目级 MCP）。
+      // 或环境变量 MOFANG_TRUST_PROJECT_MCP=1（旧 AI_TOOL_TRUST_PROJECT_MCP 兼容；用户明确知道自己要全局信任项目级 MCP）。
       if (cfg.source === "project" && !this.isProjectMcpTrusted(workspacePath, name)) {
         console.error(
           `[MCP] ${name}: 由工作区配置文件声明，默认未启动（#176）。` +
             ` 若为可信项目，请在 config.json 的 mcpTrusted 中加入 ${workspacePath ?? "<工作目录>"}::${name}，` +
-            "或设 AI_TOOL_TRUST_PROJECT_MCP=1。",
+            "或设 MOFANG_TRUST_PROJECT_MCP=1。",
         );
         continue;
       }
@@ -176,7 +177,7 @@ export class McpManager {
    * 信任表读全局 config.json 的 `mcpTrusted: string[]`，条目形如 `G:\proj::filesystem` 或 `*::postgres`。
    */
   isProjectMcpTrusted(workspacePath: string | undefined, name: string): boolean {
-    if (process.env.AI_TOOL_TRUST_PROJECT_MCP === "1") return true;
+    if (brandEnv("TRUST_PROJECT_MCP") === "1") return true;
     try {
       const config = JSON.parse(readFileSync(dataPath("config.json"), "utf-8"));
       const trusted = Array.isArray(config.mcpTrusted) ? (config.mcpTrusted as string[]) : [];
@@ -252,7 +253,14 @@ export class McpManager {
           parameters: {
             type: "object",
             properties: tool.inputSchema?.properties ?? {},
-            required: tool.inputSchema?.required ?? [],
+            // #232 审核修正：MCP server 是第三方进程，其 inputSchema.required 不可信。
+            // - 非数组（如 "required": "cmd"）→ 下游守卫会静默跳过校验，畸形参数直接透传给远端；
+            // - 元素非字符串（如 required: [123]）→ 守卫会生成「参数缺失：123」这种
+            //   莫名其妙文案，且真实缺失的参数反而没被检出。
+            // 这里只保留字符串元素，其余归一化为空数组。
+            required: Array.isArray(tool.inputSchema?.required)
+              ? tool.inputSchema.required.filter((x: unknown): x is string => typeof x === "string")
+              : [],
           } as Record<string, unknown>,
         },
       },

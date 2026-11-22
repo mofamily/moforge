@@ -2,7 +2,7 @@
  * MCP 子进程启动选项（#176）。
  *
  * 动机：旧实现 `spawn(cmd, args, { env: { ...process.env } })` 且不传 cwd ——
- * MCP server 由项目内 `.aitoolrc` / `.cursorrules` 声明即可被自动拉起，
+ * MCP server 由项目规则文件（.mofangrc 优先，兼容 .aitoolrc / .cursorrules）声明即可被自动拉起，
  * 并继承宿主全部环境变量（含可能的凭据），等于一条不受任何围栏约束的任意代码执行通道。
  */
 export interface McpSpawnOptions {

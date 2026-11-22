@@ -7,12 +7,13 @@
  * 且渲染结果能注入 system prompt（长度受限、空画像返回空串）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { brandEnv } from "../config/env";
 import { mkdtempSync, rmSync } from "fs";
 import os from "os";
 import path from "path";
 
 const DIR = mkdtempSync(path.join(os.tmpdir(), "mofang-profile-"));
-process.env.AI_TOOL_PROFILE_DIR = DIR;
+process.env.MOFANG_PROFILE_DIR = DIR;
 
 // 必须在设置 env 之后再 import（模块内 profileDir 每次调用读取 env，安全起见仍后置）
 const {
@@ -21,9 +22,27 @@ const {
   renderDirectoryProfileForPrompt,
 } = await import("../agent/directory-profile");
 
+describe("#225 brandEnv 旧前缀回退", () => {
+  it("MOFANG_* 缺失时回退读 AI_TOOL_*；新名优先", () => {
+    const k1 = "MOFANG_BRANDENV_TEST";
+    const k2 = "AI_TOOL_BRANDENV_TEST";
+    delete process.env[k1];
+    delete process.env[k2];
+    try {
+      process.env[k2] = "legacy";
+      expect(brandEnv("BRANDENV_TEST")).toBe("legacy");
+      process.env[k1] = "next";
+      expect(brandEnv("BRANDENV_TEST")).toBe("next");
+    } finally {
+      delete process.env[k1];
+      delete process.env[k2];
+    }
+  });
+});
+
 describe("#193 目录画像", () => {
   beforeAll(() => {
-    process.env.AI_TOOL_PROFILE_DIR = DIR;
+    process.env.MOFANG_PROFILE_DIR = DIR;
   });
 
   afterAll(() => {
@@ -32,7 +51,7 @@ describe("#193 目录画像", () => {
     } catch {
       /* ignore */
     }
-    delete process.env.AI_TOOL_PROFILE_DIR;
+    delete process.env.MOFANG_PROFILE_DIR;
   });
 
   it("从文件与命令提炼技术栈，重复事实不重复记录", () => {

@@ -63,7 +63,7 @@ export class McpClient {
     const initParams: InitializeParams = {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: { tools: {} },
-      clientInfo: { name: `ai-coding-tool/${this.name}`, version: "0.1.0" },
+      clientInfo: { name: `mofang/${this.name}`, version: "0.1.0" }, // 对外客户端标识：随品牌收口改 mofang（#225）；旧名无持久化依赖，可直接换
     };
 
     const response = await this.transport.request(

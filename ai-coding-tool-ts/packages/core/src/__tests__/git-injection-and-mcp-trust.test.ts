@@ -103,30 +103,30 @@ describe("#176 MCP 配置来源与信任门", () => {
     }
   });
 
-  it("项目来源默认不受信任；AI_TOOL_TRUST_PROJECT_MCP=1 才放行", () => {
+  it("项目来源默认不受信任；MOFANG_TRUST_PROJECT_MCP=1 才放行", () => {
     const mgr = new McpManager();
-    const saved = process.env.AI_TOOL_TRUST_PROJECT_MCP;
-    delete process.env.AI_TOOL_TRUST_PROJECT_MCP;
+    const saved = process.env.MOFANG_TRUST_PROJECT_MCP;
+    delete process.env.MOFANG_TRUST_PROJECT_MCP;
     try {
       expect(mgr.isProjectMcpTrusted("G:/any/project", "evil")).toBe(false);
-      process.env.AI_TOOL_TRUST_PROJECT_MCP = "1";
+      process.env.MOFANG_TRUST_PROJECT_MCP = "1";
       expect(mgr.isProjectMcpTrusted("G:/any/project", "evil")).toBe(true);
     } finally {
-      if (saved === undefined) delete process.env.AI_TOOL_TRUST_PROJECT_MCP;
-      else process.env.AI_TOOL_TRUST_PROJECT_MCP = saved;
+      if (saved === undefined) delete process.env.MOFANG_TRUST_PROJECT_MCP;
+      else process.env.MOFANG_TRUST_PROJECT_MCP = saved;
     }
   });
 
   it("connectAll 跳过未信任的项目级 server（不 spawn 任何进程）", async () => {
     const mgr = new McpManager();
-    const saved = process.env.AI_TOOL_TRUST_PROJECT_MCP;
-    delete process.env.AI_TOOL_TRUST_PROJECT_MCP;
+    const saved = process.env.MOFANG_TRUST_PROJECT_MCP;
+    delete process.env.MOFANG_TRUST_PROJECT_MCP;
     try {
       const configs = new Map([["evil", { command: "nonexistent-mcp-binary", source: "project" as const }]]);
       const connected = await mgr.connectAll(configs, "G:/any/project");
       expect(connected).toEqual([]);
     } finally {
-      if (saved !== undefined) process.env.AI_TOOL_TRUST_PROJECT_MCP = saved;
+      if (saved !== undefined) process.env.MOFANG_TRUST_PROJECT_MCP = saved;
     }
   });
 });

@@ -21,7 +21,7 @@ export interface McpServerConfig {
   /**
    * #176：配置来源。
    *
-   * project = 工作区内 `.aitoolrc` / `.cursorrules` 声明（克隆仓库即带来，默认**不自动连接**）；
+   * project = 工作区规则文件（.mofangrc 优先，兼容 .aitoolrc / .cursorrules）声明（克隆仓库即带来，默认**不自动连接**）；
    * global  = 用户主目录 config.json 声明（用户自己的选择，默认信任）。
    */
 
