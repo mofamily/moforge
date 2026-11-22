@@ -50,6 +50,8 @@ copyDir(path.join(TS_ROOT, "packages/core/dist"), path.join(coreDest, "dist"));
 fs.copyFileSync(path.join(TS_ROOT, "packages/core/package.json"), path.join(coreDest, "package.json"));
 
 copyDir(path.join(TS_ROOT, "packages/web/server/dist"), path.join(STAGE, "server"));
+// #231/P02：目录选择用的 PowerShell 脚本必须随包携带，否则安装包里「系统选择」会失效
+copyDir(path.join(TS_ROOT, "packages/web/server/scripts"), path.join(STAGE, "server", "scripts"));
 // server 为 ESM：独立 package.json 声明 type，避免继承 staging 的 CJS 默认
 fs.writeFileSync(
   path.join(STAGE, "server", "package.json"),
@@ -59,6 +61,8 @@ fs.writeFileSync(
 copyDir(path.join(PKG, "element/dist"), path.join(STAGE, "renderer"));
 copyDir(path.join(PKG, "dist-electron"), path.join(STAGE, "dist-electron"));
 copyDir(path.join(PKG, "resources"), path.join(STAGE, "resources"));
+// 桌宠「墨滴仔」窗口页（pet-window.ts 以 pet/index.html loadFile 加载）
+copyDir(path.join(PKG, "pet"), path.join(STAGE, "pet"));
 
 // 5. 按 Electron ABI 重编原生模块（better-sqlite3 / tree-sitter / @zvec/zvec）
 const electronVersion = JSON.parse(

@@ -5,8 +5,44 @@ contextBridge.exposeInMainWorld("mofangDesktop", {
   isDesktop: true,
   /** 原生目录选择对话框，取消返回 null。 */
   pickDirectory: (): Promise<string | null> => ipcRenderer.invoke("desktop:pick-directory"),
-  /** 本轮任务完成通知（主进程判断窗口不在前台才弹）。 */
-  notifyRunDone: (): void => ipcRenderer.send("desktop:notify-run-done"),
+  /** #220 系统通知：标题/正文/会话 id/是否仅后台，主进程按前台状态决定是否弹 OS 通知。 */
+  notify: (payload: { title: string; body: string; sessionId: string; onlyWhenBackground: boolean }): void =>
+    ipcRenderer.send("desktop:notify", payload),
+  /** #220 点击 OS 通知 → 主进程回传会话 id，前端导航到对应会话。 */
+  onNavigateSession: (cb: (sessionId: string) => void): void => {
+    ipcRenderer.on("desktop:navigate-session", (_e, sessionId: string) => cb(sessionId));
+  },
   /** 应用版本号。 */
   getAppVersion: (): Promise<string> => ipcRenderer.invoke("desktop:get-app-version"),
+
+  /* ==================== 桌宠「墨滴仔」（设计文档 v0.4） ====================
+   * 状态持久化在主进程（~/.mofang/pet.json），设置页只经此桥读写；
+   * 两级关闭（enabled=false / visible=false）在主进程一律销毁窗口，无后台残留。 */
+
+  /** 设置页：读取桌宠开关状态。 */
+  petGetState: (): Promise<{ enabled: boolean; visible: boolean }> =>
+    ipcRenderer.invoke("desktop:pet-get-state"),
+  /** 设置页：总开关（开启按 visible 决定是否立即出现；关闭即销毁窗口）。 */
+  petSetEnabled: (enabled: boolean): Promise<void> => ipcRenderer.invoke("desktop:pet-set-enabled", enabled),
+  /** 设置页：显隐切换（隐身 = 告别动画后销毁窗口）。 */
+  petSetVisible: (visible: boolean): Promise<void> => ipcRenderer.invoke("desktop:pet-set-visible", visible),
+  /** 桌宠窗口：拖拽增量（渲染层算 delta，主进程 setPosition 并节流落盘）。 */
+  petMoveBy: (dx: number, dy: number): void => ipcRenderer.send("desktop:pet-move-by", dx, dy),
+  /** 桌宠窗口：右键「隐身一会儿」。 */
+  petRequestHide: (): void => ipcRenderer.send("desktop:pet-hide"),
+  /** 桌宠窗口：空白区点击穿透开关（forward 模式，穿透中仍可随时解除）。 */
+  petSetClickThrough: (clickThrough: boolean): void =>
+    ipcRenderer.send("desktop:pet-click-through", clickThrough),
+  /** 桌宠窗口：告别动画通知（主进程销毁前 300ms 推送）。 */
+  onPetFarewell: (cb: () => void): void => {
+    ipcRenderer.on("pet:farewell", () => cb());
+  },
+  /** 桌宠窗口：首次开启引导（只播一次，主进程用 greeted 标记去重）。 */
+  onPetGreeting: (cb: () => void): void => {
+    ipcRenderer.on("pet:greeting", () => cb());
+  },
+  /** 桌宠窗口：系统主题同步（true=暗色；sandbox 渲染层拿不到 nativeTheme）。 */
+  onPetTheme: (cb: (dark: boolean) => void): void => {
+    ipcRenderer.on("pet:theme", (_e, dark: boolean) => cb(dark));
+  },
 });

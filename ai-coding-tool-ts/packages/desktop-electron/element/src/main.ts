@@ -1,3 +1,14 @@
 // 创建时间：2026-11-10 01:41:03 · #216 element 套入口：直接执行 web V3 入口（AppV3 + Monaco Worker + ElementPlus）
-// 桌面原生能力（目录对话框/完成通知）由 preload contextBridge 提供，web 源码经 window.mofangDesktop 识别。
+// 桌面原生能力（目录对话框/系统通知）由 preload contextBridge 提供，web 源码经 window.mofangDesktop 识别。
 import "@/main-v3";
+
+// #226（墨桥 E-01）把 preload 静默失效变成可见错误：
+// preload 产物若被输出成 ESM（例如包上被加了 "type":"module"），sandbox 下 Electron 不会执行它，
+// window.mofangDesktop 就是 undefined；而 web 侧全部用可选链兜底，于是表现成
+// 「目录选择/系统通知/通知点击跳转全都没反应」且控制台零报错。桌面入口第一屏先断言一次。
+if (typeof window.mofangDesktop !== "object") {
+  console.error(
+    "[墨坊] preload 未生效：window.mofangDesktop 不存在，原生能力（目录选择/系统通知/通知跳转）将静默失效。" +
+      "请检查 dist-electron/preload.js 是否存在且为 CommonJS 产物（sandbox 下不支持 ESM preload）。",
+  );
+}

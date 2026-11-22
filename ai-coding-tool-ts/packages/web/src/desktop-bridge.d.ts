@@ -7,10 +7,30 @@ declare global {
       isDesktop: boolean;
       /** 原生目录选择对话框，取消返回 null。 */
       pickDirectory(): Promise<string | null>;
-      /** 本轮完成通知（主进程判断窗口不在前台才弹）。 */
-      notifyRunDone(): void;
+      /** #220：弹 OS 系统通知；onlyWhenBackground 的焦点判定在主进程，点击通知导航到 sessionId。 */
+      notify(payload: { title: string; body: string; sessionId: string; onlyWhenBackground: boolean }): void;
+      /** #220：注册「点击 OS 通知」回调（主进程经 IPC 通知前端导航到对应会话）。 */
+      onNavigateSession(cb: (sessionId: string) => void): void;
       /** 应用版本号。 */
       getAppVersion(): Promise<string>;
+      /** 桌宠：读取开关状态（设置页）。 */
+      petGetState(): Promise<{ enabled: boolean; visible: boolean }>;
+      /** 桌宠：总开关（开启按 visible 决定是否立即出现；关闭即销毁窗口）。 */
+      petSetEnabled(enabled: boolean): Promise<void>;
+      /** 桌宠：显隐切换（隐身 = 告别动画后销毁窗口）。 */
+      petSetVisible(visible: boolean): Promise<void>;
+      /** 桌宠窗口：拖拽增量。 */
+      petMoveBy(dx: number, dy: number): void;
+      /** 桌宠窗口：右键「隐身一会儿」。 */
+      petRequestHide(): void;
+      /** 桌宠窗口：空白区点击穿透开关。 */
+      petSetClickThrough(clickThrough: boolean): void;
+      /** 桌宠窗口：告别动画通知。 */
+      onPetFarewell(cb: () => void): void;
+      /** 桌宠窗口：首次开启引导。 */
+      onPetGreeting(cb: () => void): void;
+      /** 桌宠窗口：系统主题同步（true=暗色）。 */
+      onPetTheme(cb: (dark: boolean) => void): void;
     };
   }
 }

@@ -33,7 +33,8 @@ export function startServer(opts: StartOptions): Promise<ServerHandle> {
     ...process.env,
     PORT: "0",
     HOST: "127.0.0.1",
-    AI_TOOL_STATIC_DIR: opts.staticDir,
+    MOFANG_STATIC_DIR: opts.staticDir,
+    AI_TOOL_STATIC_DIR: opts.staticDir, // 旧名兼容：防旧 server dist 未重建时收不到静态目录
   };
 
   return new Promise<ServerHandle>((resolve, reject) => {
