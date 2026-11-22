@@ -1,9 +1,6 @@
 /**
- * 应用入口（V3 终态版）：配置 Monaco Web Worker 环境（供 CodeEditor 复用），
+ * 应用唯一入口（V3 终态版）：配置 Monaco Web Worker 环境（供 CodeEditor 复用），
  * 全量注册 Element Plus（NF-5 UI 框架），挂载 AppV3 三栏布局。
- *
- * 与 V1（main.ts）/ V2（main-v2.ts）一样为独立入口；UI 版本切换通过
- * StatusBar 的「V3 终态」选项整页跳转至 index-v3.html 实现。
  */
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import TsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
@@ -37,9 +34,6 @@ import "element-plus/theme-chalk/dark/css-vars.css";
 import App from "./AppV3.vue";
 import "./styles/main-v3.css";
 import "./styles/element-override.css";
-
-// 标记当前 UI 版本，供 V3 专属 CSS 变量与逻辑识别
-document.documentElement.setAttribute("data-ui-version", "v3");
 
 const app = createApp(App);
 app.use(createPinia());
