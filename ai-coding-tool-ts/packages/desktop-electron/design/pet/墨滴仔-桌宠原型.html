@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>墨滴仔 · 桌宠原型 v0.1</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: #E8E4DA; transition: background .3s; }
+  body.night { background: #14161C; }
+  #stage { position: relative; height: 100vh; user-select: none; }
+  .hint { position: fixed; left: 14px; bottom: 12px; font-size: 12px; color: #8a8578; }
+  body.night .hint { color: #6d7280; }
+  .brand-tag { position: fixed; left: 14px; top: 12px; font-size: 12px; color: #a49e8e; letter-spacing: 1px; }
+  body.night .brand-tag { color: #565c68; }
+
+  /* 工具条 */
+  #toolbar { position: fixed; right: 14px; top: 12px; display: flex; gap: 8px; z-index: 50; }
+  #toolbar button {
+    font: 13px/1 "Microsoft YaHei", sans-serif; padding: 7px 12px; border-radius: 8px; cursor: pointer;
+    background: rgba(255,255,255,.9); border: 1px solid rgba(0,0,0,.12); color: #33302a;
+  }
+  #toolbar button:hover { background: #fff; }
+  body.night #toolbar button { background: rgba(38,42,52,.92); border-color: rgba(255,255,255,.14); color: #d5d8de; }
+  body.night #toolbar button:hover { background: rgba(52,57,70,.95); }
+  #callBtn { display: none; }
+
+  /* 宠物容器 */
+  #petBox { position: absolute; left: 120px; top: 140px; width: 200px; height: 210px; cursor: grab; z-index: 10; }
+  #petBox.dragging { cursor: grabbing; }
+  #petBox.gone { display: none; }
+  #pet { display: block; }
+
+  /* 皮肤变量：日间 = 浓墨身体 + 印朱核心；夜间 = 瓷白身体 + 霓青核心 */
+  #pet { --body:#26241F; --body-hi:#3E3A33; --core:#B03A2A; --eye:#F6EFE4; --pupil:#26241F;
+         --mouth:#F6EFE4; --rim:rgba(0,0,0,.10); }
+  body.night #pet { --body:#EFF5F8; --body-hi:#FFFFFF; --core:#43D9C4; --eye:#26241F; --pupil:#26241F;
+                    --mouth:#26241F; --rim:rgba(255,255,255,.22); }
+
+  /* 动画 */
+  #breathG { transform-box: fill-box; transform-origin: center bottom; animation: breath 2.8s ease-in-out infinite alternate; }
+  @keyframes breath { from { transform: scaleY(1); } to { transform: scaleY(1.028); } }
+  #eyes, #happyEyes { transform-box: fill-box; transform-origin: center; }
+  .blink #eyes { animation: blink .24s ease; }
+  @keyframes blink { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.08); } }
+  #jumpG { transform-box: fill-box; transform-origin: center bottom; }
+  .jump #jumpG { animation: jump .72s cubic-bezier(.3,.6,.3,1); }
+  @keyframes jump {
+    0% { transform: translateY(0) scale(1,1); }
+    16% { transform: translateY(2px) scale(1.09,.9); }
+    48% { transform: translateY(-38px) scale(.94,1.07); }
+    78% { transform: translateY(1px) scale(1.05,.93); }
+    100% { transform: translateY(0) scale(1,1); }
+  }
+  #shadow { transform-box: fill-box; transform-origin: center; }
+  .jump #shadow { animation: shadowJump .72s cubic-bezier(.3,.6,.3,1); }
+  @keyframes shadowJump { 0%,100% { transform: scale(1); opacity: 1; } 48% { transform: scale(.7); opacity: .45; } }
+  #core { animation: pulse 2.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .72; } }
+  .wiggle #jumpG { animation: wiggle .9s ease; }
+  @keyframes wiggle { 0%,100% { transform: rotate(0); } 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
+  .dragging #jumpG { transform: rotate(-4deg); }
+  .bub { transform-box: fill-box; transform-origin: center; animation: bub .9s ease-out forwards; }
+  @keyframes bub { to { transform: translateY(-46px) scale(1.25); opacity: 0; } }
+
+  /* 气泡对话 */
+  #speech {
+    position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%) translateY(6px);
+    max-width: 240px; padding: 8px 12px; border-radius: 10px; font-size: 13px; white-space: nowrap;
+    background: rgba(255,255,255,.96); border: 1px solid rgba(0,0,0,.12); color: #33302a;
+    opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; z-index: 20;
+  }
+  body.night #speech { background: rgba(38,42,52,.96); border-color: rgba(255,255,255,.16); color: #d5d8de; }
+  #speech.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #speech::after {
+    content: ""; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%) rotate(45deg);
+    width: 9px; height: 9px; background: inherit; border-right: 1px solid rgba(0,0,0,.12); border-bottom: 1px solid rgba(0,0,0,.12);
+  }
+  body.night #speech::after { border-color: rgba(255,255,255,.16); }
+
+  /* 右键菜单 */
+  #menu {
+    position: fixed; display: none; min-width: 128px; padding: 4px; border-radius: 10px; z-index: 99;
+    background: rgba(255,255,255,.97); border: 1px solid rgba(0,0,0,.12); box-shadow: 0 6px 24px rgba(0,0,0,.14);
+  }
+  body.night #menu { background: rgba(38,42,52,.97); border-color: rgba(255,255,255,.16); box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+  #menu.on { display: block; }
+  #menu div { padding: 7px 12px; border-radius: 6px; font-size: 13px; color: #33302a; cursor: pointer; }
+  body.night #menu div { color: #d5d8de; }
+  #menu div:hover { background: rgba(176,58,42,.1); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="brand-tag">墨坊 · 墨滴仔（器出于墨）</div>
+  <div class="hint">拖拽移动 · 单击互动 · 右键菜单 · 顶部按钮切换皮肤与桌面背景</div>
+
+  <div id="petBox">
+    <div id="speech"></div>
+    <svg id="pet" viewBox="0 0 200 210" width="200" height="210" aria-label="墨滴仔">
+      <ellipse id="shadow" cx="100" cy="188" rx="30" ry="6" fill="rgba(0,0,0,.16)"/>
+      <g id="jumpG">
+        <g id="breathG">
+          <path id="ahoge" d="M100 34 C100 34 93 25 96 15 C98 8 106 8 107 15 C110 25 100 34 100 34 Z" fill="var(--body-hi)"/>
+          <path d="M100 30 C96 42 82 54 70 68 C58 82 52 96 52 114 C52 150 72 172 100 172 C128 172 148 150 148 114 C148 96 142 82 130 68 C118 54 104 42 100 30 Z"
+                fill="var(--body)" stroke="var(--rim)" stroke-width="2"/>
+          <ellipse cx="78" cy="70" rx="9" ry="15" fill="var(--body-hi)" opacity=".5" transform="rotate(-18 78 70)"/>
+          <circle cx="50" cy="122" r="8" fill="var(--body)"/>
+          <circle cx="150" cy="122" r="8" fill="var(--body)"/>
+          <g id="eyes">
+            <ellipse cx="83" cy="94" rx="8" ry="9.5" fill="var(--eye)"/>
+            <ellipse cx="117" cy="94" rx="8" ry="9.5" fill="var(--eye)"/>
+            <circle cx="85.5" cy="96" r="3.6" fill="var(--pupil)"/>
+            <circle cx="119.5" cy="96" r="3.6" fill="var(--pupil)"/>
+            <circle cx="80" cy="90.5" r="1.8" fill="#FFFFFF"/>
+            <circle cx="114" cy="90.5" r="1.8" fill="#FFFFFF"/>
+          </g>
+          <g id="happyEyes" style="display:none" stroke="var(--eye)" stroke-width="3.4" fill="none" stroke-linecap="round">
+            <path d="M75 95 Q83 87 91 95"/>
+            <path d="M109 95 Q117 87 125 95"/>
+          </g>
+          <path id="mouth" d="M93 111 Q100 117 107 111" fill="none" stroke="var(--mouth)" stroke-width="3" stroke-linecap="round"/>
+          <path id="mouthHappy" style="display:none" d="M92 110 Q100 121 108 110 Z" fill="var(--mouth)"/>
+          <rect id="core" x="84" y="128" width="32" height="30" rx="6" fill="var(--core)"/>
+          <rect x="90" y="134" width="20" height="18" rx="3" fill="#FFFFFF" opacity=".22"/>
+        </g>
+      </g>
+      <g id="fx"></g>
+    </svg>
+  </div>
+
+  <div id="toolbar">
+    <button id="callBtn">呼唤墨滴仔</button>
+    <button id="skinBtn">夜间皮肤</button>
+    <button id="wallBtn">深色桌面</button>
+  </div>
+
+  <div id="menu">
+    <div data-act="hide">隐身一会儿</div>
+    <div data-act="greet">打个招呼</div>
+    <div data-act="skin">换个皮肤</div>
+    <div data-act="about">关于墨滴仔</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var petBox = document.getElementById('petBox');
+  var pet = document.getElementById('pet');
+  var fx = document.getElementById('fx');
+  var speech = document.getElementById('speech');
+  var menu = document.getElementById('menu');
+  var skinBtn = document.getElementById('skinBtn');
+  var wallBtn = document.getElementById('wallBtn');
+  var callBtn = document.getElementById('callBtn');
+  var stage = document.getElementById('stage');
+  var sayTimer = null;
+
+  function say(text, ms) {
+    speech.textContent = text;
+    speech.classList.add('on');
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(function () { speech.classList.remove('on'); }, ms || 2200);
+  }
+
+  function happy(on) {
+    document.getElementById('eyes').style.display = on ? 'none' : '';
+    document.getElementById('happyEyes').style.display = on ? '' : 'none';
+    document.getElementById('mouth').style.display = on ? 'none' : '';
+    document.getElementById('mouthHappy').style.display = on ? '' : 'none';
+  }
+
+  function bubble() {
+    var c = document.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', 74 + Math.random() * 52);
+    c.setAttribute('cy', 118 + Math.random() * 22);
+    c.setAttribute('r', 4 + Math.random() * 7);
+    c.setAttribute('fill', 'var(--core)');
+    c.setAttribute('opacity', '.5');
+    c.classList.add('bub');
+    fx.appendChild(c);
+    c.addEventListener('animationend', function () { c.remove(); });
+  }
+
+  function react(text) {
+    pet.classList.remove('jump');
+    void pet.getBoundingClientRect().width;
+    pet.classList.add('jump');
+    happy(true);
+    for (var i = 0; i < 5; i++) setTimeout(bubble, i * 70);
+    if (text) say(text);
+  }
+
+  pet.addEventListener('animationend', function (e) {
+    if (e.animationName === 'jump') { pet.classList.remove('jump'); happy(false); }
+    if (e.animationName === 'wiggle') pet.classList.remove('wiggle');
+  });
+
+  // 眨眼 + 待机扭动
+  setInterval(function () {
+    if (Math.random() < .65) {
+      pet.classList.add('blink');
+      setTimeout(function () { pet.classList.remove('blink'); }, 260);
+    }
+  }, 3800);
+  setInterval(function () {
+    if (!pet.classList.contains('jump') && Math.random() < .4) pet.classList.add('wiggle');
+  }, 7000);
+
+  // 拖拽（区分点击与拖拽）
+  var drag = null;
+  petBox.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    petBox.setPointerCapture(e.pointerId);
+    drag = { sx: e.clientX, sy: e.clientY, ox: petBox.offsetLeft, oy: petBox.offsetTop, moved: false };
+  });
+  petBox.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) > 6) {
+      drag.moved = true;
+      petBox.classList.add('dragging');
+    }
+    if (drag.moved) {
+      var r = stage.getBoundingClientRect();
+      petBox.style.left = Math.min(Math.max(0, drag.ox + dx), r.width - 200) + 'px';
+      petBox.style.top = Math.min(Math.max(0, drag.oy + dy), r.height - 210) + 'px';
+      speech.classList.remove('on');
+    }
+  });
+  petBox.addEventListener('pointerup', function () {
+    if (drag && !drag.moved) react();
+    petBox.classList.remove('dragging');
+    drag = null;
+  });
+
+  // 右键菜单
+  petBox.addEventListener('contextmenu', function (e) {
+    e.preventDefault();
+    menu.style.left = Math.min(e.clientX, window.innerWidth - 150) + 'px';
+    menu.style.top = Math.min(e.clientY, window.innerHeight - 160) + 'px';
+    menu.classList.add('on');
+  });
+  document.addEventListener('click', function () { menu.classList.remove('on'); });
+  menu.addEventListener('click', function (e) {
+    var act = e.target.dataset.act;
+    if (!act) return;
+    menu.classList.remove('on');
+    if (act === 'hide') { petBox.classList.add('gone'); callBtn.style.display = ''; }
+    if (act === 'greet') { petBox.classList.remove('gone'); react('你好呀，我是墨滴仔！'); }
+    if (act === 'skin') toggleSkin();
+    if (act === 'about') say('器出于墨 —— 我是墨坊家的墨滴仔！', 3200);
+  });
+  callBtn.addEventListener('click', function () {
+    petBox.classList.remove('gone');
+    callBtn.style.display = 'none';
+    react('我回来啦！');
+  });
+
+  // 皮肤 / 桌面背景切换
+  function toggleSkin() {
+    var night = document.body.classList.toggle('night');
+    skinBtn.textContent = night ? '日间皮肤' : '夜间皮肤';
+    wallBtn.textContent = night ? '浅色桌面' : '深色桌面';
+    if (night !== document.body.classList.contains('night-wall')) syncWall(night);
+  }
+  function syncWall(night) {
+    document.body.classList.toggle('night-wall', night);
+    wallBtn.textContent = night ? '浅色桌面' : '深色桌面';
+  }
+  skinBtn.addEventListener('click', toggleSkin);
+  wallBtn.addEventListener('click', function () {
+    var dark = !document.body.classList.contains('night-wall');
+    syncWall(dark);
+    skinBtn.textContent = dark ? '日间皮肤' : '夜间皮肤';
+  });
+
+  // 开场问好
+  setTimeout(function () { say('嗨，我是墨滴仔，点点我试试！', 3000); }, 600);
+})();
+</script>
+</body>
+</html>
