@@ -12,15 +12,11 @@
         {{ sysPicking ? "等待选择…" : "📂 系统选择" }}
       </el-button>
       <el-button @click="toggleBrowser">{{ showBrowser ? "收起" : "浏览" }}</el-button>
-      <el-button @click="toggleNewDir" title="在当前目录下新建子目录">+ 新建</el-button>
     </div>
 
-    <!-- 新建目录内联输入 -->
-    <div v-if="showNewDir" class="newdir-row">
-      <el-input v-model="newDirName" placeholder="目录名（字母数字下划线短横线）" size="small" @keyup.enter="createDir" />
-      <el-button size="small" type="primary" @click="createDir">确定</el-button>
-      <el-button size="small" @click="showNewDir = false">取消</el-button>
-    </div>
+    <!-- #230：移除应用内「+ 新建」。系统目录对话框自带「新建文件夹」按钮
+         （system.ts 的 ShowNewFolderButton=true），能力完全覆盖；且 /mkdir 强制要求
+         workspaceId，「新建任务」时还没有会话 → 该按钮在核心场景必然失败。 -->
 
     <!-- 目录浏览面板 -->
     <div v-if="showBrowser" class="browser">
@@ -62,13 +58,16 @@
 import { ref, computed, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useProjectStore } from "../stores/project";
+import { useSessionStore } from "../stores/session";
 import { getAuthHeaders } from "../api/auth";
 
 /**
  * DirectoryBrowser —— 可复用的本地目录选择器。
  *
- * 功能：目录浏览（.. 返回、点击进入子目录）、收藏目录、新建目录，
+ * 功能：目录浏览（.. 返回、点击进入子目录）、收藏目录、系统选择，
  * 并将选中的目录路径通过 v-model 同步给父组件。
+ * #230：应用内「新建目录」已移除——系统对话框自带新建文件夹，且 /mkdir 依赖
+ * 尚未存在的会话 workspaceId，在新建任务场景必失败。
  *
  * 提取自 CreateTaskModal，供 WorkspacePicker / CreateTaskModal 复用，
  * 避免两套目录选择逻辑重复漂移。
@@ -76,6 +75,12 @@ import { getAuthHeaders } from "../api/auth";
 const props = defineProps<{
   modelValue: string;
 }>();
+
+/** #230：目录浏览/新建目录必须带 workspaceId，否则后端无法定位工作区边界（曾误报「无法访问该目录」）。 */
+const sessionStore = useSessionStore();
+function workspaceId(): string | undefined {
+  return sessionStore.activeSessionId || undefined;
+}
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
@@ -140,8 +145,6 @@ const browserParent = ref<string | null>(null);
 const browserDirs = ref<{ name: string; path: string }[]>([]);
 const browserError = ref("");
 
-const showNewDir = ref(false);
-const newDirName = ref("");
 // #50 防御：localStorage 可能被手动改坏（非法 JSON），JSON.parse 抛错会阻塞整个组件挂载
 const favorites = ref<string[]>((() => {
   try {
@@ -164,39 +167,6 @@ watch(
   { immediate: true }
 );
 
-function toggleNewDir() {
-  showNewDir.value = !showNewDir.value;
-  if (showNewDir.value) showBrowser.value = true;
-}
-
-async function createDir() {
-  const dirName = newDirName.value.trim();
-  if (!dirName || !/^[a-zA-Z0-9_-]+$/.test(dirName)) {
-    ElMessage.warning("目录名仅允许字母、数字、下划线、短横线");
-    return;
-  }
-  try {
-    const res = await fetch("/api/project/mkdir", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: browserCurrent.value, name: dirName }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      ElMessage.success(`已创建目录：${dirName}`);
-      newDirName.value = "";
-      showNewDir.value = false;
-      await loadDirs(browserCurrent.value);
-      selectDir(data.path);
-    } else {
-      const err = await res.json().catch(() => ({}));
-      ElMessage.error(err.error || "创建目录失败");
-    }
-  } catch {
-    ElMessage.error("创建目录失败");
-  }
-}
-
 function toggleFavorite() {
   const cur = browserCurrent.value;
   if (isFavorite.value) {
@@ -216,7 +186,10 @@ async function loadDirs(dirPath: string) {
   browserLoading.value = true;
   browserError.value = "";
   try {
-    const res = await fetch(`/api/project/dirs?path=${encodeURIComponent(dirPath)}`, {
+    const wid = workspaceId();
+    const qs = new URLSearchParams({ path: dirPath });
+    if (wid) qs.set("workspaceId", wid);
+    const res = await fetch(`/api/project/dirs?${qs.toString()}`, {
       headers: { ...getAuthHeaders() },
     });
     if (res.ok) {
@@ -227,7 +200,10 @@ async function loadDirs(dirPath: string) {
       // 后端 readdirSync 失败时 exists=false（如目录不存在/无权限），前端据此提示「无法访问该目录」
       browserError.value = data.exists === false ? "无法访问该目录" : "";
     } else {
-      browserError.value = "无法访问该目录";
+      // #230：透出服务端真实原因（如「未找到该目录所属的工作区」）；
+      // 目录存在但缺 workspaceId 时，笼统的「无法访问该目录」属误报。
+      const err = await res.json().catch(() => ({}));
+      browserError.value = err.error || "无法访问该目录";
       browserDirs.value = [];
     }
   } catch {
@@ -292,10 +268,6 @@ function selectDir(dirPath: string) {
   display: flex;
   gap: 6px;
   align-items: center;
-  min-width: 0;
-}
-.newdir-row .el-input {
-  flex: 1 1 auto;
   min-width: 0;
 }
 .browser {

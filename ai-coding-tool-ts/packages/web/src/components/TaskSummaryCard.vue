@@ -45,16 +45,26 @@
       <span v-if="summary.stats.skipped" class="stat-skip">跳过 {{ summary.stats.skipped }}</span>
     </div>
 
+    <!-- #233：明细（严重/完成/建议）默认收起。
+         用户诉求：卡片顶部已有 LLM 归纳的结论（overview）与统计，「知道总结结果就够了」，
+         具体明细（失败命令原文、大段核查结论、表格）默认铺开会把结论淹没、页面极长；
+         需要时点开即可。**「待你决策」不收起** —— 那是需要用户响应的动作，必须一眼可见。 -->
     <div v-if="summary.sections && summary.sections.length" class="tsc-sections">
-      <div
-        v-for="(sec, i) in summary.sections"
-        :key="i"
-        class="tsc-section"
-        :class="`sev-${sec.severity}`"
-      >
-        <div class="tsc-sec-title">{{ severityLabel(sec.severity) }} · {{ sec.title }}</div>
-        <div class="tsc-sec-detail markdown-body" v-html="md(sec.detail)" />
-      </div>
+      <button class="tsc-sec-toggle" @click="sectionsOpen = !sectionsOpen">
+        <span class="tsc-sec-caret">{{ sectionsOpen ? "▾" : "▸" }}</span>
+        <span>{{ sectionsOpen ? "收起明细" : `展开明细（${summary.sections.length} 项）` }}</span>
+      </button>
+      <template v-if="sectionsOpen">
+        <div
+          v-for="(sec, i) in summary.sections"
+          :key="i"
+          class="tsc-section"
+          :class="`sev-${sec.severity}`"
+        >
+          <div class="tsc-sec-title">{{ severityLabel(sec.severity) }} · {{ sec.title }}</div>
+          <div class="tsc-sec-detail markdown-body" v-html="md(sec.detail)" />
+        </div>
+      </template>
     </div>
 
     <div v-if="summary.decisions && summary.decisions.length" class="tsc-decisions">
@@ -69,7 +79,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { TaskSummary } from "@ai-tool/core";
 import { renderMarkdown } from "../utils/markdown";
 
@@ -81,6 +91,9 @@ import { renderMarkdown } from "../utils/markdown";
 const props = withDefaults(defineProps<{ summary: TaskSummary; pending?: boolean }>(), {
   pending: false,
 });
+
+/** #233：明细区默认收起（结论直接可见，明细点开看）。 */
+const sectionsOpen = ref(false);
 
 const goalAchieved = computed(() => !/未完全达成/.test(props.summary.overview));
 /** #41-问题1：生成中时用 pending 外观（不被 overview 为空误判为「已完成」） */
@@ -255,6 +268,26 @@ function severityLabel(sev: string): string {
   gap: 6px;
   padding: 4px 12px 12px;
 }
+/* #233：明细默认收起时的展开按钮 */
+.tsc-sec-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  margin: 2px 0;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: none;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.tsc-sec-toggle:hover {
+  color: var(--accent, #409eff);
+  border-color: var(--accent, #409eff);
+}
+.tsc-sec-caret { font-size: 10px; line-height: 1; }
 .tsc-section {
   border-left: 3px solid var(--text-muted);
   padding: 4px 8px;

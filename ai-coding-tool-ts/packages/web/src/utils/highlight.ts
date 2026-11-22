@@ -1,5 +1,5 @@
 /**
- * 纯前端零依赖语法高亮（单遍 tokenizer）—— 从 CodeBlock.vue 抽出共享（#76）。
+ * 纯前端零依赖语法高亮（单遍 tokenizer）—— #76 抽出的共享工具。
  *
  * 相比早期「逐类正则 replace」的实现，这里用一条组合正则一次扫描，按 comment → string →
  * number → keyword → 函数名 的优先级切分，避免了「字符串/注释里的关键字被误高亮」以及
@@ -7,7 +7,7 @@
  * 常见语法：行注释(// 和 #)、块注释、单/双/反引号字符串、数字、关键字、布尔/null、函数调用名。
  *
  * 输出为带 <span class="cm|str|num|kw|lit|fn"> 的 HTML 字符串（已转义），供 v-html 渲染。
- * 调用方需自备对应 CSS 类（CodeBlock.vue / AgentActivity.vue 均有）。
+ * 调用方需自备对应 CSS 类（AgentActivity.vue scoped 样式 / main-v3.css 的 .markdown-body .code-block）。
  */
 
 /** 将 HTML 特殊字符转义，避免注入 */

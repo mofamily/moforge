@@ -55,6 +55,7 @@ import { computed, ref } from "vue";
 import ToolCallCard from "./ToolCallCardV2.vue";
 import type { ChatMessage } from "../types/chat";
 import { renderMarkdown } from "../utils/markdown";
+import { splitThinkTags } from "../utils/thinkTags";
 
 /**
  * MessageBubbleV2 —— V2 版单条消息气泡组件。
@@ -78,13 +79,71 @@ const props = defineProps<{
  * 替换原 4 个正则，支持标题/列表/引用/表格/链接/图片/删除线/代码块，
  * 渲染前已 escapeHtml + 链接白名单（仅 http(s)/mailto），防 XSS。
  */
-const renderedContent = computed(() => renderMarkdown(props.msg.content || ""));
+/**
+ * #231/P13：模型有时会把「规划 JSON / 工具入参」当成正文吐出（截图 #10 那种
+ * "index"/"description"/"subSteps" 原文）。直接进 markdown 渲染就是一屏花括号，
+ * 既难读又让人误以为程序出错。这里在**展示层**做一次可读化：
+ * 仅当整段内容是 JSON 且命中规划/工具入参特征字段时，转成「结构化草案」列表；
+ * 普通正文（含正常代码块里的 JSON）完全不受影响。
+ */
+function prettifyStructuredJson(raw: string): string {
+  const text = (raw || "").trim();
+  // #232 审核修正：旧正则 `/[]}]$/` 中的 `[]` 被 JS 解析成**空字符类**（永不匹配），
+  // 于是 `!/[]}]$/.test(text)` 恒为 true → 本函数恒 `return raw`，
+  // #231/P13「JSON 正文可读化」其实从未生效，用户仍看到一屏花括号。
+  // 正确写法是 `/[\]}]/`（字符类内转义 `]`）。
+  if (text.length < 20 || !/^[[{]/.test(text) || !/[\]}]$/.test(text)) return raw;
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return raw; }
+  const rows: any[] = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" ? [parsed] : []);
+  if (!rows.length) return raw;
+  const isStructured = rows.every((r) => r && typeof r === "object"
+    && ("description" in r || "subSteps" in r || "expectedOutcome" in r || "toolName" in r));
+  if (!isStructured) return raw;
+  const lines = ["**结构化草案**（模型输出了 JSON，已转为人话列表；原始 JSON 见下方代码块）", ""];
+  for (const r of rows) {
+    const idx = r.index != null ? `第 ${r.index} 项` : "条目";
+    lines.push(`- **${idx}**：${String(r.description || r.name || r.title || "（无描述）").replace(/\s+/g, " ")}`);
+    // #232 审核修正：补上 toolName —— 「模型吐了工具入参」这个原始场景里，
+    // 用户恰恰需要看到是哪个工具、带了什么参数。
+    if (r.toolName) lines.push(`  - 工具：${String(r.toolName)}`);
+    if (r.expectedOutcome) lines.push(`  - 预期：${String(r.expectedOutcome).replace(/\s+/g, " ").slice(0, 200)}`);
+    if (r.safety) lines.push(`  - 安全等级：${String(r.safety)}`);
+    if (Array.isArray(r.subSteps)) lines.push(`  - 子步骤 ${r.subSteps.length} 个`);
+  }
+  // #232 审核修正：旧实现用摘要**替换**原文，却宣称「原文未丢失」——实际 toolName / params /
+  // index 等字段全部消失。这里把原文一并保留（用代码块，markdown 渲染器 html:false 也安全）。
+  lines.push("");
+  lines.push("**原始 JSON**：");
+  lines.push("");
+  lines.push("```json");
+  lines.push(text);
+  lines.push("```");
+  return lines.join("\n");
+}
 
-/** §H2：聚合本消息累积的推理流文本，提供折叠展示 */
-const thinkingOpen = ref(true);
-const thinkingText = computed(() =>
-  props.msg.thinking && props.msg.thinking.length ? props.msg.thinking.join("") : ""
+/**
+ * #233：正文里可能夹带 `<think>…</think>`（部分模型不走 reasoning_content 通道，
+ * 直接把思考塞进 content）。core 已在流式层拆分（新消息不会再有），
+ * 但历史消息已落库 —— 这里在展示层再剥一次，让老会话立刻恢复正常渲染。
+ */
+const thinkSplit = computed(() => splitThinkTags(props.msg.content || ""));
+
+const renderedContent = computed(() =>
+  renderMarkdown(prettifyStructuredJson(thinkSplit.value.body)),
 );
+
+/**
+ * §H2：聚合本消息累积的推理流文本，提供折叠展示。
+ * #233：并入从正文里剥离出的 `<think>` 段 —— 历史消息没有 reasoning_content 流，
+ * 思考内容只存在于正文的标签里，不并入的话「思考过程」区块不会出现。
+ */
+const thinkingOpen = ref(true);
+const thinkingText = computed(() => {
+  const fromStream = props.msg.thinking && props.msg.thinking.length ? props.msg.thinking.join("") : "";
+  const fromTag = thinkSplit.value.thinks.join("\n\n");
+  return [fromStream, fromTag].filter(Boolean).join("\n\n");
+});
 const thinkingChars = computed(() => thinkingText.value.length);
 
 /** 归一化用户消息的多模态附件，供气泡内渲染缩略图：优先用已落盘的 attachments.url，回退到当轮内存态 images.dataUrl。 */

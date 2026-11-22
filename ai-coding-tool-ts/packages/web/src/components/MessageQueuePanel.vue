@@ -1,82 +1,85 @@
 <template>
-  <div v-show="shouldShow" class="mq-panel" :class="{ collapsed: collapsed, empty: !hasItems }">
-    <div class="mq-head" @click="collapsed = !collapsed">
-      <span class="mq-title">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h13l-3-3M3 12h9l-3-3M3 17h5l-3-3"/></svg>
-        待发送队列
-        <span class="mq-count">{{ list.length }}</span>
-        <span class="mq-srv" title="服务端队列策略（§3.1，仅作用于服务端安全网队列，不影响本前端待发送缓冲）">服务端 · {{ serverPolicyLabel }}<template v-if="serverDepth > 0"> · 排队 {{ serverDepth }}</template></span>
-      </span>
-      <span class="mq-meta">
-        <!-- #52：原生 select 弹出列表是浏览器默认样式，与整体 UI 割裂 → 换 element-plus el-select -->
-        <el-select
-          class="mq-policy"
-          :model-value="serverPolicy"
-          size="small"
-          placement="bottom-end"
-          title="服务端队列策略（仅作用于服务端安全网队列；前端待发送队列永不丢弃，故『满丢最早/满则拒绝』只影响服务端，不影响你的输入）"
-          @update:model-value="onPolicyChange"
-        >
-          <el-option label="FIFO" value="serial" />
-          <el-option label="满丢最早" value="drop_oldest" />
-          <el-option label="按优先级" value="priority" />
-          <el-option label="满则拒绝" value="reject" />
-        </el-select>
-        <button class="mq-clear" title="清空队列（前端 + 服务端）" @click.stop="clearAll">清空</button>
-        <svg class="mq-chevron" :class="{ up: !collapsed }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-      </span>
-    </div>
-
-    <div v-show="!collapsed && list.length" class="mq-body">
-      <div v-for="(q, i) in list" :key="q.id" class="mq-item" :class="{ sending: q.status === 'sending', prio: (q.priority ?? 0) > 0 }">
-        <div class="mq-index">{{ i + 1 }}</div>
-        <!-- #54：原生 textarea → element-plus el-input（textarea 形态） -->
-        <el-input
-          class="mq-text"
-          type="textarea"
-          :rows="1"
-          :model-value="q.content"
-          placeholder="编辑后自动重新入队…"
-          @update:model-value="(v) => onEdit(q.id, String(v ?? ''))"
-        />
-        <div class="mq-actions">
-          <button class="mq-act prio" :class="{ on: (q.priority ?? 0) > 0 }" title="标记/取消高优先级（仅影响发送顺序，不丢弃消息）" @click="togglePrio(q.id)">⚑</button>
-          <button class="mq-act" title="上移" :disabled="i === 0" @click="move(q.id, -1)">↑</button>
-          <button class="mq-act" title="下移" :disabled="i === list.length - 1" @click="move(q.id, 1)">↓</button>
-          <button class="mq-act send" title="立即发送（空闲直接发 / 运行中插队队首）" @click="$emit('sendNow', q.id)">发送</button>
-          <button class="mq-act del" title="删除" @click="remove(q.id)">✕</button>
-        </div>
+  <div class="mq-root">
+    <div v-if="hasItems || policyOpen" class="mq-panel">
+      <div class="mq-head" @click="collapsed = !collapsed">
+        <span class="mq-title">
+          待发消息
+          <span class="mq-count">{{ list.length }}</span>
+          <span v-if="failedCount" class="mq-failed-count">{{ failedCount }} 条失败</span>
+          <span class="mq-srv" title="服务端队列策略（安全网队列，不影响你的输入）">服务端 · {{ serverPolicyLabel }}<template v-if="serverDepth > 0"> · 排队 {{ serverDepth }}</template></span>
+        </span>
+        <span class="mq-meta" @click.stop>
+          <el-select
+            class="mq-policy"
+            :model-value="serverPolicy"
+            size="small"
+            placement="bottom-end"
+            title="服务端队列策略（仅作用于服务端安全网队列；前端待发消息永不丢弃）"
+            @update:model-value="onPolicyChange"
+          >
+            <el-option label="FIFO" value="serial" />
+            <el-option label="满丢最早" value="drop_oldest" />
+            <el-option label="按优先级" value="priority" />
+            <el-option label="满则拒绝" value="reject" />
+          </el-select>
+          <button v-if="hasItems" class="mq-clear" title="清空待发消息（前端 + 服务端）" @click.stop="clearAll">清空</button>
+          <button v-if="failedCount" class="mq-clear" title="清除所有失败项" @click.stop="clearFailed">清除失败</button>
+          <button v-if="policyOpen && !hasItems" class="mq-clear" @click.stop="policyOpen = false">收起</button>
+          <svg class="mq-chevron" :class="{ up: !collapsed }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" @click.stop="collapsed = !collapsed"><polyline points="6 9 12 15 18 9"/></svg>
+        </span>
       </div>
-      <div class="mq-hint">运行中发送的消息会进队列，当前任务完成后按此顺序自动补发；「发送」可指定某条优先。标记 ⚑ 高优先级的消息会排到最前（非破坏性，绝不丢弃）。</div>
-    </div>
 
-    <div v-show="!collapsed && list.length === 0" class="mq-empty">
-      前端待发送队列为空。可在此预设<b>服务端队列策略</b>（仅作用于服务端安全网队列，你的输入永不丢弃）；当前策略：{{ serverPolicyLabel }}。
+      <div v-show="!collapsed && hasItems" class="mq-body">
+        <div v-for="(q, i) in list" :key="q.id" class="mq-item" :class="itemClass(q)">
+          <div class="mq-index">{{ i + 1 }}</div>
+          <el-input
+            class="mq-text"
+            type="textarea"
+            :rows="1"
+            :model-value="q.content"
+            placeholder="编辑后自动重新入队…"
+            @update:model-value="(v) => onEdit(q.id, v)"
+          />
+          <div v-if="isFailed(q)" class="mq-fail">发送失败：{{ failText(q) }} · 点「重试」重新发送，或删除该条</div>
+          <div class="mq-actions">
+            <button v-if="isFailed(q)" class="mq-act retry" title="清除失败标记并重新发送" @click="emitRetry(q.id)">重试</button>
+            <button class="mq-act prio" :class="{ on: (q.priority ?? 0) > 0 }" title="标记/取消高优先级" @click="togglePrio(q.id)">⚑</button>
+            <button class="mq-act" title="上移" :disabled="i === 0" @click="move(q.id, -1)">↑</button>
+            <button class="mq-act" title="下移" :disabled="i === list.length - 1" @click="move(q.id, 1)">↓</button>
+            <button class="mq-act send" title="立即发送" @click="emitSendNow(q.id)">发送</button>
+            <button class="mq-act del" title="删除" @click="remove(q.id)">✕</button>
+          </div>
+        </div>
+        <div class="mq-hint">运行中发送的消息会进队列，当前任务完成后按此顺序自动补发；失败消息会明确标出，不会被静默丢弃或卡住后续消息。点击标题栏可收起。</div>
+      </div>
+
+      <div v-show="!collapsed && !hasItems" class="mq-empty">
+        当前没有待发消息。这里可预设<b>服务端队列策略</b>（仅作用于服务端安全网队列，你的输入永不丢弃）；当前策略：{{ serverPolicyLabel }}。
+      </div>
     </div>
+    <button v-else class="mq-entry" title="预设服务端队列策略" @click="policyOpen = true">发送策略</button>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useMessageQueueStore } from "../stores/messageQueue";
 
 const props = defineProps<{ sessionId: string }>();
-const emit = defineEmits<{ sendNow: [id: string] }>();
+const emit = defineEmits<{ sendNow: [id: string]; retry: [id: string] }>();
 
 const queueStore = useMessageQueueStore();
-const collapsed = ref(true);
+/** #219：队列为空时整体不渲染，只留「发送策略」入口，避免空队列面板常驻造成误解。 */
+const policyOpen = ref(false);
+/** #219：有排队消息时可收起（#219 复核修复：上一版把折叠能力整段删掉，消息多时会挡住对话区）。 */
+const collapsed = ref(false);
 
 const list = computed(() => queueStore.items(props.sessionId));
-/** 按需展示：队列为空且未手动展开时整体隐藏；有排队消息时自动展开（用户反馈：不该一直展示空面板） */
 const hasItems = computed(() => list.value.length > 0);
-const shouldShow = computed(() => hasItems.value || !collapsed.value);
+const failedCount = computed(() => list.value.filter((q) => q.status === "failed").length);
 watch(hasItems, (n) => { if (n) collapsed.value = false; });
 
-/** §3.1：当前会话生效的服务端队列策略（由 task-state 初始化 / queue_state 实时更新） */
 const serverPolicy = computed(() => queueStore.queuePolicies[props.sessionId] || "serial");
-/** §3.1：服务端排队深度（正常流程前端预缓冲故多为 0，仅作安全网可见性） */
 const serverDepth = computed(() => queueStore.queueDepths[props.sessionId] || 0);
-/** 策略值 → 简短中文标签 */
 const serverPolicyLabel = computed(() => {
   switch (serverPolicy.value) {
     case "drop_oldest": return "满丢最早";
@@ -85,35 +88,39 @@ const serverPolicyLabel = computed(() => {
     default: return "FIFO";
   }
 });
-/** 切换服务端队列策略（el-select 值类型宽松，统一归一为字符串） */
+
+function emitRetry(id: string) { emit("retry", id); }
+function emitSendNow(id: string) { emit("sendNow", id); }
+function isFailed(q: { status: string }) { return q.status === "failed"; }
+function itemClass(q: { status: string; priority?: number }) {
+  return {
+    failed: q.status === "failed",
+    sending: q.status === "sending",
+    prio: (q.priority ?? 0) > 0,
+  };
+}
+function failText(q: { failReason?: string }) { return q.failReason || "未知原因"; }
+
 function onPolicyChange(v: unknown) {
   if (v == null) return;
   queueStore.applyServerPolicy(props.sessionId, String(v));
 }
-
-/** 就地编辑：直接写回 store（状态回到 queued，即「编辑后重新入队」）；#54 el-input 直传字符串 */
-function onEdit(id: string, value: string) {
-  queueStore.edit(props.sessionId, id, value);
+function onEdit(id: string, value: unknown) {
+  queueStore.edit(props.sessionId, id, String(value ?? ""));
 }
-/** §3.1：切换某条消息的前端高优先级（非破坏性，仅改变出队顺序；0/1 二值） */
 function togglePrio(id: string) {
   const q = list.value.find((x) => x.id === id);
   const cur = q?.priority ?? 0;
   queueStore.setPriority(props.sessionId, id, cur > 0 ? 0 : 1);
 }
-function move(id: string, dir: -1 | 1) {
-  queueStore.move(props.sessionId, id, dir);
-}
-function remove(id: string) {
-  queueStore.remove(props.sessionId, id);
-}
+function move(id: string, dir: -1 | 1) { queueStore.move(props.sessionId, id, dir); }
+function remove(id: string) { queueStore.remove(props.sessionId, id); }
+function clearFailed() { queueStore.clearFailed(props.sessionId); }
 function clearAll() {
-  // 同时清空前端待发送队列与服务端安全网队列（不中断在途任务）
   queueStore.clear(props.sessionId);
   queueStore.clearServerQueue(props.sessionId);
 }
 </script>
-
 <style scoped>
 .mq-panel {
   width: 100%;
@@ -277,4 +284,14 @@ function clearAll() {
   border-color: rgba(249, 226, 175, 0.5);
   background: rgba(249, 226, 175, 0.14);
 }
+.mq-entry {
+  display: inline-block; margin: 0 0 6px; padding: 2px 8px; font-size: 11px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.mq-entry:hover { border-color: var(--accent); color: var(--accent); }
+.mq-item.failed { border-color: var(--danger, #f38ba8); }
+.mq-fail { font-size: 11px; color: var(--danger, #f38ba8); line-height: 1.5; margin: 4px 0; }
+.mq-act.retry { color: var(--danger, #f38ba8); }
+.mq-failed-count { font-size: 10px; color: var(--danger, #f38ba8); margin-left: 4px; }
 </style>

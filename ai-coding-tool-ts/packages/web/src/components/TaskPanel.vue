@@ -121,7 +121,7 @@ import { useSessionStore } from "../stores/session";
  * TaskPanel —— 计划监控面板（侧边栏底部）。
  * 职责：仅展示当前任务的「顶层拆分任务列表」（粗粒度），含进度条与步骤统计；
  * 暂停/计划确认横幅与 G4 结构化总结卡片保留。详细的每个步骤（思考/工具调用/响应）
- * 由对话区 TaskCard 承载，右栏不再重复展开（用户反馈：右栏只展示大体列表）。
+ * 由对话区执行过程（ChatPanelV3 内联的 AgentActivity）承载，右栏不再重复展开（用户反馈：右栏只展示大体列表）。
  */
 const taskStore = useTaskStore();
 const { planConfirmResponse, isRunning } = useAgent();

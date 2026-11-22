@@ -64,11 +64,16 @@
 
         <div v-if="!chatStore.messages.length && !agent.isRunning.value" class="cp-empty">
           <div class="cp-empty-logo">
-            <svg width="56" height="56" viewBox="0 0 64 64" fill="none">
-              <circle cx="32" cy="32" r="28" fill="var(--bg-input)" />
-              <rect x="16" y="20" width="32" height="28" rx="5" fill="var(--accent)" />
-              <circle cx="44" cy="28" r="5" fill="#16161e" />
-              <circle cx="44" cy="39" r="5" fill="#16161e" />
+            <!-- 品牌视觉规范 §2：朱砂底 + 宣纸墨滴（方印孔） -->
+            <svg width="56" height="56" viewBox="0 0 96 96" role="img" aria-label="墨坊">
+              <defs>
+                <linearGradient id="emptyBg" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#AB4A2C" />
+                  <stop offset="1" stop-color="#8C3620" />
+                </linearGradient>
+              </defs>
+              <rect width="96" height="96" rx="21.6" fill="url(#emptyBg)" />
+              <path fill-rule="evenodd" d="M48 18 C42 32 24 46 24 63 C24 77 34 86 48 86 C62 86 72 77 72 63 C72 46 54 32 48 18 Z M40 57 H56 V72 H40 Z" fill="#F6EFE4" />
             </svg>
           </div>
           <h2 class="cp-empty-title">开始与 {{ BRAND.name }} 对话</h2>
@@ -134,7 +139,6 @@
                 :process-collapsed="hasProcess(m.id) && !!collapsedFlows[m.id]"
                 :segments="activity.get(m.id)"
                 :streaming="m.streaming"
-                :has-summary-card="!!taskStore.roundSummaries.get(m.id)"
               />
             </template>
             <MessageBubbleV2 v-else :msg="cleanMsg(m)" :active-tool-calls="[]" />
@@ -207,6 +211,7 @@
       v-if="sessionStore.activeSessionId" v-show="!traceViewOpen"
       :session-id="sessionStore.activeSessionId"
       @send-now="(id: string) => agent.sendNow(id)"
+      @retry="(id: string) => agent.retryQueueItem(id)"
     />
     <div v-show="!traceViewOpen" class="cp-input" :class="{ 'is-streaming': agent.isRunning.value }">
       <TaskInputCard
@@ -216,14 +221,11 @@
         :workspace-readonly="!!projectStore.rootPath"
         :running="agent.isRunning.value"
         placeholder="描述你的需求，Enter 发送，Shift+Enter 换行"
-        @send="(c: string, imgs?: ImgArr) => onSend(c, imgs)"
+        @send="(c: string, imgs?: ImgArr, extra?: string) => onSend(c, imgs, extra)"
         @stop="agent.cancelRequest()"
-        @send-now="(c: string, imgs?: ImgArr) => onSendNow(c, imgs)"
-        @update:model-id="(v: string) => settingsStore.setActiveModel(v)"
+        @send-now="(c: string, imgs?: ImgArr, extra?: string) => onSendNow(c, imgs, extra)"
+        @update:model-id="onModelChange"
         @pick-workspace="workspacePickerVisible = true"
-        @attach="onStub('附件')"
-        @reference="onStub('引用')"
-        @skill="onStub('技能')"
       />
     </div>
 
@@ -242,7 +244,8 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { BRAND } from "../config/brand";
-import { ElMessage } from "element-plus";
+// #232 审核修正：#231/P07 移除 onStub 后 ElMessage 在本文件已无任何使用点，
+// 删掉这条未使用导入（ESLint 会报 no-unused-vars）。
 import { ChatDotRound, Clock, Download, Top, Bottom, MagicStick, ArrowRight, CircleCheck, CircleClose, Connection } from "@element-plus/icons-vue";
 import MessageBubbleV2 from "./MessageBubbleV2.vue";
 import MessageActionMenu from "./MessageActionMenu.vue";
@@ -392,6 +395,20 @@ watch(
   }
 );
 
+// #226：实时终态收起。finalizeStream（done/error/cancel/pause/断连收敛统一入口）整体替换 terminalOutcome 引用，
+// 本 watch 必触发——错误终态无总结卡，上面的 roundSummaries watch 不触发；messages/streams 原地 mutation
+// 不换引用、非 deep watch 捕捉不到（已实测）。本轮结束且有过程段即收起，正文/总结卡/错误消息恒显不受影响。
+watch(
+  () => activity.terminalOutcome,
+  (next) => {
+    if (!next) return;
+    for (const id of Object.keys(next)) {
+      if (manualFlows.value[id]) continue;
+      if (hasProcess(id)) collapsedFlows.value[id] = true;
+    }
+  },
+);
+
 // 刷新 / 切会话后：历史「Agent 执行过程」默认折叠（用户要求）。
 // 同时依赖 messages 与 activity.streams：两者由 session.ts:118 与 activity.load 各自异步加载、顺序不保，
 // 单一依赖会出现竞态导致刷新后仍不折叠；用 m.streaming 跳过实时流式轮次，避免输出中被误折叠。
@@ -404,9 +421,9 @@ watch(
       if (m.streaming) continue;
       if (manualFlows.value[m.id]) continue;
       // 用户要求（2026-09-28）：刷新 / 切会话后，历史轮次默认折叠「Agent 执行过程」（含工具/文件/思考）
-      // #102：同上，仅对**有总结卡**的轮次收起；纯问答轮（无卡）保持展开，避免答案正文被藏进折叠区。
-      // #188：且只对该轮**确实存在过程段**时收起（纯正文轮没有可收的内容）。
-      if (hasProcess(m.id) && taskStore.roundSummaries.get(m.id) && collapsedFlows.value[m.id] === undefined) {
+      // #226：不再要求「有总结卡」——错误终态/简单无卡轮同样要收起。#185 已把正文拆到过程区之外恒显，
+      //       收起过程区不会藏掉正文/总结卡/错误消息；纯问答轮 hasProcess=false 本就不显示收起头（#188）。
+      if (hasProcess(m.id) && collapsedFlows.value[m.id] === undefined) {
         collapsedFlows.value[m.id] = true;
       }
     }
@@ -447,10 +464,14 @@ const workspacePickerVisible = ref(false);
 const exportOpen = ref(false);
 
 // 用户未选择工作目录就发送消息时，先把内容挂起，等 WorkspacePicker 确认后再发
-const pendingSend = ref<{ content: string; images?: { dataUrl: string }[] } | null>(null);
+const pendingSend = ref<{ content: string; images?: { dataUrl: string }[]; extra?: string } | null>(null);
 
 // 问题13/§4.13：智能贴底 — 用户在底部时新消息自动滚底，翻看历史时不打断
 const isPinnedToBottom = ref(true);
+// #223：强制贴底时间窗。切会话 / 主动发消息 / 首屏 / 回到应用时开启，
+// 覆盖「历史消息异步分批落地」的窗口；用户一旦主动上翻立即失效。
+let forceBottomUntil = 0;
+const FORCE_BOTTOM_LEAVE_PX = 80;
 // 问题13/§4.13：跳顶/跳底按钮显隐（仅需要时出现）
 const showJumpTop = ref(false);
 const showJumpBottom = ref(false);
@@ -464,7 +485,13 @@ onMounted(() => {
   const el = scrollRef.value;
   if (el && "MutationObserver" in window) {
     const mo = new MutationObserver(() => {
-      if (isPinnedToBottom.value) el.scrollTop = el.scrollHeight;
+      const box = scrollRef.value;
+      // #223：切会话 / 主动发消息后的强制窗口内无视「翻历史」态，
+      // 保证异步分批落地的历史消息每一批都停在最新一条。
+      if (box && (shouldForceBottom() || isPinnedToBottom.value)) {
+        box.scrollTop = box.scrollHeight;
+        isPinnedToBottom.value = true;
+      }
       // #40：内容变化后立即重算跳转按钮显隐（不能只依赖用户手动滚动）
       updateJumpButtons();
     });
@@ -478,11 +505,35 @@ onMounted(() => {
     ro.observe(el);
     onUnmounted(() => ro.disconnect());
   }
+  // #223：首屏滚到最新一条（历史消息异步加载由强制窗口覆盖）
+  requestForceBottom(1200);
 });
+// #223：从其它软件切回时，若用户本就贴底则确保停在最底部；正在翻历史则不打断。
+document.addEventListener("visibilitychange", onVisibilityChange);
+onUnmounted(() => document.removeEventListener("visibilitychange", onVisibilityChange));
 // 问题8/§4.8：切换 Provider 时重新拉取模型列表
 watch(() => settingsStore.settings.activeProvider, (pid) => {
   if (pid) settingsStore.fetchModels(pid);
 });
+
+/**
+ * #231/P03：一次点击即可跨厂商切模型。
+ * ModelSelector 上抛 `厂商ID::模型ID`；旧实现只调 setActiveModel，
+ * 导致想换厂商必须先去设置页改 activeProvider（用户反馈的主要摩擦点）。
+ */
+function onModelChange(v: string) {
+  const sep = v.indexOf("::");
+  if (sep > 0) {
+    const providerId = v.slice(0, sep);
+    const modelId = v.slice(sep + 2);
+    settingsStore.setActiveProvider(providerId);
+    settingsStore.setActiveModel(modelId);
+    // 切到新厂商后拉一次该厂商的模型列表，后续下拉才有完整候选
+    settingsStore.fetchModels(providerId);
+  } else {
+    settingsStore.setActiveModel(v);
+  }
+}
 
 const modelOptions = computed(() => {
   // 二级结构：模型列表来自「当前厂商」自身缓存的 models 字段（fetchModels 实时拉取后写入）
@@ -516,17 +567,58 @@ function updateJumpButtons() {
   showJumpTop.value = el.scrollTop > 200;
   showJumpBottom.value = distFromBottom > 200;
 }
+
+/** #223：强制贴底窗口是否仍有效（覆盖历史消息异步分批落地）。 */
+function shouldForceBottom(): boolean {
+  return Date.now() < forceBottomUntil;
+}
+/** #223：立即滚到当前最底部，并在下一帧补一次（DOM 高度常在本帧之后才稳定）。 */
+function scrollBottomNow(): void {
+  const el = scrollRef.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+  nextTick(() => {
+    const box = scrollRef.value;
+    if (box) box.scrollTop = box.scrollHeight;
+    updateJumpButtons();
+  });
+}
+/** #223：开启强制贴底窗口（切会话 / 主动发消息 / 首屏）。用户主动上翻会由 onScroll 终止。 */
+function requestForceBottom(windowMs = 900): void {
+  isPinnedToBottom.value = true;
+  forceBottomUntil = Date.now() + windowMs;
+  scrollBottomNow();
+}
+/** #223：切回本应用时仅在贴底（未在翻历史）时归位，尊重用户的历史查看位置。 */
+function onVisibilityChange(): void {
+  if (document.visibilityState !== "visible") return;
+  if (isPinnedToBottom.value || shouldForceBottom()) scrollBottomNow();
+  else updateJumpButtons();
+}
 function onScroll() {
+  const el = scrollRef.value;
+  // #223：用户主动离开底部 → 立即作废强制窗口，翻看历史不被自动滚底打断。
+  if (el && shouldForceBottom()) {
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist > FORCE_BOTTOM_LEAVE_PX) forceBottomUntil = 0;
+  }
   updateJumpButtons();
 }
 
 /** 问题13/§4.13：smooth 跳顶/跳底 */
 function loadMoreMessages() {
+  // #223：主动翻历史 → 同时解除强制窗口与智能贴底，否则 msgLoadMore 引起的
+  // DOM 变化会被 MutationObserver 误判为「仍在底部」，把用户拉回最新一条。
+  forceBottomUntil = 0;
+  isPinnedToBottom.value = false;
   msgLoadMore.value += 1;
   nextTick(() => jumpToTop());
 }
 
 function jumpToTop() {
+  // #223：用户主动跳顶 = 明确要看历史，终止强制贴底与智能贴底
+  forceBottomUntil = 0;
+  isPinnedToBottom.value = false;
   scrollRef.value?.scrollTo({ top: 0, behavior: "smooth" });
 }
 function jumpToBottom() {
@@ -547,11 +639,25 @@ watch(
   () => {
     nextTick(() => {
       const el = scrollRef.value;
-      if (el && isPinnedToBottom.value) el.scrollTop = el.scrollHeight;
+      if (el && (shouldForceBottom() || isPinnedToBottom.value)) {
+        el.scrollTop = el.scrollHeight;
+        isPinnedToBottom.value = true;
+      }
       // #40：消息增删后重算按钮显隐
       updateJumpButtons();
     });
   }
+);
+
+/** #223：切换会话 → 重置历史加载页数并强制滚到该会话最新一条。
+ *  旧会话遗留的「翻历史」状态（isPinnedToBottom=false）在这里复位；
+ *  历史消息由 session.ts 异步分批加载，用较长的强制窗口覆盖，避免 nextTick 抢跑。 */
+watch(
+  () => sessionStore.activeSessionId,
+  () => {
+    msgLoadMore.value = 1;
+    requestForceBottom(1500);
+  },
 );
 
 /**
@@ -583,29 +689,33 @@ function needsWorkspace(): boolean {
 }
 
 /** 发送用户消息（V3 复用 useAgent.sendMessage，问题10/§4.10 支持图片） */
-async function onSend(content: string, images?: { dataUrl: string }[]) {
+async function onSend(content: string, images?: { dataUrl: string }[], extra?: string) {
+  // #223：用户主动发起新一轮 → 回到最新对话（即使此前正在翻历史）
+  requestForceBottom(1500);
   // 【时序修复】Agent 运行中（含轮末总结生成窗口）直接交由 sendMessage 入队，
   // 不先 await 工作空间——否则 await 期间回合可能恰好结束（isRunning 翻 false），
   // 消息会绕过入队守卫另起一轮，出现「总结阶段发的消息没进队列」。
   if (agent.isRunning.value) {
-    await agent.sendMessage(content, images);
+    await agent.sendMessage(content, images, extra);
     return;
   }
   // 无会话/工作目录：自动建 dated 工作空间并绑定，再发送（不再阻塞弹选择器）
   if (needsWorkspace()) {
     const dir = await ensureAutoWorkspace();
     if (!dir) {
-      pendingSend.value = { content, images };
+      pendingSend.value = { content, images, extra };
       workspacePickerVisible.value = true;
       return;
     }
     await projectStore.setWorkspace(dir);
   }
-  await agent.sendMessage(content, images);
+  await agent.sendMessage(content, images, extra);
 }
 
 /** #24 指定发送（来自输入卡闪电键）：空闲直接发；运行中插队队首（当前轮结束后优先发） */
-async function onSendNow(content: string, images?: { dataUrl: string }[]) {
+async function onSendNow(content: string, images?: { dataUrl: string }[], extra?: string) {
+  // #223：指定发送同样是主动发起交互，回到最新对话
+  requestForceBottom(1500);
   if (needsWorkspace()) {
     const dir = await ensureAutoWorkspace();
     if (!dir) {
@@ -615,7 +725,7 @@ async function onSendNow(content: string, images?: { dataUrl: string }[]) {
     }
     await projectStore.setWorkspace(dir);
   }
-  await agent.sendNowContent(content, images);
+  await agent.sendNowContent(content, images, extra);
 }
 
 /** 重新生成：针对被点击的那条用户提问重发，触发 Agent 重新回答 */
@@ -641,9 +751,9 @@ async function onPickWorkspace(path: string) {
   await projectStore.setWorkspace(path);
   // 若本次弹窗是由发送消息触发，目录选定后自动把挂起的消息发出去
   if (pendingSend.value) {
-    const { content, images } = pendingSend.value;
+    const { content, images, extra } = pendingSend.value;
     pendingSend.value = null;
-    await agent.sendMessage(content, images);
+    await agent.sendMessage(content, images, extra);
   }
 }
 
@@ -655,9 +765,9 @@ async function onUseDefaultWorkspace() {
   await projectStore.setWorkspace(dir);
   // 若本次弹窗是由发送消息触发，目录选定后自动把挂起的消息发出去
   if (pendingSend.value) {
-    const { content, images } = pendingSend.value;
+    const { content, images, extra } = pendingSend.value;
     pendingSend.value = null;
-    await agent.sendMessage(content, images);
+    await agent.sendMessage(content, images, extra);
   }
 }
 
@@ -667,13 +777,12 @@ function onWorkspacePickerClose() {
   pendingSend.value = null;
 }
 
-/** 输入卡暂未实现的辅助按钮（M2，§18.6.7）：保留 stub，文案改为「即将支持」避免误导用户以为已可用 */
-function onStub(label: string) {
-  ElMessage.info(`${label}功能即将支持`);
-}
-
 /** 点击聊天记录条目，定位到对应消息 */
 function scrollToMessage(messageId: string) {
+  // #223：用户主动定位历史消息 → 终止强制贴底与智能贴底，
+  // 否则 msgLoadMore 扩容触发的 MutationObserver 会把目标消息拉回底部。
+  forceBottomUntil = 0;
+  isPinnedToBottom.value = false;
   // #217：聊天记录面板按「最近 N 个 user/assistant」取，对话区按「最近 N 条全部角色」取，
   // 两者集合并不重合（中间夹着 system 消息）。若目标未渲染，先扩大可见范围再滚动，避免静默失败。
   const idx = chatStore.messages.findIndex((m) => m.id === messageId);

@@ -490,10 +490,26 @@ function collapseAll() {
 /** #146：手动刷新当前会话轨迹（重新拉取） */
 let suppressJumpOnLoadMore = false;
 function loadMoreTrace() {
-  // #214：手动/无限滚动加载更老历史轮次时，抑制 groups.length watcher 跳顶
+  // #231/P08：翻历史时必须在 DOM 变高后恢复原锚点，否则新增轮次把内容往下推，
+  // 观感上就是「往下拉却跳回最上面」。记录当前高度与位置并在 nextTick 后补偿。
+  const el = bodyRef.value;
+  const prevHeight = el?.scrollHeight ?? 0;
+  const prevTop = el?.scrollTop ?? 0;
   suppressJumpOnLoadMore = true;
-  nextTick(() => { suppressJumpOnLoadMore = false; });
   traceLoadMore.value += 1;
+  nextTick(() => {
+    const node = bodyRef.value;
+    if (node) {
+      // #232 审核修正：本组件是**倒序**布局 —— 最新轮次在 DOM 顶部、最旧在底部。
+      // 所以「加载更早的历史」是把条目追加到 **DOM 底部**（不是顶部）。
+      // 内容在底部追加时，用户正在看的那一行本身不会移动；
+      // +delta 的作用是让视口保持**贴底**（等价于「仍然停在最底部」），不打断阅读。
+      const delta = node.scrollHeight - prevHeight;
+      node.scrollTop = prevTop + (delta > 0 ? delta : 0);
+    }
+    // 标志在 DOM 更新后才清，避免与 groups.length watcher 竞争（#214 时序漏洞）
+    suppressJumpOnLoadMore = false;
+  });
 }
 
 function refreshTrace() {
@@ -605,11 +621,26 @@ watch(
   () => groups.value.length,
   (n, o) => {
     if (n > o) {
-      if (suppressJumpOnLoadMore) {
-        // #214：本次 groups 增长来自 loadMoreTrace（加载更老历史轮次），不跳顶，保留滚动位置
-        suppressJumpOnLoadMore = false;
-        return;
-      }
+      if (suppressJumpOnLoadMore) return;
+      // #232 审核修正：本组件是**倒序**布局（最新在顶部、最旧在底部），
+      // 因此 scrollTop==0 表示「正在看最新轮次」，scrollTop 很大才表示「翻到了旧历史」。
+      // 阈值从 120 提到 200（与对话区一致）：120px 太小 —— 用户仅下滚 130px 就被保护，
+      // 而下滚 100px 仍会被下一次新轮次拽回顶部。
+      const el = bodyRef.value;
+      const prevHeight = el?.scrollHeight ?? 0;
+      const prevTop = el?.scrollTop ?? 0;
+      if (el && prevTop > 200) {
+        // #232 审核修正：实时新轮次是 **unshift 到数组头部** → 渲染在 DOM **顶部** →
+        // 视口被整体下推，用户正在读的那一行会向下漂移。
+        // 这里用新增高度补偿 scrollTop，让视口内容保持不动。
+        nextTick(() => {
+          const node = bodyRef.value;
+          if (!node) return;
+          const delta = node.scrollHeight - prevHeight;
+          if (delta > 0) node.scrollTop = prevTop + delta;
+        });
+        return;
+      }
       nextTick(() => jumpToTop());
     }
   },

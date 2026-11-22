@@ -15,21 +15,6 @@
         </span>
         <span class="sb-status-label">{{ statusLabel }}</span>
       </span>
-      <span v-if="!narrowUi" class="sb-item">
-        UI:
-        <!-- #54：原生 select 弹层是浏览器默认样式，与 element-plus 主题割裂 → el-select -->
-        <el-select
-          class="model-select"
-          :model-value="currentUiVersion"
-          size="small"
-          placement="bottom"
-          @update:model-value="handleUiVersionChange"
-        >
-          <el-option label="V1 经典" value="v1" />
-          <el-option label="V2 新版" value="v2" />
-          <el-option label="V3 终态" value="v3" />
-        </el-select>
-      </span>
       <!-- 模型状态：只读展示「厂商 · 模型」。模型切换统一在底部输入卡完成（唯一可操作入口），
            此处不再放下拉，避免两处可改同一个值造成重复/困惑。 -->
       <span class="sb-item sb-model-group" title="当前厂商 · 模型（在底部输入框切换模型）">
@@ -40,27 +25,61 @@
       </span>
     </div>
     <div class="sb-right">
-      <!-- #通知迁移：通知中心从右侧面板迁入状态栏（主题按钮左侧），铃铛+角标，点击弹出列表 -->
-      <el-popover placement="bottom-end" :width="320" trigger="click">
+      <!-- #220：通知中心（持久化历史）——铃铛+未读角标，点击弹出历史列表，可回看/已读/清空/直达会话 -->
+      <el-popover
+        placement="bottom-end"
+        :width="340"
+        trigger="click"
+        v-model:visible="notifyVisible"
+        @show="onNotifyShow"
+      >
         <template #reference>
           <button class="sb-btn sb-notify-btn" title="通知">
             <el-icon><Bell /></el-icon>
             <span
-              v-if="notifications.length"
+              v-if="notifyStore.unreadCount"
               class="sb-notify-badge"
-              :class="{ 'has-error': errorCount > 0 }"
-            >{{ notifications.length > 99 ? "99+" : notifications.length }}</span>
+              :class="{ 'has-error': notifyStore.hasErrorUnread }"
+            >{{ notifyStore.unreadCount > 99 ? "99+" : notifyStore.unreadCount }}</span>
           </button>
         </template>
         <div class="sb-notify-panel">
-          <div class="sb-notify-head">通知</div>
-          <div v-if="!notifications.length" class="sb-notify-empty">暂无通知</div>
-          <div v-for="n in notifications" :key="n.id" class="sb-notify-item" :class="`lvl-${n.level}`">
+          <div class="sb-notify-head">
+            <span>通知</span>
+            <span class="sb-notify-actions">
+              <button
+                class="sb-notify-act"
+                :disabled="!notifyStore.unreadCount"
+                @click="notifyStore.markAllRead()"
+              >全部已读</button>
+              <button
+                class="sb-notify-act"
+                :disabled="!notifyStore.items.length"
+                @click="notifyStore.clear()"
+              >清空</button>
+            </span>
+          </div>
+          <div v-if="!notifyStore.items.length" class="sb-notify-empty">暂无通知</div>
+          <div
+            v-for="n in notifyStore.items"
+            :key="n.id"
+            class="sb-notify-item"
+            :class="[`lvl-${n.level}`, { 'is-read': n.read, 'is-clickable': !!n.sessionId }]"
+            @click="onNotifyClick(n)"
+          >
             <span class="sb-notify-dot" />
             <div class="sb-notify-body">
-              <div class="sb-notify-title">{{ n.title }}</div>
-              <div class="sb-notify-desc">{{ n.desc }}</div>
+              <div class="sb-notify-title-row">
+                <span class="sb-notify-title">{{ n.title }}</span>
+                <span class="sb-notify-time">{{ relTime(n.createdAt) }}</span>
+              </div>
+              <div v-if="n.body" class="sb-notify-desc">{{ n.body }}</div>
             </div>
+            <button
+              class="sb-notify-del"
+              title="删除此通知"
+              @click.stop="notifyStore.remove(n.id)"
+            >×</button>
           </div>
         </div>
       </el-popover>
@@ -73,26 +92,12 @@
       <!-- 文档站点入口：随 dev:web 一并启动的 VitePress（http://localhost:5173），新标签页打开 -->
       <a v-if="!narrowUi" class="sb-btn" :href="DOCS_URL" target="_blank" rel="noopener" title="打开文档站点（VitePress）">📚</a>
       <span v-if="!narrowUi" class="sb-item">v0.1.0</span>
-      <!-- #124：窄屏收纳——低频项（文档/版本/UI 版本切换）移入「更多」弹出 -->
+      <!-- #124：窄屏收纳——低频项（文档/版本）移入「更多」弹出 -->
       <el-popover v-if="narrowUi" placement="bottom-end" :width="230" trigger="click">
         <template #reference>
           <button class="sb-btn" title="更多">⋯</button>
         </template>
         <div class="sb-more-panel">
-          <div class="sb-more-row" title="UI 版本切换">
-            <span class="sb-more-label">UI 版本</span>
-            <el-select
-              class="sb-more-select"
-              :model-value="currentUiVersion"
-              size="small"
-              placement="bottom"
-              @update:model-value="handleUiVersionChange"
-            >
-              <el-option label="V1 经典" value="v1" />
-              <el-option label="V2 新版" value="v2" />
-              <el-option label="V3 终态" value="v3" />
-            </el-select>
-          </div>
           <a class="sb-more-row sb-more-link" :href="DOCS_URL" target="_blank" rel="noopener">
             <span>📚 文档站点</span>
             <span class="sb-more-sub">VitePress</span>
@@ -115,22 +120,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onScopeDispose } from "vue";
+import { computed, ref, watch, onMounted, onScopeDispose } from "vue";
 import { useSettingsStore } from "../stores/settings";
 import { useAgent } from "../composables/useAgent";
 import { Loading, Bell } from "@element-plus/icons-vue";
 import { DOCS_URL } from "../config/brand";
-import { useNotifications } from "../composables/useNotifications";
+import { useNotificationsStore } from "../stores/notifications";
+import type { NotificationItem } from "../api/notifications";
 
 /**
- * 顶部状态栏 — 展示 Agent 状态、UI 版本切换、当前厂商·模型（只读状态），
+ * 顶部状态栏 — 展示 Agent 状态、当前厂商·模型（只读状态），
  * 以及主题/设置入口；可选地在左右两端提供面板收起/展开按钮（V3 三栏布局用）。
  * 模型切换统一在底部输入卡的 ModelSelector 完成（此处只读，避免两处可改同一值）。
  *
  * Agent 状态三态：error（红，hover 显示详情）/ running（蓝，转圈）/ ready（绿）。
  *
  * props：
- * - showPanelToggles?: boolean 是否渲染左右面板收起/展开按钮（仅 V3 传入；V1/V2 不传则不渲染）。
+ * - showPanelToggles?: boolean 是否渲染左右面板收起/展开按钮（V3 三栏布局传入）。
  * - sidebarCollapsed?: boolean 左侧栏是否已收起（决定箭头方向）。
  * - rightCollapsed?: boolean 右侧栏是否已收起（决定箭头方向）。
  * emits：toggle-sidebar（切换左侧栏）、toggle-right（切换右侧栏）。
@@ -147,10 +153,42 @@ defineEmits<{ "toggle-sidebar": []; "toggle-right": [] }>();
 
 const settingsStore = useSettingsStore();
 const agent = useAgent();
-// #通知迁移：通知数据源（工具调用动态 + Agent 执行错误），原右侧面板通知条已移除
-const { notifications, errorCount } = useNotifications();
+// #220：通知中心数据源改为持久化 store（任务终态结果落库 + OS 弹窗），铃铛回看历史、点击直达会话
+const notifyStore = useNotificationsStore();
+const notifyVisible = ref(false);
+onMounted(() => void notifyStore.load());
 
-// #124：窄屏收纳——视口 ≤1280px 时，右簇低频项（文档/版本号）与左簇 UI 版本切换
+/** 弹出时刷新一次历史（跨标签/后台记录的未读数以服务端为准）。 */
+function onNotifyShow() {
+  void notifyStore.load();
+}
+
+/** 点击一条通知：标记已读 + 收起弹层 + 直达对应会话。 */
+function onNotifyClick(n: NotificationItem) {
+  void notifyStore.markRead(n.id);
+  notifyVisible.value = false;
+  if (n.sessionId) {
+    void import("../stores/session").then(({ useSessionStore }) =>
+      useSessionStore().switchSession(n.sessionId)
+    );
+  }
+}
+
+/** 相对时间：刚刚 / N分钟前 / N小时前 / N天前 / M-D。 */
+function relTime(iso: string): string {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const diff = Date.now() - t;
+  const min = 60_000, hour = 3_600_000, day = 86_400_000;
+  if (diff < min) return "刚刚";
+  if (diff < hour) return `${Math.floor(diff / min)}分钟前`;
+  if (diff < day) return `${Math.floor(diff / hour)}小时前`;
+  if (diff < 7 * day) return `${Math.floor(diff / day)}天前`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+// #124：窄屏收纳——视口 ≤1280px 时，右簇低频项（文档/版本号）
 // 收进「更多」弹出菜单；高频操作（铃铛/主题/设置/面板开关）始终保留。
 const narrowUi = ref(false);
 {
@@ -204,8 +242,7 @@ watch(activeProviderId, async (pid) => {
   await settingsStore.fetchModels(pid);
 }, { immediate: true });
 
-// === UI 版本 / 主题 ===
-const currentUiVersion = ref(settingsStore.uiVersion);
+// === 主题 ===
 
 /** 实际生效主题（system 时按系统偏好解析） */
 const effectiveTheme = computed(() => {
@@ -215,24 +252,6 @@ const effectiveTheme = computed(() => {
 const themeBtnIcon = computed(() => effectiveTheme.value === "dark" ? "\u2600" : "\u263D");
 const themeBtnTitle = computed(() => effectiveTheme.value === "dark" ? "切换亮色主题" : "切换暗色主题");
 
-watch(() => settingsStore.uiVersion, (v) => {
-  currentUiVersion.value = v;
-});
-
-function handleUiVersionChange(v: unknown) {
-  if (v == null) return;
-  const ver = String(v);
-  currentUiVersion.value = ver;
-  settingsStore.setUiVersion(ver);
-  // V3 为独立入口（index-v3.html），V1/V2 共用 index.html 入口。
-  // 跨入口切换时整页跳转，保证 Monaco / Element Plus 正确加载与组件树重建；
-  // 同入口内切换（v1↔v2）不跳转，由 App.vue 的 v-if 响应式处理。
-  const onV3 = window.location.pathname.endsWith("index-v3.html");
-  const targetV3 = ver === "v3";
-  if (targetV3 !== onV3) {
-    window.location.href = targetV3 ? "index-v3.html" : "index.html";
-  }
-}
 </script>
 
 <style scoped>
@@ -332,17 +351,6 @@ function handleUiVersionChange(v: unknown) {
   color: #16161e;
 }
 
-/* #54：原生 select → el-select，仅保留尺寸/字号微调，外观交给 element-plus 主题 */
-.model-select {
-  width: 110px;
-  font-size: 12px;
-}
-.model-select :deep(.el-select__wrapper) {
-  min-height: 24px;
-  padding: 2px 8px;
-  font-size: 12px;
-}
-
 /* P2：模型二级分隔 */
 .sb-model-group {
   display: flex;
@@ -377,7 +385,7 @@ function handleUiVersionChange(v: unknown) {
   animation: sb-rotate 1s linear infinite;
 }
 
-/* #通知迁移：铃铛按钮 + 角标（有错误级通知时红色高亮） */
+/* #220：铃铛按钮 + 未读角标（有未读失败级通知时红色高亮） */
 .sb-notify-btn {
   position: relative;
 }
@@ -403,14 +411,38 @@ function handleUiVersionChange(v: unknown) {
 }
 /* 弹出列表（el-popover 内容带本组件 scoped data 属性，scoped 样式可命中） */
 .sb-notify-panel {
-  max-height: 320px;
+  max-height: 360px;
   overflow-y: auto;
 }
 .sb-notify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-weight: 600;
   font-size: 12px;
   color: var(--text-primary);
   margin-bottom: 8px;
+}
+.sb-notify-actions {
+  display: flex;
+  gap: 6px;
+}
+.sb-notify-act {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.sb-notify-act:hover {
+  text-decoration: underline;
+}
+.sb-notify-act:disabled {
+  color: var(--text-muted);
+  opacity: 0.5;
+  cursor: default;
+  text-decoration: none;
 }
 .sb-notify-empty {
   font-size: 12px;
@@ -430,6 +462,16 @@ function handleUiVersionChange(v: unknown) {
 .sb-notify-item:last-child {
   margin-bottom: 0;
 }
+.sb-notify-item.is-clickable {
+  cursor: pointer;
+}
+.sb-notify-item.is-clickable:hover {
+  border-color: var(--accent);
+  background: var(--bg-input);
+}
+.sb-notify-item.is-read {
+  opacity: 0.6;
+}
 .sb-notify-dot {
   width: 8px;
   height: 8px;
@@ -438,17 +480,53 @@ function handleUiVersionChange(v: unknown) {
   flex-shrink: 0;
   background: var(--accent);
 }
+.sb-notify-item.lvl-success .sb-notify-dot { background: var(--success); }
 .sb-notify-item.lvl-warn .sb-notify-dot { background: var(--warning); }
 .sb-notify-item.lvl-error .sb-notify-dot { background: var(--danger); }
+.sb-notify-body {
+  flex: 1;
+  min-width: 0;
+}
+.sb-notify-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
 .sb-notify-title {
   font-size: 12px;
   color: var(--text-primary);
   font-weight: 500;
 }
+.sb-notify-time {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
 .sb-notify-desc {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+  word-break: break-word;
+}
+.sb-notify-del {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  flex-shrink: 0;
+  align-self: flex-start;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.sb-notify-item:hover .sb-notify-del {
+  opacity: 1;
+}
+.sb-notify-del:hover {
+  color: var(--danger);
 }
 
 /* #124：「更多」弹出面板（窄屏收纳低频项） */
@@ -480,9 +558,6 @@ function handleUiVersionChange(v: unknown) {
 .sb-more-sub {
   font-size: 11px;
   color: var(--text-muted);
-}
-.sb-more-select {
-  width: 130px;
 }
 
 /* #124：窄屏压缩——间距收窄、模型名/厂商名省略、状态只留圆点（title 仍在） */

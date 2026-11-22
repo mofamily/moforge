@@ -1,5 +1,26 @@
 <template>
   <div class="task-card" :class="{ focused: isFocused }">
+    <!-- #231/P07：附件 / 引用 / 技能的回显 chips（单一数据源 attachedContexts） -->
+    <div v-if="attachedContexts.length" class="ctx-chips">
+      <span v-for="c in attachedContexts" :key="c.id" class="ctx-chip" :title="c.preview">
+        <b>{{ c.kindLabel }}</b> {{ c.label }}
+        <button class="ctx-remove" @click="removeContext(c.id)">×</button>
+      </span>
+    </div>
+
+    <!-- 技能选择面板：从 /api/skills 拉取，选中后把技能指令注入本轮上下文 -->
+    <div v-if="skillPanelOpen" class="skill-panel">
+      <div class="skill-head">选择技能</div>
+      <div v-if="skillLoading" class="skill-hint">加载中…</div>
+      <div v-else-if="!skills.length" class="skill-hint">{{ skillHint || "暂无技能。可在 ~/.mofang/skills/ 或项目 .mofang/skills/ 放 .md 文件" }}</div>
+      <div v-else class="skill-list">
+        <div v-for="sk in skills" :key="sk.id" class="skill-item" @click="pickSkill(sk)">
+          <span class="skill-name">{{ sk.name }}</span>
+          <span class="skill-desc">{{ sk.description }}</span>
+        </div>
+      </div>
+    </div>
+
     <!-- 问题10/§4.10：图片上传预览区 -->
     <div v-if="pendingImages.length > 0" class="image-preview-row">
       <div v-for="(img, i) in pendingImages" :key="i" class="image-thumb">
@@ -42,13 +63,13 @@
       <!-- 第一行（底部）：左侧功能按钮 + 右侧模型选择/发送 -->
       <div class="toolbar-row toolbar-bottom">
         <div class="toolbar-left">
-          <button class="toolbar-btn" title="添加附件" @click="$emit('attach')">
+          <button class="toolbar-btn" title="添加附件（图片/文本/代码文件）" @click="openAttachments">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
-          <button class="toolbar-btn" title="引用文件" @click="$emit('reference')">
+          <button class="toolbar-btn" title="引用工作区文件（@ 提及）" @click="openReference">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
           </button>
-          <button class="toolbar-btn" title="调用技能" @click="$emit('skill')">
+          <button class="toolbar-btn" title="调用技能" @click="toggleSkillPanel">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </button>
           <!-- 执行模式切换：自动 / 直接 / 计划 -->
@@ -59,11 +80,21 @@
           >
             {{ modeLabel }}
           </button>
+          <!-- 思考强度（reasoning_effort）：仅当前模型声明了档位时展示，点击循环切换 -->
+          <button
+            v-if="effortLevels.length"
+            class="toolbar-btn mode-btn"
+            :title="effortTitle"
+            @click="cycleEffort"
+          >
+            {{ effortLabel }}
+          </button>
           <!-- 问题10/§4.10：图片上传按钮（仅当前模型支持图像输入时展示） -->
           <button v-if="supportsVision" class="toolbar-btn" title="上传图片" @click="triggerImageUpload">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
           </button>
           <input ref="fileInputRef" type="file" accept="image/*" multiple style="display:none" @change="onImageSelect" />
+          <input ref="attachInputRef" type="file" multiple style="display:none" @change="onAttachmentSelect" />
         </div>
         <div class="toolbar-right">
           <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
@@ -115,6 +146,9 @@ import ContextUsageBar from "./ContextUsageBar.vue";
 import WorkspaceIndicator from "./WorkspaceIndicator.vue";
 import { useProjectStore } from "../stores/project";
 import { useSettingsStore } from "../stores/settings";
+import { useSessionStore } from "../stores/session";
+import { getAuthHeaders } from "../api/auth";
+import { ElMessage } from "element-plus";
 import { describeModel } from "../config/modelCatalog";
 import type { ProjectFile } from "../types/project";
 
@@ -139,13 +173,13 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  send: [content: string, images?: { dataUrl: string }[]];
+  /** #231/P07：extra = 附件/技能等附加上下文，随 payload 下发但不进用户气泡正文 */
+  send: [content: string, images?: { dataUrl: string }[], extra?: string];
   stop: [];
   /** #24 指定发送：让 Agent 立即处理这条（空闲直接发 / 运行中插队队首） */
-  sendNow: [content: string, images?: { dataUrl: string }[]];
-  attach: [];
-  reference: [];
-  skill: [];
+  sendNow: [content: string, images?: { dataUrl: string }[], extra?: string];
+  // #232 审核修正：attach / reference / skill 三个 emit 在 #231/P07 改成组件内自持实现后
+  // 已无任何触发点，父组件也不再监听 —— 清理掉这三条死声明。
   pickWorkspace: [];
   "update:modelId": [value: string];
 }>();
@@ -184,6 +218,30 @@ function toggleMode() {
   settingsStore.saveToServer();
 }
 
+// 思考强度（reasoning_effort）：模型声明了档位才显示；点击循环切换，随设置持久化。
+// 下发链路：随每条消息的运行参数带到服务端 → AgentLoopConfig → 请求体 reasoning_effort。
+const effortLevels = computed<string[]>(() => settingsStore.activeModelReasoningEfforts || []);
+const EFFORT_LABEL: Record<string, string> = {
+  none: "思考·关", low: "思考·低", medium: "思考·中", high: "思考·高", xhigh: "思考·超高", max: "思考·最大",
+};
+const effortLabel = computed(() => {
+  const e = settingsStore.settings.reasoningEffort;
+  return e ? (EFFORT_LABEL[e] || `思考·${e}`) : "思考·默认";
+});
+const effortTitle = computed(() => {
+  const levels = effortLevels.value;
+  const current = settingsStore.settings.reasoningEffort || "（默认，不下发参数）";
+  return `思考强度：${current}（可选 ${levels.join(" / ")}，点击切换）`;
+});
+function cycleEffort() {
+  const levels = effortLevels.value;
+  if (!levels.length) return;
+  const idx = levels.indexOf(settingsStore.settings.reasoningEffort || "");
+  const next = levels[(idx + 1) % levels.length];
+  settingsStore.setReasoningEffort(next);
+  settingsStore.saveToServer();
+}
+
 // P2 @文件提及：下拉状态与文件树扁平化
 const projectStore = useProjectStore();
 const mentionOpen = ref(false);
@@ -216,8 +274,161 @@ function flattenFiles(items: ProjectFile[], prefix = ""): { path: string; name: 
 // 问题10/§4.10：待上传图片列表
 const pendingImages = ref<{ dataUrl: string }[]>([]);
 
+/* ==================== #231/P07 附件 / 引用 / 技能 ====================
+ * 统一为「附加上下文」：一份 attachedContexts 数组，发送时拼成 extra 文本随 payload 下发，
+ * 用户气泡仍只显示输入框原文（与 @ 引用注入同一口径，避免把长文本刷进对话）。
+ */
+interface AttachedContext {
+  id: string;
+  kind: "attachment" | "reference" | "skill";
+  kindLabel: string;
+  label: string;
+  text: string;
+  preview: string;
+}
+const attachedContexts = ref<AttachedContext[]>([]);
+const attachInputRef = ref<HTMLInputElement>();
+const skillPanelOpen = ref(false);
+const skillLoading = ref(false);
+const skillHint = ref("");
+const skills = ref<{ id: string; name: string; description: string; source: string }[]>([]);
+let ctxSeq = 0;
+
+function addContext(kind: AttachedContext["kind"], label: string, text: string) {
+  const labels = { attachment: "附件", reference: "引用", skill: "技能" };
+  attachedContexts.value.push({
+    id: `ctx-${Date.now()}-${ctxSeq++}`,
+    kind,
+    kindLabel: labels[kind],
+    label,
+    text,
+    preview: text.slice(0, 200),
+  });
+}
+function removeContext(id: string) {
+  attachedContexts.value = attachedContexts.value.filter((c) => c.id !== id);
+}
+/** 发送前把已选的附加上下文拼成一段（有上限，避免撑爆上下文窗口） */
+/**
+ * #232 审核修正：
+ *  - 旧实现只对**单块**截断 12000 字符，块数却无上限 → 20 个附件就是 24 万字符（约 6 万 token），
+ *    直接顶爆上下文窗口；叠加历史后表现为「Agent 突然失忆 / 答非所问」，用户毫无提示。
+ *  - 技能正文被 12000 字符**腰斩**：core 允许单个技能 64KB，截断后模型只拿到半截规则，行为不可预期。
+ * 现在：总量预算 40000 字符；技能类单独给 32000 且按**行边界**截断（不把规则切在半句上）。
+ */
+const EXTRA_TOTAL_LIMIT = 40000;
+const EXTRA_BLOCK_LIMIT = 12000;
+const SKILL_BLOCK_LIMIT = 32000;
+
+function buildExtra(): string | undefined {
+  if (!attachedContexts.value.length) return undefined;
+  const blocks: string[] = [];
+  let budget = EXTRA_TOTAL_LIMIT;
+  let truncated = false;
+  for (const c of attachedContexts.value) {
+    const limit = c.kind === "skill" ? SKILL_BLOCK_LIMIT : EXTRA_BLOCK_LIMIT;
+    let body = c.text;
+    if (body.length > limit) {
+      body = c.kind === "skill"
+        ? body.slice(0, limit).replace(/\n[^\n]*$/, "") + "\n…（技能内容过长已截断）"
+        : body.slice(0, limit) + "\n…（内容过长已截断）";
+      truncated = true;
+    }
+    if (body.length > budget) {
+      body = body.slice(0, Math.max(0, budget)) + "\n…（附加上下文总量超限已截断）";
+      truncated = true;
+    }
+    budget -= body.length;
+    if (body.trim()) blocks.push(`--- ${c.kindLabel}：${c.label} ---\n${body}`);
+    if (budget <= 0) break;
+  }
+  if (truncated) {
+    ElMessage.warning("附加上下文过长，已按上限截断；建议只挂载必要内容");
+  }
+  return blocks.length ? blocks.join("\n\n") : undefined;
+}
+
+/** 附件：图片走多模态 pendingImages；文本类读取内容；二进制只记录文件名与提示 */
+function openAttachments() { attachInputRef.value?.click(); }
+async function onAttachmentSelect(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const files = input.files ? Array.from(input.files) : [];
+  input.value = "";
+  for (const file of files) {
+    if (file.type.startsWith("image/")) { addImageFile(file); continue; }
+    if (file.size > 512 * 1024) {
+      addContext("attachment", file.name, `已附带文件 ${file.name}（${Math.round(file.size / 1024)}KB，超过 512KB 未读取正文）。如需内容请让 Agent 用工具读取该工作区文件。`);
+      continue;
+    }
+    try {
+      const text = await file.text();
+      addContext("attachment", file.name, text || "(空文件)");
+    } catch {
+      addContext("attachment", file.name, `二进制或非文本文件 ${file.name}（${file.type || "未知类型"}），未读取正文。`);
+    }
+  }
+}
+
+/**
+ * 引用：在**末尾**追加一个独立的 `@` token 并唤起已有的文件提及下拉，
+ * 复用 useAgent 的 resolveMentions 把文件内容注入正文。
+ *
+ * #232 审核修正：旧实现把 `@` 直接拼在光标处原文之前（`hello @ world`），
+ * 随后 detectMention 取 `head.slice(at+1)` 得到 " world" —— 命中 `if (/\s/.test(query))`
+ * 立刻 closeMention()，刚唤起的下拉被瞬间关掉；即使用户不选文件直接发送，
+ * `@world` 还会被 resolveMentions 当成文件引用去解析，产生莫名其妙的注入或报错。
+ *
+ * 现在改为在文本末尾追加 `@`（不插空格）：query 为空 → 下拉正常展开全部候选；
+ * 用户选中文件后 selectMention 会在该位置写入 `@<相对路径> `，原有文本完全不动。
+ */
+function openReference() {
+  const el = editorRef.value;
+  const sep = content.value && !/\s$/.test(content.value) ? " " : "";
+  content.value = `${content.value}${sep}@`;
+  const at = content.value.length - 1;
+  nextTick(() => {
+    if (el) {
+      el.focus();
+      el.setSelectionRange(at + 1, at + 1);
+    }
+    mentionAt.value = at;
+    mentionQuery.value = "";
+    mentionIndex.value = 0;
+    mentionOpen.value = true;
+  });
+}
+
+/** 技能：拉 /api/skills；选中后取 prompt 注入上下文 */
+async function toggleSkillPanel() {
+  skillPanelOpen.value = !skillPanelOpen.value;
+  if (!skillPanelOpen.value) return;
+  skillLoading.value = true; skillHint.value = "";
+  try {
+    const sid = useSessionStore().activeSessionId;
+    const qs = sid ? `?workspaceId=${encodeURIComponent(sid)}` : "";
+    const res = await fetch(`/api/skills${qs}`, { headers: { ...getAuthHeaders() } });
+    const data = await res.json().catch(() => ({}));
+    skills.value = Array.isArray(data.skills) ? data.skills : [];
+    skillHint.value = data.hint || "";
+  } catch {
+    skills.value = []; skillHint.value = "技能列表加载失败";
+  } finally { skillLoading.value = false; }
+}
+async function pickSkill(sk: { id: string; name: string }) {
+  const sid = useSessionStore().activeSessionId;
+  const qs = sid ? `?workspaceId=${encodeURIComponent(sid)}` : "";
+  try {
+    const res = await fetch(`/api/skills/${encodeURIComponent(sk.id)}${qs}`, { headers: { ...getAuthHeaders() } });
+    if (!res.ok) { ElMessage.error("技能读取失败"); return; }
+    const data = await res.json();
+    addContext("skill", sk.name, String(data.prompt || data.content || ""));
+    skillPanelOpen.value = false;
+    ElMessage.success(`已挂载技能：${sk.name}`);
+  } catch { ElMessage.error("技能读取失败"); }
+}
+
 // 可发送：有文本 或 有待上传图片（即使无文本，纯图片消息也允许发送）
-const canSend = computed(() => !!content.value.trim() || pendingImages.value.length > 0);
+const canSend = computed(() => !!content.value.trim() || pendingImages.value.length > 0 || attachedContexts.value.length > 0);
 
 /** 触发文件选择对话框 */
 function triggerImageUpload() {
@@ -376,21 +587,23 @@ function handleKeydown(e: KeyboardEvent) {
 
 // 发送并清空输入框（Enter 与发送按钮共用，确保无论哪种方式发送后输入框都被清空）
 function send() {
-  if (!content.value.trim() && pendingImages.value.length === 0) return;
+  if (!content.value.trim() && pendingImages.value.length === 0 && attachedContexts.value.length === 0) return;
   const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
-  emit("send", content.value, imgs);
+  emit("send", content.value, imgs, buildExtra());
   content.value = "";
   pendingImages.value = [];
+  attachedContexts.value = [];
   nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
 }
 
 // #24 指定发送：与 send() 类似但 emit "sendNow"（空闲直接发 / 运行中插队队首）
 function sendNow() {
-  if (!content.value.trim() && pendingImages.value.length === 0) return;
+  if (!content.value.trim() && pendingImages.value.length === 0 && attachedContexts.value.length === 0) return;
   const imgs = pendingImages.value.length > 0 ? [...pendingImages.value] : undefined;
-  emit("sendNow", content.value, imgs);
+  emit("sendNow", content.value, imgs, buildExtra());
   content.value = "";
   pendingImages.value = [];
+  attachedContexts.value = [];
   nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
 }
 
@@ -675,4 +888,26 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
 .stop-btn:hover {
   background: rgba(243, 139, 168, 0.26);
 }
+
+/* #231/P07 附加上下文 chips 与技能面板 */
+.ctx-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.ctx-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 260px;
+  padding: 3px 8px; border-radius: 999px; font-size: 11px;
+  background: rgba(var(--accent-rgb), 0.1); color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+.ctx-chip b { color: var(--accent); font-weight: 600; }
+.ctx-remove { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+.ctx-remove:hover { color: var(--danger); }
+.skill-panel {
+  margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-input); max-height: 220px; overflow: auto;
+}
+.skill-head { padding: 6px 10px; font-size: 11px; font-weight: 600; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+.skill-hint { padding: 10px; font-size: 12px; color: var(--text-muted); }
+.skill-item { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; cursor: pointer; }
+.skill-item:hover { background: rgba(var(--accent-rgb), 0.1); }
+.skill-name { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.skill-desc { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

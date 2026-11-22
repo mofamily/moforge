@@ -302,7 +302,7 @@ async function openDir(session: SessionInfo) {
   if (!target) return;
   closeAll();
   try {
-    const res = await sessionApi.openInExplorer(target);
+    const res = await sessionApi.openInExplorer(target, session.id);
     if (res.isEmpty) {
       ElMessage.info("目录已打开，但当前为空（该会话可能尚未在此目录产生文件）");
     }

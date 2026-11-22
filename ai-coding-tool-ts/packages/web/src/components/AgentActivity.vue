@@ -187,19 +187,20 @@
     </div>
     </div>
 
-    <!-- #185 / #202 D：正文区（交付物）。有结构化总结卡且过程区收起时压成一行摘要，
-         结论已在总结卡里，避免同一内容重复占屏；点击可随时展开原文。
-         无卡 / 过程区展开 / 流式输出时正文照常完整可见。 -->
+    <!-- #222：结论区（本轮正文）默认展开，展开/收起完全由用户手动控制，绝不自动收起。
+         与「Agent 执行过程」分工不同：过程区在有总结后由父组件 ChatPanelV3 自动收起、用户可展开查看；
+         结论区是完整交付物，总结卡只是浓缩结论，收起只会让用户多点一次。
+         流式输出期间不提供收起按钮（避免收起后新内容不可见），仍由 answerHtml 的 rAF 节流渲染。 -->
     <div v-if="answerText" class="seg seg-answer">
       <span class="gutter"><i class="g-dot text" /></span>
       <div class="body">
-        <button v-if="foldAnswer" class="answer-fold" @click="answerExpanded = true">
+        <button v-if="!answerExpanded" class="answer-fold" @click="answerExpanded = true">
           <el-icon class="caret-ic"><ArrowRight /></el-icon>
-          <span>本轮正文已收起（结论见下方「本轮执行报告」）· 点击展开原文</span>
+          <span>本轮正文已收起 · 点击展开原文</span>
         </button>
         <template v-else>
           <div class="markdown-body answer-body" v-html="answerHtml" />
-          <button v-if="foldableAnswer" class="answer-fold-back" @click="answerExpanded = false">收起正文</button>
+          <button v-if="!streaming" class="answer-fold-back" @click="answerExpanded = false">收起正文</button>
           <span v-if="answerStreaming" class="caret" />
         </template>
       </div>
@@ -222,19 +223,13 @@ const props = defineProps<{
   segments: ExecSeg[];
   /** 本轮是否仍在流式输出（用于显示思考脉冲/光标） */
   streaming?: boolean;
-  /** #185：过程区是否收起。只影响过程区，正文（answer 通道）始终可见 */
+  /** #185：过程区是否收起。只影响过程区；结论区（answer 通道）默认展开且仅手动收起（#222） */
   processCollapsed?: boolean;
-  /** #202 D：该轮是否存在结构化总结卡（有卡且过程区收起时正文压成摘要条） */
-  hasSummaryCard?: boolean;
 }>();
 
-/** #202 D：正文折叠态（组件级局部状态，各轮次实例互不影响） */
-const answerExpanded = ref(false);
-/** 仅「有总结卡 + 过程区收起 + 非流式」时才允许折叠，保证答案始终可达 */
-const foldableAnswer = computed(
-  () => !!props.hasSummaryCard && !!props.processCollapsed && !props.streaming,
-);
-const foldAnswer = computed(() => foldableAnswer.value && !answerExpanded.value);
+// #222：结论区展开态。初值 true = 默认展开；只由用户点击切换，
+// 不再依赖「有总结卡 + 过程区收起 + 非流式」的轮末条件（#221 曾整套删除，按用户澄清恢复为手动控制）。
+const answerExpanded = ref(true);
 
 /** 段展开状态（可折叠的都是工具/文件/思考，按稳定 key 记忆） */
 const expanded = reactive<Record<string, boolean>>({});
@@ -1117,9 +1112,8 @@ function toggleGroup(gid: string) {
 :deep(.lit) { color: #c77d00; }
 :deep(.fn) { color: #3572d9; }
 </style>
-
 <style>
-/* #202 D：正文收纳条（独立于既有 scoped 块，teleport/全局均生效） */
+/* #222：结论区展开/收起控件（独立于 scoped 块，teleport/全局均生效） */
 .answer-fold {
   display: inline-flex;
   align-items: center;

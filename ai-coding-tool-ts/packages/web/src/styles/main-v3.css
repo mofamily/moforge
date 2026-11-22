@@ -1,11 +1,10 @@
 /**
  * V3 设计令牌（main-v3.css）
  *
- * V3 复用 V2 既有组件（TaskList / FileTree / TaskPanel / ChangeRecord 等），
- * 这些组件引用 --bg-card / --radius-lg / --shadow-card / --space-* 等扩展变量。
- * V2 原样式把这些变量挂在 [data-ui-version="v2"] 下，但 V2 独立入口从未设置该属性，
- * 故 V3 改为以 [data-theme] 维度声明（与 settings.applyTheme 写入的 data-theme 对齐），
- * 保证无论浅色/深色都能正确解析，并采用更现代的蓝紫主色。
+ * 组件（FileTree / TaskPanel / ChangeRecord 等）引用 --bg-card / --radius-lg /
+ * --shadow-card / --space-* 等扩展变量，统一以 [data-theme] 维度声明
+ * （与 settings.applyTheme 写入的 data-theme 对齐），保证浅色/深色都能正确解析，
+ * 并采用更现代的蓝紫主色。
  */
 
 :root,
@@ -124,11 +123,68 @@ body {
 }
 [data-theme="light"] .markdown-body {
   color-scheme: light;
+  /* #229 / 墨桥 T-03「覆盖必须深浅成对」：github-markdown-css v5 的深浅变量由
+     @media (prefers-color-scheme) 决定，只看系统/浏览器，不看本应用 data-theme。
+     浏览器夜间模式 + 墨坊设为日间时，媒体查询把 .markdown-body 的 50 个变量全部写成深色，
+     而本分支原来只覆盖 color-scheme → 代码块/表格/引用块仍是一片黑。
+     这里与 [data-theme="dark"] 分支对称，显式把全部变量钉回浅色值。 */
+  --fgColor-accent: #0969da;
+  --bgColor-attention-muted: #fff8c5;
+  --bgColor-default: #ffffff;
+  --bgColor-muted: #f6f8fa;
+  --bgColor-neutral-muted: #818b981f;
+  --borderColor-accent-emphasis: #0969da;
+  --borderColor-attention-emphasis: #9a6700;
+  --borderColor-danger-emphasis: #cf222e;
+  --borderColor-default: #d1d9e0;
+  --borderColor-done-emphasis: #8250df;
+  --borderColor-success-emphasis: #1a7f37;
+  --color-prettylights-syntax-brackethighlighter-angle: #59636e;
+  --color-prettylights-syntax-brackethighlighter-unmatched: #82071e;
+  --color-prettylights-syntax-carriage-return-bg: #cf222e;
+  --color-prettylights-syntax-carriage-return-text: #f6f8fa;
+  --color-prettylights-syntax-comment: #59636e;
+  --color-prettylights-syntax-constant: #0550ae;
+  --color-prettylights-syntax-constant-other-reference-link: #0a3069;
+  --color-prettylights-syntax-entity: #6639ba;
+  --color-prettylights-syntax-entity-tag: #0550ae;
+  --color-prettylights-syntax-keyword: #cf222e;
+  --color-prettylights-syntax-markup-bold: #1f2328;
+  --color-prettylights-syntax-markup-changed-bg: #ffd8b5;
+  --color-prettylights-syntax-markup-changed-text: #953800;
+  --color-prettylights-syntax-markup-deleted-bg: #ffebe9;
+  --color-prettylights-syntax-markup-deleted-text: #82071e;
+  --color-prettylights-syntax-markup-heading: #0550ae;
+  --color-prettylights-syntax-markup-ignored-bg: #0550ae;
+  --color-prettylights-syntax-markup-ignored-text: #d1d9e0;
+  --color-prettylights-syntax-markup-inserted-bg: #dafbe1;
+  --color-prettylights-syntax-markup-inserted-text: #116329;
+  --color-prettylights-syntax-markup-italic: #1f2328;
+  --color-prettylights-syntax-markup-list: #3b2300;
+  --color-prettylights-syntax-meta-diff-range: #8250df;
+  --color-prettylights-syntax-storage-modifier-import: #1f2328;
+  --color-prettylights-syntax-string: #0a3069;
+  --color-prettylights-syntax-string-regexp: #116329;
+  --color-prettylights-syntax-sublimelinter-gutter-mark: #818b98;
+  --color-prettylights-syntax-variable: #953800;
+  --fgColor-attention: #9a6700;
+  --fgColor-danger: #d1242f;
+  --fgColor-default: #1f2328;
+  --fgColor-done: #8250df;
+  --fgColor-muted: #59636e;
+  --fgColor-success: #1a7f37;
+  --borderColor-muted: #d1d9e0b3;
+  --color-prettylights-syntax-invalid-illegal-bg: var(--bgColor-danger-muted);
+  --color-prettylights-syntax-invalid-illegal-text: var(--fgColor-danger);
+  --focus-outlineColor: var(--borderColor-accent-emphasis);
+  --borderColor-neutral-muted: var(--borderColor-muted);
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
 }
 
 /* #13：正文/过程/总结卡代码块语法高亮。markdown-it fence 接 utils/highlight，
-   输出 span.cm|str|num|kw|lit|fn，配色沿用 CodeBlock.vue（Catppuccin），与工具入参/diff 高亮一致。
-   仅作用于 .markdown-body 内的 .code-block，不影响 CodeBlock.vue 自带的 scoped 高亮。 */
+   输出 span.cm|str|num|kw|lit|fn，Catppuccin 配色，与工具入参/diff 高亮一致。
+   仅作用于 .markdown-body 内的 .code-block。 */
 .markdown-body .code-block .kw { color: #cba6f7; }
 .markdown-body .code-block .str { color: #a6e3a1; }
 .markdown-body .code-block .cm { color: #6c7086; font-style: italic; }
