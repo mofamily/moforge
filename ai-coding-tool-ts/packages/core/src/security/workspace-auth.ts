@@ -6,7 +6,7 @@
  * 会话级 allowlist，后续同目录访问直接放行。
  *
  * 为兼顾「不破坏既有 HITL 流」的硬约束，本模块提供两种放行通道，二者并存：
- *   1) env：AI_TOOL_ALLOWED_DIRS（冒号分隔的绝对目录，Windows 亦可）静态放行的额外目录；
+ *   1) env：MOFANG_ALLOWED_DIRS（旧 AI_TOOL_ALLOWED_DIRS 兼容；冒号分隔的绝对目录，Windows 亦可）静态放行的额外目录；
  *   2) 运行时：approve(dir) 在用户经 HITL 批准后将目录加入会话 allowlist。
  *
  * 越权访问一律 throw，并把「请求的绝对路径」写入错误信息，便于上层向用户展示并走授权流程。
@@ -14,6 +14,7 @@
  * + env/approve 放行」的最小正确方案（详见任务说明），拒绝时抛错由工具层原样回传 LLM。
  */
 import * as path from "path";
+import { brandEnv } from "../config/env";
 
 /** 会话级 allowlist：approve() 写入，按 sessionId 隔离（per-session 记忆，避免跨会话越权共享）。 */
 const SESSION_ALLOWED_DIRS = new Map<string, Set<string>>();
@@ -21,9 +22,9 @@ const SESSION_ALLOWED_DIRS = new Map<string, Set<string>>();
 /** #171：会话级拒绝表——用户明确拒过的路径不再重复弹卡（与 #163 级联刷屏同类问题的解法）。 */
 const SESSION_DENIED_PATHS = new Map<string, Set<string>>();
 
-/** 从 AI_TOOL_ALLOWED_DIRS 环境变量读取静态放行目录（冒号分隔的绝对路径）。 */
+/** 从 MOFANG_ALLOWED_DIRS（旧 AI_TOOL_ALLOWED_DIRS 兼容）环境变量读取静态放行目录（冒号分隔的绝对路径）。 */
 function readEnvAllowedDirs(): string[] {
-  const raw = process.env.AI_TOOL_ALLOWED_DIRS;
+  const raw = brandEnv("ALLOWED_DIRS");
   if (!raw) return [];
   return raw
     .split(":")

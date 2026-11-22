@@ -120,6 +120,33 @@ function mapModelMetaRow(r: any): ModelMetaRow {
   };
 }
 
+/** #220：通知级别——success 成功 / error 失败 / warn 取消等中性告警 / info 普通。 */
+export type NotificationLevel = "success" | "error" | "warn" | "info";
+
+/** #220：系统通知历史行（任务终态结果落库，供铃铛中心回看与点击导航）。 */
+export interface NotificationRow {
+  id: string;
+  sessionId: string;
+  level: NotificationLevel;
+  title: string;
+  body: string;
+  read: boolean;
+  createdAt: string;
+}
+
+/** notifications 表下划线列 → 驼峰视图（read 由 0/1 归一为布尔）。 */
+function mapNotificationRow(r: any): NotificationRow {
+  return {
+    id: r.id,
+    sessionId: r.session_id,
+    level: r.level,
+    title: r.title,
+    body: r.body ?? "",
+    read: !!r.read,
+    createdAt: r.created_at,
+  };
+}
+
 /**
  * SQLite 会话管理器
  *
@@ -475,6 +502,24 @@ export class SessionManager {
         updated_at TEXT NOT NULL,
         PRIMARY KEY (session_id)
       );
+    `);
+
+    // #220：系统通知历史（任务终态结果落库，供铃铛中心回看 + 点击直达会话）。
+    // 与 trust_grants/agent_events 等会话级表一致：无外键 CASCADE，删会话由 deleteSession 显式清理。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        level TEXT NOT NULL DEFAULT 'info'
+          CHECK (level IN ('success','error','warn','info')),
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_session ON notifications(session_id);
+      CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(read);
     `);
 
     // 嵌套步骤 + 深度思考/总结 + 二次确认字段（版本化幂等迁移）
@@ -1122,7 +1167,7 @@ export class SessionManager {
    * 删除会话及其**全部**数据。
    *
    * 只有 messages / attachments / task_plans / task_steps / tool_calls 通过外键 CASCADE 挂在
-   * conversations 上；其余会话级表（信任、事件、轨迹、用量、总结、上下文快照）都没有外键，
+   * conversations 上；其余会话级表（信任、事件、轨迹、用量、总结、上下文快照、通知）都没有外键，
    * 必须显式清理 —— 否则删会话后全局统计会永久偏大（#191）。
    * task_interrupts 连 session_id 都没有，只能按所属计划/步骤反查。
    *
@@ -1139,6 +1184,7 @@ export class SessionManager {
       "agent_activity",
       "round_summaries",
       "context_usage",
+      "notifications",
     ];
     const tx = this.db.transaction(() => {
       this.db
@@ -1775,6 +1821,70 @@ export class SessionManager {
       grantedAt: row.granted_at,
       expiresAt: row.expires_at ?? null,
     }));
+  }
+
+  /**
+   * #220：记录一条系统通知（任务终态结果）。总是落库保证历史完整；
+   * 是否弹 OS 弹窗由前端按设置门控，与本方法无关。
+   * @returns 新建通知行（含 id / createdAt / read=false）
+   */
+  addNotification(rec: {
+    sessionId: string;
+    level: NotificationLevel;
+    title: string;
+    body?: string;
+  }): NotificationRow {
+    const row = {
+      id: this.generateId(),
+      session_id: rec.sessionId,
+      level: rec.level,
+      title: rec.title,
+      body: rec.body ?? "",
+      read: 0,
+      created_at: new Date().toISOString(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO notifications (id, session_id, level, title, body, read, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(row.id, row.session_id, row.level, row.title, row.body, row.read, row.created_at);
+    return mapNotificationRow(row);
+  }
+
+  /** #220：按时间倒序取最近 N 条通知（铃铛历史）；rowid 兜底同毫秒的稳定排序。 */
+  listNotifications(limit = 50): NotificationRow[] {
+    const n = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(`SELECT * FROM notifications ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(n) as any[];
+    return rows.map(mapNotificationRow);
+  }
+
+  /** #220：未读通知数（铃铛角标）。 */
+  unreadNotificationCount(): number {
+    const r = this.db.prepare(`SELECT COUNT(*) AS c FROM notifications WHERE read = 0`).get() as { c: number };
+    return r?.c ?? 0;
+  }
+
+  /** #220：标记单条已读。返回是否真的改到行。 */
+  markNotificationRead(id: string): boolean {
+    return this.db.prepare(`UPDATE notifications SET read = 1 WHERE id = ? AND read = 0`).run(id).changes > 0;
+  }
+
+  /** #220：全部标记已读。返回受影响行数。 */
+  markAllNotificationsRead(): number {
+    return this.db.prepare(`UPDATE notifications SET read = 1 WHERE read = 0`).run().changes;
+  }
+
+  /** #220：删除单条通知。 */
+  deleteNotification(id: string): boolean {
+    return this.db.prepare(`DELETE FROM notifications WHERE id = ?`).run(id).changes > 0;
+  }
+
+  /** #220：清空全部通知。返回删除行数。 */
+  clearNotifications(): number {
+    return this.db.prepare(`DELETE FROM notifications`).run().changes;
   }
 
   /**

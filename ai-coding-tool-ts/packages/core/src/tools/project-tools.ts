@@ -43,7 +43,7 @@ function guardProjectCommand(command: string, ctx: ToolContext): string | null {
   if (guard.ok) return null;
   return guard.kind === "protected"
     ? `命令被安全策略拒绝：涉及受保护凭据路径 ${guard.path}（命中 ${guard.pattern}）。`
-    : `命令被安全策略拒绝：涉及工作目录外的路径 ${guard.path}，请先在授权卡中批准或设置 AI_TOOL_ALLOWED_DIRS。`;
+    : `命令被安全策略拒绝：涉及工作目录外的路径 ${guard.path}，请先在授权卡中批准或设置 MOFANG_ALLOWED_DIRS。`;
 }
 
 /**
@@ -58,7 +58,7 @@ function guardProjectCwd(cwd: string, ctx: ToolContext): string | null {
   if (auth.isAuthorized(resolved)) return null;
   return (
     `进程目录越界被拒绝：cwd ${resolved} 不在工作目录或授权目录内。` +
-    `请在授权卡中批准，或设置 AI_TOOL_ALLOWED_DIRS，或不传 cwd 以使用当前工作目录。`
+    `请在授权卡中批准，或设置 MOFANG_ALLOWED_DIRS，或不传 cwd 以使用当前工作目录。`
   );
 }
 
@@ -245,6 +245,7 @@ export const buildTool: Tool = {
         properties: {
           custom: { type: "string", description: "自定义构建命令，覆盖自动检测" },
         },
+      required: [],
       },
     },
   },
@@ -338,6 +339,7 @@ export const installDepsTool: Tool = {
             description: "要安装的包名(空格分隔)，为空则安装项目全部依赖",
           },
         },
+      required: [],
       },
     },
   },
@@ -408,6 +410,7 @@ export const testTool: Tool = {
         properties: {
           filter: { type: "string", description: "测试筛选: 文件路径 或 测试用例名(如 UserTest)" },
         },
+      required: [],
       },
     },
   },
@@ -475,6 +478,7 @@ export const lintTool: Tool = {
         properties: {
           path: { type: "string", description: "限定检查的文件或目录，默认为整个项目" },
         },
+      required: [],
       },
     },
   },
@@ -528,6 +532,7 @@ export const typecheckTool: Tool = {
       parameters: {
         type: "object",
         properties: {},
+      required: [],
       },
     },
   },
@@ -572,7 +577,7 @@ export const projectDetectTool: Tool = {
       name: "project_detect",
       description:
         "检测当前项目类型、框架、包管理器和可用命令。返回项目的完整技术栈信息，包括语言、构建工具、测试框架、linter 和可用的 npm/scripts。在开始任何操作前应先调用此工具了解项目配置。",
-      parameters: { type: "object", properties: {} },
+      parameters: { type: "object", properties: {}, required: [] },
     },
   },
   riskLevel: "safe",

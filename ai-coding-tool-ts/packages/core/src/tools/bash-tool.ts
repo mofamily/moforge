@@ -222,7 +222,18 @@ export const bashTool: Tool = {
   requiresApproval: false,
 
   handler: async (params: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
-    const command = params.command as string;
+    // #231：直接调用 handler（单测 / 子代理 / 旧调用方）时同样要挡住空 command，
+    // 否则 validateCommand → isDangerousCommand → command.trim() 抛 TypeError。
+    // 与 ToolRegistry.execute 的通用守卫互为双保险。
+    const rawCommand = params?.command;
+    if (typeof rawCommand !== "string" || rawCommand.trim() === "") {
+      return {
+        success: false,
+        output: "",
+        error: "bash 工具缺少必填参数 command（要执行的 Shell 命令）。请重新调用并补全。",
+      };
+    }
+    const command = rawCommand;
     const timeoutSec = (params.timeout as number) || 120;
     // §18.6.1 H1：取取消信号，用于 kill 子进程（见下方 spawn 后的监听）
     const signal = context.signal;
@@ -274,7 +285,7 @@ export const bashTool: Tool = {
         error:
           guard.kind === "protected"
             ? `命令被安全策略拒绝：涉及受保护凭据路径 ${guard.path}（命中 ${guard.pattern}）。`
-            : `命令被安全策略拒绝：涉及工作目录外的路径 ${guard.path}，请先在授权卡中批准或设置 AI_TOOL_ALLOWED_DIRS。`,
+            : `命令被安全策略拒绝：涉及工作目录外的路径 ${guard.path}，请先在授权卡中批准或设置 MOFANG_ALLOWED_DIRS。`,
       };
     }
 
@@ -290,7 +301,7 @@ export const bashTool: Tool = {
       if (!(await backendAvailable(mode))) {
         const tip =
           mode === "docker"
-            ? "请安装 Docker Desktop/WSL2，或设 AI_TOOL_SANDBOX_MODE=policy 退回宿主策略沙盒"
+            ? "请安装 Docker Desktop/WSL2，或设 MOFANG_SANDBOX_MODE=policy 退回宿主策略沙盒"
             : mode === "os"
               ? "os 沙盒后端当前仅 Linux(bubblewrap) 可用；Windows/macOS 请改用 policy 或 docker"
               : `沙盒后端「${mode}」尚未实现`;

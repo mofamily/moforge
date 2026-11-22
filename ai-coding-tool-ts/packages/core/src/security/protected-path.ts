@@ -8,6 +8,8 @@
  * （`read_file .env` 实际是放行的）。现匹配前统一把 `\` 归一成 `/`，Windows 再按小写比一次。
  */
 
+import { brandEnv } from "../config/env";
+
 /** 命中即拒绝访问的凭据/密钥路径模式（对归一为正斜杠后的绝对路径生效） */
 const PROTECTED_PATTERNS: RegExp[] = [
   /\/\.git\/config$/,
@@ -30,10 +32,10 @@ const PROTECTED_PATTERNS: RegExp[] = [
 
 /**
  * 逃生开关：调试 dotenv / 自查凭据文件这类合法需求，由用户显式设
- * `AI_TOOL_ALLOW_CREDENTIAL_ACCESS=1` 放开。默认关闭——不给 LLM 自我放行的机会。
+ * `MOFANG_ALLOW_CREDENTIAL_ACCESS=1`（旧 AI_TOOL_ALLOW_CREDENTIAL_ACCESS 兼容）放开。默认关闭——不给 LLM 自我放行的机会。
  */
 export function isCredentialAccessAllowed(): boolean {
-  return process.env.AI_TOOL_ALLOW_CREDENTIAL_ACCESS === "1";
+  return brandEnv("ALLOW_CREDENTIAL_ACCESS") === "1";
 }
 
 /**
@@ -73,7 +75,7 @@ export function checkProtectedPath(absolutePath: string): void {
   if (hit) {
     throw new Error(
       `受保护路径: "${absolutePath}" — 命中凭据保护规则 ${hit}，禁止访问` +
-        `（确需访问请由用户设置环境变量 AI_TOOL_ALLOW_CREDENTIAL_ACCESS=1）`,
+        `（确需访问请由用户设置环境变量 MOFANG_ALLOW_CREDENTIAL_ACCESS=1）`,
     );
   }
 }

@@ -34,6 +34,7 @@ export function createEnvCheckTool(): Tool[] {
                 items: { type: "string" },
               },
             },
+          required: [],
           },
         },
       },

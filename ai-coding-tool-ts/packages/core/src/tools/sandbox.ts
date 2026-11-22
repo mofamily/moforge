@@ -8,7 +8,7 @@
  *
  * 在 bash-tool 既有「命令黑名单 + 超时 + 输出截断」基础上，补齐三类沙箱约束：
  *  1. cwd jail      —— 命令不得通过 `cd`/`pushd` 把工作目录切到工作区之外（#169 起按工作根解析相对路径与 `~`，
- *     不再只拦绝对写法；越界目录可经授权卡或 AI_TOOL_ALLOWED_DIRS 放行。best-effort，Windows 不依赖容器）。
+ *     不再只拦绝对写法；越界目录可经授权卡或 MOFANG_ALLOWED_DIRS（旧 AI_TOOL_ALLOWED_DIRS 兼容）放行。best-effort，Windows 不依赖容器）。
  *  2. 网络出口控制  —— 所有对外网络目标必须命中允许名单（allowlist），否则拒绝执行；
  *                     命中静态 BLOCKED_PATTERNS 的危险命令仍由 bash-tool 原逻辑兜底拦截。
  *  3. 资源上限      —— 超时与最大输出字节数集中可配（默认仍 120s / 50KB），便于策略调整。
@@ -16,7 +16,7 @@
  * 设计原则：
  * - 跨平台 best-effort：真正的 CPU/内存 cgroup / job object 在 Windows 上不可移植，
  *   故以「超时 + 输出上限 + 出口白名单 + cwd 收监」作为务实沙箱，静态规则保留作兜底。
- * - 零破坏面：不修改 ToolContext，配置从内置默认值 + 环境变量（AI_TOOL_NETWORK_ALLOWLIST）读取，
+ * - 零破坏面：不修改 ToolContext，配置从内置默认值 + 环境变量（MOFANG_NETWORK_ALLOWLIST，旧 AI_TOOL_NETWORK_ALLOWLIST 兼容）读取，
  *   避免牵动各测试 mock。
  */
 import type { SandboxConfig, BashVerdict } from "./sandbox-types";
@@ -26,6 +26,7 @@ import * as path from "path";
 
 import { WorkspaceAuthorizer } from "../security/workspace-auth";
 import { resolveCandidate } from "../security/bash-path-guard";
+import { brandEnv } from "../config/env";
 
 /** 沙箱可配置项 */
 
@@ -58,11 +59,11 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 };
 
 /**
- * 读取沙箱配置：允许通过环境变量 AI_TOOL_NETWORK_ALLOWLIST（逗号分隔）覆盖出口白名单。
+ * 读取沙箱配置：允许通过环境变量 MOFANG_NETWORK_ALLOWLIST（旧 AI_TOOL_NETWORK_ALLOWLIST 兼容，逗号分隔）覆盖出口白名单。
  */
 export function loadSandboxConfig(): SandboxConfig {
   const base: SandboxConfig = { ...DEFAULT_SANDBOX_CONFIG };
-  const envList = process.env.AI_TOOL_NETWORK_ALLOWLIST;
+  const envList = brandEnv("NETWORK_ALLOWLIST");
   if (envList) {
     const list = envList
       .split(",")
@@ -71,13 +72,13 @@ export function loadSandboxConfig(): SandboxConfig {
     if (list.length) base.networkEgressAllowlist = list;
   }
   // 执行沙盒后端（功能 C）：默认 policy（无需 Docker/VM）。可选 docker / os / windows-sandbox / microvm。
-  const mode = process.env.AI_TOOL_SANDBOX_MODE;
+  const mode = brandEnv("SANDBOX_MODE");
   if (mode === "docker" || mode === "os" || mode === "windows-sandbox" || mode === "microvm") {
     base.executionMode = mode;
   } else {
     base.executionMode = "policy";
   }
-  const img = process.env.AI_TOOL_SANDBOX_IMAGE;
+  const img = brandEnv("SANDBOX_IMAGE");
   if (img) base.dockerImage = img;
   return base;
 }
@@ -140,7 +141,7 @@ export function evaluateBashSandbox(
               blocked: true,
               blockReason:
                 `cwd 越狱被拒绝：命令把工作目录切到 ${resolved}（工作目录之外）。`
-                + `确需放行请在弹出的授权卡中确认，或由用户设置 AI_TOOL_ALLOWED_DIRS。`,
+                + `确需放行请在弹出的授权卡中确认，或由用户设置 MOFANG_ALLOWED_DIRS。`,
               effectiveCwd,
               maxOutputBytes: config.maxOutputBytes,
             };

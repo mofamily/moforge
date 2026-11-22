@@ -130,7 +130,7 @@ export function createRagIndexTool(ragService: RagService): Tool {
     ): Promise<ToolResult> => {
       const directory = (params.directory as string) || ".";
       // #175：索引 = 读取目录内容 **并把它发给远端 embedding 服务**，因此「工作区外只读」
-      // 这条默认规则不足以放行它——越界目录必须经用户授权（AI_TOOL_ALLOWED_DIRS 或授权卡），
+      // 这条默认规则不足以放行它——越界目录必须经用户授权（MOFANG_ALLOWED_DIRS 或授权卡），
       // 否则一次 rag_index 就能把 ~/.ssh 之类的内容外送。
       const targetAbs = path.resolve(context.workspacePath, directory);
       const auth = new WorkspaceAuthorizer(context.workspacePath, context.sessionId);
@@ -140,7 +140,7 @@ export function createRagIndexTool(ragService: RagService): Tool {
           output: "",
           error:
             `索引目录越界被拒绝：${targetAbs} 不在工作目录或授权目录内。` +
-            `索引会把文件内容发送到 embedding 服务，如确需索引请显式授权该目录（AI_TOOL_ALLOWED_DIRS）。`,
+            `索引会把文件内容发送到 embedding 服务，如确需索引请显式授权该目录（MOFANG_ALLOWED_DIRS）。`,
         };
       }
 
