@@ -1,5 +1,5 @@
 /**
- * 任务面板视图类型（从 stores/task.ts 拆出，供 InlineStepView / InterruptCard 等组件跨文件引用）
+ * 任务面板视图类型（从 stores/task.ts 拆出，供 InterruptCard 等组件与 store 跨文件引用）
  */
 import type { TaskStepItem, TaskPlanItem, PlanConfirmData, InterruptView } from "./task-types";
 export type { TaskStepItem, TaskPlanItem, PlanConfirmData, InterruptView } from "./task-types";
@@ -10,5 +10,5 @@ export type { TaskStepItem, TaskPlanItem, PlanConfirmData, InterruptView } from 
 
 /** 计划确认弹窗所需的数据 */
 
-/** 当前待处理的中断（HITL，§4.6）：前端据此在对应步骤节点渲染 InterruptCard */
+/** 当前待处理的中断（HITL，§4.6）：前端据此在对话区渲染 InterruptCard */
 

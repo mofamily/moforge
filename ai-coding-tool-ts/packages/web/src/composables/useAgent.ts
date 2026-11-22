@@ -13,6 +13,7 @@ import { useProjectStore } from "../stores/project";
 import { useTaskStore } from "../stores/task";
 import { useTimelineStore } from "../stores/timeline";
 import { useActivityStore } from "../stores/activity";
+import { useNotificationsStore } from "../stores/notifications";
 import { useMessageQueueStore } from "../stores/messageQueue";
 import type { SegStatus, SegTool, SegFile } from "../stores/activity";
 import { createChatWS, chatApi } from "../api/chat";
@@ -180,8 +181,7 @@ const summaryStarted = new Set<string>();
 
 /** P1-1：队列排空 watch 只需注册一次（模块级单例），避免 switchSession 等 store 动作反复调用 useAgent 泄漏 watcher */
 let queueDrainWatcherRegistered = false;
-/** P2-8：上次发送失败而保留在队列中的条目 id，阻止自动无限重试 */
-let lastFailedQueueItemId: string | null = null;
+// #219：失败态已下沉到 QueuedMessage.status（显式标记 + 用户可重试），不再用模块级 id 静默拉黑。
 
 /**
  * #55 task_done → done 收尾兜底：复杂任务（executePlan）的轮末总结（round_summary，最长 8s）
@@ -596,6 +596,9 @@ function recordSegments(msg: WSMessage, messageId: string) {
  * Agent 会话组合式：聚合共享运行状态（isRunning/isReady/error/活跃工具）与 chat/settings store，向上层暴露发送/取消等能力。
  * @returns 组合式暴露的响应式状态与方法
  */
+/** #219：供「记忆中心」读取本轮召回轮数的共享状态（不要求组件调用 useAgent，避免副作用）。 */
+export const sharedMemoryRecall = readonly(sharedContextUsage);
+
 export function useAgent() {
   const isReady = sharedIsReady;
   const isRunning = sharedIsRunning;
@@ -611,6 +614,7 @@ export function useAgent() {
   const taskStore = useTaskStore();
   const timelineStore = useTimelineStore();
   const activityStore = useActivityStore();
+  const notificationsStore = useNotificationsStore();
 
   /** 启动运行时长计时器（每 100ms 累加 0.1s） */
   function startElapsedTimer() {
@@ -725,7 +729,7 @@ export function useAgent() {
    * @param content 文本消息内容
    * @param images 可选的多模态图片输入
    */
-  async function sendMessage(content: string, images?: ChatInputImage[]) {
+  async function sendMessage(content: string, images?: ChatInputImage[], extra?: string) {
     // P1-2：新一轮开始前清除上一轮遗留的 task_done 兜底定时器，避免误杀本轮
     if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
     // #24 运行中守卫：此前静默 return / 弹警告直接阻断输入。改为「入队」——
@@ -736,7 +740,7 @@ export function useAgent() {
         ElMessage.warning("请先选择工作目录再发送");
         return;
       }
-      queueStore.enqueue(sid, content, images?.map((img) => ({ dataUrl: img.dataUrl })));
+      queueStore.enqueue(sid, content, images?.map((img) => ({ dataUrl: img.dataUrl })), { extra });
       ElMessage.success("已加入发送队列，当前任务完成后将自动发送");
       return;
     }
@@ -749,7 +753,10 @@ export function useAgent() {
 
     // P2 @文件提及注入：把消息中的 @相对路径 解析为文件内容并追加为代码块。
     // 用户气泡仍展示原始 @引用（literal），只有下发模型的 payload 携带文件正文。
-    const outgoing = await resolveMentions(content);
+    // #231/P07：@ 引用解析 + 附件/技能附加上下文合并，只进入下发 payload，
+    // 用户气泡仍渲染原始 content（与 @ 引用既有口径一致）。
+    const resolved = await resolveMentions(content);
+    const outgoing = extra && extra.trim() ? `${resolved}\n\n${extra.trim()}` : resolved;
 
     const provider = settingsStore.activeProvider;
     if (!provider) {
@@ -1040,6 +1047,8 @@ export function useAgent() {
             if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
             const friendlyMsg = friendlyErrorMessage(msg.message || msg.content || "未知错误");
             error.value = friendlyMsg;
+            // #220：失败终态系统通知（记录历史 + 按设置弹 OS 弹窗）
+            void notificationsStore.recordRunResult({ runKey: assistantId, sessionId, level: "error", title: "任务失败", body: friendlyMsg });
             // Issue B：错误终态也要收敛执行流里的 running 段，否则「正在思考」旋转残留
             activityStore.finalizeStream(assistantId, "error", sessionId);
             chatStore.addMessage({
@@ -1413,8 +1422,12 @@ export function useAgent() {
           timelineStore.setMessageStreaming(assistantId, false);
           chatStore.setStreaming(false);
           isRunning.value = false;
-          // #216：桌面端窗口不在前台时弹 OS 完成通知（web 无桥即 no-op）
-          window.mofangDesktop?.notifyRunDone();
+          // #220：终态系统通知（成功/取消分级）——记录历史 + 按设置弹 OS 弹窗（桌面/Web 通用）
+          void notificationsStore.recordRunResult(
+            msg.cancelled
+              ? { runKey: assistantId, sessionId, level: "warn", title: "任务已取消", body: "本轮任务被用户取消。" }
+              : { runKey: assistantId, sessionId, level: "success", title: "任务完成", body: "本轮任务已完成，点击查看结果。" },
+          );
           currentStreamingAssistantId = null;
           stopElapsedTimer();
           activeToolName.value = "";
@@ -1464,6 +1477,10 @@ export function useAgent() {
             apiKey: "",
             model: provider.model,
             baseURL: provider.baseURL,
+            // 思考强度：按当前模型声明的档位校验后下发（未声明/档位失效 = 不发参数）
+            reasoningEffort: (settingsStore.activeModelReasoningEfforts || []).includes(settingsStore.settings.reasoningEffort || "")
+              ? settingsStore.settings.reasoningEffort
+              : undefined,
             maxTurns: settingsStore.settings.maxTurns,
             // #187：轮末总结输出预算（token），设置页可调
             summaryMaxTokens: settingsStore.settings.summaryMaxTokens,
@@ -1532,45 +1549,64 @@ export function useAgent() {
 
   /** 取消当前正在进行的请求（等价于 cancelSession 无参调用） */
   /**
-   * #24 队列排空：取队首待发消息并发送。sendMessage 完成后 isRunning 翻 false，
-   * 由 watch(isRunning) 再次触发本函数，递归到队列空。运行中/无会话/空队列则直接返回。
+   * #219 队列排空：取「可发送」项（跳过失败项）并发送。
+   * 成功按 id 精确移除刚发出的那一条 —— peekSendable 可能跳过失败项，
+   * 若仍用 dequeue() 取队首会误删失败项，属于「修一个 bug 引出新 bug」。
+   * 失败则显式标记原因，后续消息仍可继续发送，不会被队首失败项卡死。
    */
   function drainNext() {
     const sid = sessionStore.activeSessionId;
     if (!sid || isRunning.value) return;
     queueStore.load(sid);
-    // P2-8：仅「预览」队首而不出队；发送成功后再真正出队，失败则保留在队列中（不丢失），并阻断自动无限重试。
-    const item = queueStore.peek(sid);
+    const item = queueStore.peekSendable(sid);
     if (!item) return;
-    if (item.id === lastFailedQueueItemId) return; // 上次已失败，等待用户手动处理，避免自动重发死循环
-    void sendMessage(item.content, item.images as ChatInputImage[] | undefined)
+    void sendMessage(item.content, item.images as ChatInputImage[] | undefined, item.extra)
       .then(() => {
-        queueStore.dequeue(sid);
-        lastFailedQueueItemId = null;
+        queueStore.remove(sid, item.id);
       })
       .catch((e: unknown) => {
-        error.value = `队列消息发送失败：${e instanceof Error ? e.message : String(e)}`;
-        lastFailedQueueItemId = item.id;
+        const reason = e instanceof Error ? e.message : String(e);
+        error.value = `队列消息发送失败：${reason}`;
+        queueStore.markFailed(sid, item.id, reason);
+      });
+  }
+
+  /** #219：用户点「重试」→ 精确重发「这一条」，而不是让 drainNext 按优先级另挑一条。 */
+  function retryQueueItem(id: string) {
+    const sid = sessionStore.activeSessionId;
+    if (!sid) return;
+    const item = queueStore.items(sid).find((q) => q.id === id);
+    if (!item) return;
+    queueStore.resetFailed(sid, id);
+    error.value = "";
+    if (isRunning.value) return; // 运行中先回到队列，本轮结束由 drainNext 补发
+    void sendMessage(item.content, item.images as ChatInputImage[] | undefined, item.extra)
+      .then(() => { queueStore.remove(sid, id); })
+      .catch((e: unknown) => {
+        const reason = e instanceof Error ? e.message : String(e);
+        error.value = `队列消息发送失败：${reason}`;
+        queueStore.markFailed(sid, id, reason);
       });
   }
 
   /** #24 输入卡「指定发送」：空闲直接发；运行中则经 WS 实时注入（场景1 补充/纠错） */
-  async function sendNowContent(content: string, images?: { dataUrl: string }[]) {
+  async function sendNowContent(content: string, images?: { dataUrl: string }[], extra?: string) {
     const sid = sessionStore.activeSessionId;
     if (!sid) {
       ElMessage.warning("请先选择工作目录再发送");
       return;
     }
     if (!isRunning.value) {
-      await sendMessage(content, images as ChatInputImage[] | undefined);
+      await sendMessage(content, images as ChatInputImage[] | undefined, extra);
       return;
     }
     // 运行中「指定发送」= 实时注入（#24 Tier B）：推给运行中 core AgentLoop，下一轮并入上下文重新推理。
     // 本地乐观渲染用户气泡提供即时反馈；连接不可用时降级入队（恢复后优先发）。
     const imgs = images?.map((img) => ({ dataUrl: img.dataUrl }));
-    const sent = currentWS?.sendRaw({ type: "inject", content }) ?? false;
+    const outgoing = extra && extra.trim() ? `${content}\n\n${extra.trim()}` : content;
+    const sent = currentWS?.sendRaw({ type: "inject", content: outgoing }) ?? false;
     if (!sent) {
-      queueStore.enqueue(sid, content, imgs, { priority: true });
+      queueStore.enqueue(sid, content, imgs, { priority: true, extra });
       ElMessage.warning("连接未就绪，已放入发送队列（恢复后优先发送）");
       return;
     }
@@ -1586,13 +1622,16 @@ export function useAgent() {
     const item = queueStore.take(sid, itemId);
     if (!item) return;
     if (!isRunning.value) {
-      void sendMessage(item.content, item.images as ChatInputImage[] | undefined);
+      // #232 审核修正：原实现漏传 item.extra → 排队期间挂载的附件 / 技能在这条消息上被**静默丢弃**。
+      void sendMessage(item.content, item.images as ChatInputImage[] | undefined, item.extra);
       return;
     }
     // 运行中「指定发送」= 实时注入：移出队列后推给运行中 core，下一轮并入上下文重新推理。
-    const sent = currentWS?.sendRaw({ type: "inject", content: item.content }) ?? false;
+    // #232 审核修正：注入内容也要带上 extra，否则附件 / 技能在这条消息上丢失。
+    const outgoing = item.extra?.trim() ? `${item.content}\n\n${item.extra.trim()}` : item.content;
+    const sent = currentWS?.sendRaw({ type: "inject", content: outgoing }) ?? false;
     if (!sent) {
-      queueStore.enqueue(sid, item.content, item.images, { priority: true });
+      queueStore.enqueue(sid, item.content, item.images, { priority: true, extra: item.extra });
       ElMessage.warning("连接未就绪，已放回发送队列");
       return;
     }
@@ -1807,6 +1846,15 @@ export function useAgent() {
         error.value = friendlyErrorMessage(reason);
         chatStore.addMessage({ role: "system", content: reason });
       }
+    }
+    // #220：失联收敛终态通知——quiet=后端权威已结束（按成功），非 quiet=真断连（按失败）。
+    // 与上方系统消息同口径：冷启动宽限期内的 quiet 收敛是「快照滞后的假运行」，完全无感，不记录/不弹窗。
+    if (aid && (!opts?.quiet || Date.now() > resumeGraceUntil)) {
+      void notificationsStore.recordRunResult(
+        opts?.quiet
+          ? { runKey: aid, sessionId: sid, level: "success", title: "任务已结束", body: "后台任务已结束（完成事件丢失，已自动恢复界面状态）。" }
+          : { runKey: aid, sessionId: sid, level: "error", title: "连接中断", body: reason },
+      );
     }
     currentStreamingAssistantId = null;
   }
@@ -2039,8 +2087,12 @@ export function useAgent() {
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           isRunning.value = false;
-          // #216：桌面端窗口不在前台时弹 OS 完成通知（web 无桥即 no-op）
-          window.mofangDesktop?.notifyRunDone();
+          // #220：终态系统通知（成功/取消分级）——记录历史 + 按设置弹 OS 弹窗（桌面/Web 通用）
+          void notificationsStore.recordRunResult(
+            msg.cancelled
+              ? { runKey: assistantId, sessionId, level: "warn", title: "任务已取消", body: "本轮任务被用户取消。" }
+              : { runKey: assistantId, sessionId, level: "success", title: "任务完成", body: "本轮任务已完成，点击查看结果。" },
+          );
           currentStreamingAssistantId = null;
           stopElapsedTimer();
           if (msg.cancelled) chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
@@ -2053,6 +2105,8 @@ export function useAgent() {
           // #55：error 也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
           if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
           error.value = msg.content || msg.message || "发生错误";
+          // #220：失败终态系统通知（记录历史 + 按设置弹 OS 弹窗）
+          void notificationsStore.recordRunResult({ runKey: assistantId, sessionId, level: "error", title: "任务失败", body: error.value || "发生错误" });
           activityStore.finalizeStream(assistantId, "error", sessionId);
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
@@ -2427,7 +2481,7 @@ export function useAgent() {
       return;
     }
     const candidates = [
-      ".aitool/rules.md", ".aitoolrc", ".cursorrules",
+      ".mofangrc", ".aitool/rules.md", ".aitoolrc", ".cursorrules",
       ".windsurfrules", "CLAUDE.md", "AGENTS.md", "README.md",
     ];
     for (const rel of candidates) {
@@ -2445,7 +2499,7 @@ export function useAgent() {
         }
       } catch { /* ignore */ }
     }
-    reply("未在当前工作目录找到项目规则文件（已尝试 .aitool/rules.md / .aitoolrc / .cursorrules / .windsurfrules / CLAUDE.md / AGENTS.md / README.md）。");
+    reply("未在当前工作目录找到项目规则文件（已尝试 .mofangrc / .aitool/rules.md / .aitoolrc / .cursorrules / .windsurfrules / CLAUDE.md / AGENTS.md / README.md）。");
   }
 
   /** 返回当前会话 id 的 query 串（供 /api/project/file 做越界保护） */
@@ -2535,6 +2589,7 @@ export function useAgent() {
     sendMessage,
     sendNowContent,
     sendNow,
+    retryQueueItem,
     cancelRequest,
     confirmResponse,
     planConfirmResponse,

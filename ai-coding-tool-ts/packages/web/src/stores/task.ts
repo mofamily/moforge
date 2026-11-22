@@ -115,9 +115,8 @@ export const useTaskStore = defineStore("task", () => {
 
 
 
-  /** §10.6 快捷键信号:递增计数触发 TaskCard 相应动作（解耦全局快捷键与卡片本地状态）。
-
-   *  collapse=Ctrl+. 折叠/展开任务卡；pin=Ctrl+Enter 标注思考；replay=Ctrl+R 打开重放。 */
+  /** §10.6 快捷键信号（历史遗留）：原由 V1 useShortcuts 触发、TaskCard 消费；
+   *  #228 清理 V1/V2 后当前无调用方与消费方，信号 API 暂保留（后续清理候选）。 */
 
   const sigCollapse = ref(0);
 
@@ -126,17 +125,17 @@ export const useTaskStore = defineStore("task", () => {
   const sigReplay = ref(0);
 
 /**
- * 自增折叠信号计数，触发任务卡 watch 折叠/展开（快捷键 Ctrl+.）。
+ * 自增折叠信号计数。
  */
   function bumpCollapse() { sigCollapse.value++; }
 
 /**
- * 自增标注信号计数，触发规划期思考标注沉淀（快捷键 Ctrl+Enter）。
+ * 自增标注信号计数。
  */
   function bumpPin() { sigPin.value++; }
 
 /**
- * 自增重放信号计数，触发一键重放（快捷键 Ctrl+R）。
+ * 自增重放信号计数。
  */
   function bumpReplay() { sigReplay.value++; }
 

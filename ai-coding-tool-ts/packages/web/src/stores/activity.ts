@@ -50,6 +50,14 @@ export const useActivityStore = defineStore("activity", () => {
    */
   const streams = ref<Record<string, ExecSeg[]>>({});
 
+  /**
+   * #226：本轮终态信号（assistant 消息 id → done/error）。
+   * finalizeStream 是所有终态（done/error/cancel/pause/断连收敛）的统一入口，在此整体替换引用，
+   * 供 ChatPanelV3 可靠触发「过程区自动收起」。错误终态无总结卡，旧的 roundSummaries watch 不触发；
+   * 且 messages/streams 的原地 mutation 不换引用、非 deep watch 捕捉不到（已实测增量=0）。
+   */
+  const terminalOutcome = ref<Record<string, "done" | "error">>({});
+
   /** 取某消息的执行段序列（只读，可能为空数组） */
   function get(messageId: string): ExecSeg[] {
     return streams.value[messageId] || [];
@@ -64,11 +72,18 @@ export const useActivityStore = defineStore("activity", () => {
   /** 清空单个消息的执行流（重发同一会话某轮时用） */
   function clearStream(messageId: string) {
     streams.value[messageId] = [];
+    // #226：重发/复用 id 时清除终态标记，避免新一轮被上一轮终态信号误收起
+    if (messageId in terminalOutcome.value) {
+      const next = { ...terminalOutcome.value };
+      delete next[messageId];
+      terminalOutcome.value = next;
+    }
   }
 
   /** 清空全部执行流（切换会话时用，避免残留串台）。服务端落库由 load/save 管理，不碰本地存储。 */
   function reset() {
     streams.value = {};
+    terminalOutcome.value = {};
   }
 
   /**
@@ -214,6 +229,8 @@ export const useActivityStore = defineStore("activity", () => {
     sessionId?: string,
   ) {
     const list = get(messageId);
+    // #226：记录本轮终态（整体替换引用 → 触发 ChatPanelV3 收起 watch），空流分支同样适用
+    terminalOutcome.value = { ...terminalOutcome.value, [messageId]: outcome };
     // #40：空执行流也必须走完落库。纯文本问答轮（无工具/思考段）本就可能没有段，
     // 早期 `if (!list.length) return;` 会让这类轮次永远不落库 → 刷新后该轮无执行流，
     // 前端回退到 MessageBubbleV2 且（若 streaming 残留）卡在「正在生成…」。
@@ -262,6 +279,7 @@ export const useActivityStore = defineStore("activity", () => {
   async function load(sessionId: string): Promise<void> {
     if (!sessionId) {
       streams.value = {};
+      terminalOutcome.value = {};
       return;
     }
     const remote = await loadActivity(sessionId);
@@ -270,6 +288,8 @@ export const useActivityStore = defineStore("activity", () => {
       if (Array.isArray(segs)) next[messageId] = segs as ExecSeg[];
     }
     streams.value = next;
+    // #226：历史轮次的收起由 ChatPanelV3 第二处 watch（streams 引用替换触发）负责，终态信号仅用于实时轮
+    terminalOutcome.value = {};
 
     // 能力 B-2 补（#25）：回放历史「本轮对话总结」，写入逐轮容器避免刷新丢失。
     // 与执行流同源 SQLite（round_summaries 表），taskStore 持久化通道一致。
@@ -315,6 +335,7 @@ export const useActivityStore = defineStore("activity", () => {
 
   return {
     streams,
+    terminalOutcome,
     get,
     ensure,
     clearStream,

@@ -39,7 +39,14 @@ export interface QueuedMessage {
 
   images?: { dataUrl: string }[];
 
-  status: "queued" | "sending";
+  /** #231/P07：附件/技能附加上下文，随消息下发但不进气泡 */
+  extra?: string;
+
+  status: "queued" | "sending" | "failed";
+
+  /** #219：发送失败原因，供面板显式展示，不再静默滞留。 */
+
+  failReason?: string;
 
   createdAt: number;
 
@@ -188,7 +195,7 @@ export const useMessageQueueStore = defineStore("messageQueue", () => {
 
     images?: { dataUrl: string }[],
 
-    opts?: { priority?: boolean },
+    opts?: { priority?: boolean; extra?: string },
 
   ): string {
 
@@ -203,6 +210,8 @@ export const useMessageQueueStore = defineStore("messageQueue", () => {
       content,
 
       images,
+
+      extra: opts?.extra,
 
       status: "queued",
 
@@ -358,6 +367,8 @@ export const useMessageQueueStore = defineStore("messageQueue", () => {
       q.content = content;
 
       q.status = "queued";
+
+      q.failReason = undefined;
 
     }
 
@@ -529,9 +540,55 @@ export const useMessageQueueStore = defineStore("messageQueue", () => {
 
 
 
+  /** #219：取「下一条可发送」消息（跳过 failed），并按前端优先级排序。 */
+  function peekSendable(sid: string): QueuedMessage | undefined {
+    load(sid);
+    const list = queues.value[sid];
+    if (!list || !list.length) return undefined;
+    const cand = list.filter((q) => q.status !== "failed");
+    if (!cand.length) return undefined;
+    let best = cand[0];
+    for (const q of cand) {
+      if ((q.priority ?? 0) > (best.priority ?? 0)) best = q;
+    }
+    return best;
+  }
+
+  /** #219：发送失败显式标记（旧实现用 lastFailedQueueItemId 静默拉黑，用户看不出原因也无法操作）。 */
+  function markFailed(sid: string, id: string, reason: string) {
+    load(sid);
+    const list = queues.value[sid];
+    if (!list) return;
+    const q = list.find((x) => x.id === id);
+    if (!q) return;
+    q.status = "failed";
+    q.failReason = reason;
+    queues.value[sid] = [...list];
+  }
+
+  /** #219：用户点「重试」→ 回到 queued 并清除失败原因，由 drainNext 自动补发。 */
+  function resetFailed(sid: string, id: string) {
+    load(sid);
+    const list = queues.value[sid];
+    if (!list) return;
+    const q = list.find((x) => x.id === id);
+    if (!q) return;
+    q.status = "queued";
+    q.failReason = undefined;
+    queues.value[sid] = [...list];
+  }
+
+  /** #219：批量清除失败项（用户确认不需要重试时一键清干净，避免失败项长期占着队列）。 */
+  function clearFailed(sid: string) {
+    load(sid);
+    const list = queues.value[sid];
+    if (!list) return;
+    queues.value[sid] = list.filter((q) => q.status !== "failed");
+  }
+
   return {
 
-    queues, load, items, count, enqueue, dequeue, peek, take, remove, edit, move, promote, setPriority, clear,
+    queues, load, items, count, enqueue, dequeue, peek, peekSendable, markFailed, resetFailed, clearFailed, take, remove, edit, move, promote, setPriority, clear,
 
     queuePolicies, queueDepths, syncServerPolicy, setServerPolicy, setServerDepth,
 

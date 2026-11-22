@@ -1,5 +1,5 @@
 /**
- * 时间线视图类型（从 stores/timeline.ts 拆出，供 MessageBubble / ToolCallGroup 等组件跨文件引用）
+ * 时间线视图类型（从 stores/timeline.ts 拆出的共享类型，供 store 与组件跨文件引用）
  */
 import type { TimelineMessageItem, TimelineToolCallItem, TimelineStepItem, TimelineItem } from "./timeline-types";
 export type { TimelineMessageItem, TimelineToolCallItem, TimelineStepItem, TimelineItem } from "./timeline-types";

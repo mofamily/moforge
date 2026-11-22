@@ -41,8 +41,8 @@ export const sessionApi = {
   create: (data: { name: string; projectPath?: string; model?: string; workspaceDir?: string }) =>
     api.post<SessionInfo>("/workspaces", data),
   /** 在系统文件管理器中打开目录（层1/层2 均可）；返回 isEmpty 供前端提示空目录 */
-  openInExplorer: (path: string) =>
-    api.post<{ ok: boolean; path: string; isEmpty?: boolean }>("/project/open-in-explorer", { path }),
+  openInExplorer: (path: string, workspaceId?: string) =>
+    api.post<{ ok: boolean; path: string; isEmpty?: boolean }>("/project/open-in-explorer", { path, workspaceId }),
   /**
    * 按目录打开工作区（幂等）：该目录已有会话则复用最近一个，否则新建。
    * 返回体附带 `reused` 标记，用于前端区分"切换到已有"还是"新建"。

@@ -9,6 +9,9 @@ import { defineStore } from "pinia";
 import { ref, computed, watch } from "vue";
 
 
+import { ElMessageBox } from "element-plus";
+
+
 import { getAuthHeaders } from "../api/auth";
 
 
@@ -39,6 +42,57 @@ import {
 import type { ProviderConfig, ModelOption, EmbeddingConfig, AppSettings } from "./settings-types";
 
 export type { ProviderConfig, ModelOption, EmbeddingConfig, AppSettings } from "./settings-types";
+
+/**
+ * #221：保存后生效（save-mode）的配置键白名单——单一事实源。
+ * 这些项编辑时只写入草稿层 draft，点「保存」才合并进已提交层 settings 并落盘；
+ * 其余项（外观 / 历史加载 / 系统通知 / 模型厂商 / 执行模式）为即时生效，直接改 settings + saveToServer。
+ * 消费者（useAgent 发送载荷、core 热更新、contextBudget）始终读 settings（已提交层），
+ * 故未保存的草稿不影响实际行为，真正做到「保存后生效」。
+ */
+const SAVE_MODE_KEYS = [
+  "maxTurns",
+  "summaryMaxTokens",
+  "toolTimeout",
+  "maxContextTokens",
+  "permissionPreset",
+  "supervision",
+  "interruptTimeoutMs",
+  "interruptTimeoutAction",
+  "toolPermissions",
+  "embedding",
+] as const;
+
+/** 草稿层类型：仅含 save-mode 键（AppSettings 的子集）。 */
+export type SettingsDraft = Pick<AppSettings, (typeof SAVE_MODE_KEYS)[number]>;
+
+/** 深拷贝（仅处理 JSON 安全的纯对象 / 数组 / 原始值，保留 undefined 键），用于草稿与已提交层引用隔离。 */
+function deepClone<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => deepClone(item)) as unknown as T;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    out[key] = deepClone((value as Record<string, unknown>)[key]);
+  }
+  return out as T;
+}
+
+/** 深比较（键序无关；缺失键与 undefined 视为相等），用于脏检测。 */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => deepEqual(item, b[i]));
+  }
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(ao), ...Object.keys(bo)]);
+  for (const key of keys) {
+    if (!deepEqual(ao[key], bo[key])) return false;
+  }
+  return true;
+}
 
 
 
@@ -229,7 +283,20 @@ export const useSettingsStore = defineStore("settings", () => {
   // P1：默认 UI 版本改为 V3 终态（index.html 入口现已指向 main-v3.ts；旧默认值 'v1' 会导致打开即见 V1 旧布局）
 
 
-  const uiVersion = ref<string>(localStorage.getItem("ai-tool-ui-version") || "v3");
+  /** #225 品牌收口：读新键；旧键有值则一次性迁移（写新删旧）后返回。localStorage 异常安全降级。 */
+  function lsGetMigrated(newKey: string, legacyKey: string): string | null {
+    try {
+      const v = localStorage.getItem(newKey);
+      if (v !== null) return v;
+      const legacy = localStorage.getItem(legacyKey);
+      if (legacy !== null) {
+        localStorage.setItem(newKey, legacy);
+        localStorage.removeItem(legacyKey);
+        return legacy;
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
 
 
 
@@ -386,6 +453,12 @@ export const useSettingsStore = defineStore("settings", () => {
     historyMessageLimit: 30,
     historyTraceLimit: 30,
     historySessionLimit: 30,
+
+    /** #220：系统通知默认——总开关开、成功/失败都弹、仅后台弹（前台不打扰）。记录与弹窗解耦。 */
+    notificationsEnabled: true,
+    notifyOnSuccess: true,
+    notifyOnFailure: true,
+    notifyOnlyWhenBackground: true,
 
 
     // #187：轮末总结输出预算（token）；长报告可调高，0 视为未配置回落 8192
@@ -934,12 +1007,9 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
       }
 
 
-    } catch {
-
-
-      // use defaults
-
-
+    } catch (error) {
+      // #222：打开设置会重读盘，GET 失败必须留痕（沿用内存/本地缓存），不再静默吞错。
+      console.error("[settings] GET /api/config 失败，沿用内存/本地缓存", error);
     }
 
 
@@ -1000,50 +1070,93 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
   /** 将当前设置写入 localStorage 并同步到后端配置接口 */
 
 
-  async function saveToServer() {
-
-
+  /** 落盘当前已提交层。返回是否成功（HTTP 2xx 且无网络错误）；失败时 console.error 留痕，
+   *  调用方据此决定提示——commitDraft 失败会回滚并 throw，即时项 fire-and-forget 仅记录日志。 */
+  async function saveToServer(): Promise<boolean> {
     try {
-
-
       localStorage.setItem("mofang-config", JSON.stringify(stripApiKeysForStorage(settings.value)));
-
-
-    } catch { /* ignore */ }
-
-
-    try {
-
-
-      await fetch("/api/config", {
-
-
-        method: "PUT",
-
-
-        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-
-
-        body: JSON.stringify(settings.value),
-
-
-      });
-
-
-    } catch {
-
-
-      // save failed silently
-
-
+    } catch (error) {
+      console.error("[settings] localStorage 写入失败", error);
     }
-
-
+    try {
+      const res = await fetch("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify(settings.value),
+      });
+      if (!res.ok) {
+        console.error(`[settings] PUT /api/config 失败：HTTP ${res.status}`);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      console.error("[settings] PUT /api/config 网络错误", error);
+      return false;
+    }
   }
 
 
 
 
+
+  // ===== #221：草稿层（save-mode 配置「保存后生效」）=====
+  // settings.value = 已提交层（生效配置，消费者只读它）；draft = save-mode 子集的编辑副本。
+  // 即时生效项直接改 settings + saveToServer，不碰 draft；save-mode 项只改 draft，
+  // 点「保存」时 commitDraft 仅把 save-mode 键合并回 settings 再落盘——
+  // 这样即时项的自动保存（整对象 PUT）不会把未确认的草稿一起冲掉，提交也不会覆盖即时项的改动。
+
+  /** 从已提交层深拷贝 save-mode 子集，作为草稿（键以 SAVE_MODE_KEYS 为单一事实源）。 */
+  function pickDraft(source: AppSettings): SettingsDraft {
+    const src = source as unknown as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of SAVE_MODE_KEYS) {
+      out[key] = deepClone(src[key]);
+    }
+    return out as SettingsDraft;
+  }
+
+  /** 草稿层（save-mode 子集）。面板内 save-mode 编辑器绑定它，而非 settings。 */
+  const draft = ref<SettingsDraft>(pickDraft(settings.value));
+
+  /** 重置草稿基线 = 当前已提交层（面板打开 / 提交后 / 放弃时调用）。 */
+  function initDraft() {
+    draft.value = pickDraft(settings.value);
+  }
+
+  /** 放弃未保存草稿（回到已提交层）。 */
+  function discardDraft() {
+    initDraft();
+  }
+
+  /** 是否有未保存的 save-mode 改动（逐键深比较草稿 vs 已提交层）。 */
+  const isDirty = computed(() => {
+    const d = draft.value as unknown as Record<string, unknown>;
+    const s = settings.value as unknown as Record<string, unknown>;
+    return SAVE_MODE_KEYS.some((key) => !deepEqual(d[key], s[key]));
+  });
+
+  /** 待保存项数（脏键个数），用于按钮「N 项待保存」提示。 */
+  const dirtyCount = computed(() => {
+    const d = draft.value as unknown as Record<string, unknown>;
+    const s = settings.value as unknown as Record<string, unknown>;
+    return SAVE_MODE_KEYS.filter((key) => !deepEqual(d[key], s[key])).length;
+  });
+
+  /** 提交草稿：仅把 save-mode 键合并回已提交层 → 落盘 → 重置基线。不触碰即时项。
+   *  落盘失败时回滚已提交层并 throw——避免「内存已生效但磁盘没存」的假成功（刷新即丢）。 */
+  async function commitDraft() {
+    const d = draft.value as unknown as Record<string, unknown>;
+    const s = settings.value as unknown as Record<string, unknown>;
+    const backup: Record<string, unknown> = {};
+    for (const key of SAVE_MODE_KEYS) backup[key] = deepClone(s[key]);
+    for (const key of SAVE_MODE_KEYS) s[key] = deepClone(d[key]);
+    const ok = await saveToServer();
+    if (!ok) {
+      for (const key of SAVE_MODE_KEYS) s[key] = backup[key];
+      throw new Error("配置落盘失败（PUT /api/config），已回滚未保存的改动");
+    }
+    initDraft();
+  }
 
   /** 待跳转的设置 tab（由外部调用 openSettings(tab) 设置，SettingsPanel 打开时消费） */
 
@@ -1084,16 +1197,31 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
   }
 
 
-  /** 关闭设置面板 */
+  /** 关闭设置面板。#221 复审补：脏关闭确认下沉到 store，使所有关闭路径（面板 X/遮罩、
+   *  状态栏齿轮 toggle）统一受保护——此前齿轮直接翻转 isOpen 会绕过面板确认、静默丢弃草稿。
+   *  有未保存的 save-mode 改动时先确认放弃；用户选「继续编辑」则保持打开。即时项已自动落盘，不受影响。 */
+  async function closeSettings() {
+    if (isDirty.value) {
+      try {
+        await ElMessageBox.confirm(
+          "有未保存的「保存后生效」修改，关闭将放弃这些改动。",
+          "放弃未保存的修改？",
+          { confirmButtonText: "放弃并关闭", cancelButtonText: "继续编辑", type: "warning" },
+        );
+      } catch {
+        return; // 用户选择「继续编辑」，保持面板打开
+      }
+      discardDraft();
+    }
+    isOpen.value = false;
+  }
 
 
-  function closeSettings() { isOpen.value = false; }
-
-
-  /** 切换设置面板开关状态 */
-
-
-  function toggleSettings() { isOpen.value = !isOpen.value; }
+  /** 切换设置面板开关状态。关闭走 closeSettings（含脏确认），打开走 openSettings。 */
+  function toggleSettings() {
+    if (isOpen.value) void closeSettings();
+    else openSettings();
+  }
 
 
 
@@ -1162,7 +1290,7 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
     }
 
 
-    localStorage.setItem("ai-tool-theme", storedTheme);
+    localStorage.setItem("mofang-theme", storedTheme);
 
 
   }
@@ -1234,7 +1362,7 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
   function initTheme() {
 
 
-    const stored = localStorage.getItem("ai-tool-theme") as "dark" | "light" | "system" | null;
+    const stored = lsGetMigrated("mofang-theme", "ai-tool-theme") as "dark" | "light" | "system" | null;
 
 
     if (stored) {
@@ -1439,29 +1567,30 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
 
   function setActiveProvider(id: string) {
-
-
+    // #232 审核修正：此前只改内存、不落盘 —— 刷新页面后回退到服务端 config 里的旧 activeProvider，
+    // #231/P03「一步切厂商」的成果直接丢失。补上落盘（与设置页 VendorConfigCard 的写法一致）。
     settings.value.activeProvider = id;
-
-
+    // 换厂商后旧档位大概率不适用：交给 setReasoningEffort 的校验逻辑清掉
+    setReasoningEffort(settings.value.reasoningEffort);
+    void saveToServer();
   }
 
+  /** 当前激活模型声明的思考强度档位（墨桥等接入方写入 reasoningEfforts；未声明 = 空） */
+  const activeModelReasoningEfforts = computed<string[]>(() => {
+    const provider = activeProvider.value;
+    const model = String(provider?.model || "").trim();
+    if (!provider || !model) return [];
+    const entry = (provider.models || []).find((m) => m.id === model);
+    return Array.isArray(entry?.reasoningEfforts) ? entry!.reasoningEfforts!.map(String) : [];
+  });
 
-
-
-
-  /** 设置当前 UI 版本（v1/v2），并持久化 */
-
-
-  function setUiVersion(version: string) {
-
-
-    uiVersion.value = version;
-
-
-    localStorage.setItem("ai-tool-ui-version", version);
-
-
+  /** 设置思考强度档位：模型未声明档位或档位不在声明集合内时一律清空（保证下发值永远合法） */
+  function setReasoningEffort(effort?: string) {
+    const valid = activeModelReasoningEfforts.value;
+    const next = effort && valid.includes(effort) ? effort : undefined;
+    if (settings.value.reasoningEffort === next) return;
+    settings.value.reasoningEffort = next;
+    void saveToServer();
   }
 
 
@@ -1668,20 +1797,12 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
 
   function setActiveModel(modelId: string) {
-
-
     const provider = activeProvider.value;
-
-
     if (provider) {
-
-
       updateProvider(provider.id, { model: modelId });
-
-
+      // #232 审核修正：同样补落盘，避免刷新后回退到旧模型。
+      void saveToServer();
     }
-
-
   }
 
 
@@ -1695,9 +1816,6 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
 
     initialized,
-
-
-    uiVersion,
 
 
     settings,
@@ -1762,9 +1880,8 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
 
     setActiveProvider,
-
-
-    setUiVersion,
+    activeModelReasoningEfforts,
+    setReasoningEffort,
 
 
     updateProvider,
@@ -1775,6 +1892,13 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
     setActiveModel,
 
+    // #221：草稿层（save-mode「保存后生效」）
+    draft,
+    initDraft,
+    discardDraft,
+    isDirty,
+    dirtyCount,
+    commitDraft,
 
   };
 
