@@ -122,6 +122,7 @@ function renderMarkdown(text: string): string {
 function completer(line: string): [string[], string] {
   const commands = [
     '/help', '/exit', '/clear', '/models', '/model', '/session', '/rules', '/mcp',
+    '/skills', '/skill', '/attach',
   ];
   const hits = commands.filter((c) => c.startsWith(line));
   return [hits.length > 0 ? hits : commands, line];
@@ -152,6 +153,46 @@ export async function startChatLoop(options: {
 }): Promise<void> {
   let currentProviderName = options.providerName;
   let currentModel = options.model;
+
+  /** #231/P07：附件 / 技能附加上下文，下一条消息发送后清空（与 Web 端同一口径）。 */
+  const pendingExtra: string[] = [];
+
+  /** core 的新导出需重建 dist 才可见；动态导入避免旧 dist 时编译/启动失败。 */
+  async function skillsApi(): Promise<any | null> {
+    try {
+      const core: any = await import('@ai-tool/core');
+      return typeof core.listSkills === 'function' ? core : null;
+    } catch { return null; }
+  }
+
+  /**
+   * #232 审核修正：凭据围栏。core 的 file-tools / image-tools 都调用 checkProtectedPath，
+   * 唯独 CLI 的 `/attach` 绕过了它 → 用户可以把 .env / ~/.ssh 的密钥原文拼进 user message
+   * 发往云端模型。这里优先复用 core 的同一份黑名单（动态导入，dist 未重建时降级到本地兜底表）。
+   */
+  const LOCAL_CREDENTIAL_DENY = [
+    /(^|[\\/])\.env(\.[^\\/]*)?$/i,
+    /(^|[\\/])\.ssh[\\/]/i,
+    /(^|[\\/])\.aws[\\/]credentials$/i,
+    /(^|[\\/])\.npmrc$/i,
+    /(^|[\\/])\.netrc$/i,
+    /(^|[\\/])credentials?\.(json|ini|yml|yaml)$/i,
+    /(^|[\\/])secrets?\.(json|ini|yml|yaml|env)$/i,
+  ];
+  async function assertNotCredentialPath(abs: string): Promise<string | null> {
+    try {
+      const core: any = await import('@ai-tool/core');
+      if (typeof core.findProtectedPath === 'function') {
+        const hit = core.findProtectedPath(abs);
+        if (hit) return hit;
+        return null;
+      }
+    } catch { /* dist 未重建：走本地兜底 */ }
+    for (const re of LOCAL_CREDENTIAL_DENY) {
+      if (re.test(abs)) return abs;
+    }
+    return null;
+  }
   let currentApiKey = options.apiKey;
   let currentBaseURL = options.customBaseURL;
   const workspacePath = options.workspacePath || process.cwd();
@@ -267,7 +308,7 @@ export async function startChatLoop(options: {
   }
 
   // ---- 打印欢迎信息 ----
-  console.log(chalk.bold.blue('AI Coding Tool (TypeScript) - Phase 3 CLI'));
+  console.log(chalk.bold.blue('墨坊 MoForge (TypeScript) CLI'));
   console.log(chalk.gray(`Provider: ${currentProviderName} | Model: ${currentModel}`));
   console.log(chalk.gray(`Session: ${session.name} (${session.id})`));
   console.log(chalk.gray('输入消息开始对话，') + chalk.cyan('/help') + chalk.gray(' 查看命令'));
@@ -302,6 +343,9 @@ export async function startChatLoop(options: {
       ['/exit', '退出并保存会话'],
       ['/clear', '清空当前会话历史'],
       ['/models', '列出所有可用模型'],
+      ['/skills', '列出可用技能（~/.mofang/skills/*.md 与项目 .mofang/skills/）'],
+      ['/skill <name>', '挂载技能，其指令会随下一条消息一起下发'],
+      ['/attach <path>', '附带文件内容到下一轮（相对/绝对路径均可）'],
       ['/model <id> [model] [key]', '切换模型，可选传入 API Key'],
       ['/session', '列出所有会话'],
       ['/session new', '创建新会话'],
@@ -403,16 +447,49 @@ export async function startChatLoop(options: {
       }
     } catch { /* planning optional */ }
 
+    // #231/P07：附加上下文只进入下发 payload，终端历史里仍显示用户原文
+    const outgoingInput = pendingExtra.length
+      ? `${input}\n\n${pendingExtra.join('\n\n')}`
+      : input;
+    // #232 审核修正：旧实现在**发送前**就清空 pendingExtra ——
+    // 一旦网络报错 / API 报错 / Ctrl+C 中断，用户挂载的技能与附件就凭空消失，必须重新 /skill、/attach。
+    // 现在改为：失败时把附加上下文还原回队列，供用户直接重试。
+    const extraSnapshot = pendingExtra.slice();
+    pendingExtra.length = 0;
+
     try {
       const events = useExecutePlan
-        ? agent.executePlan(input, plan)
-        : agent.run(input);
+        ? agent.executePlan(outgoingInput, plan)
+        : agent.run(outgoingInput);
+
+      // #233：模型把 `<think>…</think>` 夹在 content 里的情况，core 已拆分为
+      // thinking 事件。CLI 此前**没有** thinking 分支 → 思考内容会被静默丢弃。
+      // 这里用灰色流式输出并与正文明确分隔，保证 CLI 与 Web 表现一致。
+      let thinkStarted = false;
 
       for await (const event of events) {
         if (agentAborted) break; // Ctrl+C 中断
 
         switch (event.type) {
+          case 'thinking': {
+            const phase = (event as any).phase;
+            const content = (event as any).content || '';
+            if (phase === 'chat' && content) {
+              if (!thinkStarted) {
+                thinkStarted = true;
+                process.stdout.write(chalk.dim('\n  [思考] '));
+              }
+              process.stdout.write(chalk.dim(content));
+            }
+            break;
+          }
+
           case 'text':
+            // #233：思考结束 → 换行并回到正文提示，避免思考与正文糊在一起
+            if (thinkStarted) {
+              thinkStarted = false;
+              process.stdout.write(chalk.reset('\n\nAI  > '));
+            }
             fullResponse += event.content;
             process.stdout.write(event.content);
             break;
@@ -490,6 +567,14 @@ export async function startChatLoop(options: {
 
       if (agentAborted) {
         process.stdout.write(chalk.yellow(' [已中断]'));
+        // #237 修正：中断走的是 break（正常路径），不会进 catch，
+        // 附件还原逻辑（下方 catch 内）不执行 → /skill /attach 挂载的上下文丢失。
+        // 这里补齐还原，与 catch 分支保持一致。
+        if (extraSnapshot.length) {
+          pendingExtra.unshift(...extraSnapshot);
+          extraSnapshot.length = 0; // 防止下方 catch 再还原一次（避免重复）
+          console.log(chalk.yellow('\n附加上下文（附件 / 技能）已保留，可直接重试本条消息'));
+        }
       }
 
       process.stdout.write('\n');
@@ -497,6 +582,12 @@ export async function startChatLoop(options: {
     } catch (error: unknown) {
       const errMsg = error instanceof Error ? error.message : String(error);
       console.error(chalk.red(`\n错误: ${errMsg}`));
+      // #232 审核修正：发送失败时把附加上下文还回队列（否则用户白挂载一次）。
+      // #237：若中断分支已还原并清空 extraSnapshot，这里不会再重复还原。
+      if (extraSnapshot.length) {
+        pendingExtra.unshift(...extraSnapshot);
+        console.log(chalk.yellow('附加上下文（附件 / 技能）已保留，可直接重试本条消息'));
+      }
     }
   }
 
@@ -520,8 +611,61 @@ export async function startChatLoop(options: {
     }
 
     if (trimmed === '/help') { showHelp(); rl.prompt(); return; }
-    if (trimmed === '/clear') { agent.clearHistory(); console.log(chalk.green('对话历史已清空。')); rl.prompt(); return; }
+    // #232 审核修正：/clear 清空对话历史时也应清掉已挂载但尚未发送的附件 / 技能，
+    // 否则下一条消息会突然带上上一轮的附加上下文。
+    if (trimmed === '/clear') {
+      agent.clearHistory();
+      pendingExtra.length = 0;
+      console.log(chalk.green('对话历史已清空。'));
+      rl.prompt(); return;
+    }
     if (trimmed === '/models') { showModels(); rl.prompt(); return; }
+
+    // #231/P07：CLI 侧同步提供技能 / 附件能力，避免只改 Web
+    if (trimmed === '/skills') {
+      const api = await skillsApi();
+      if (!api) console.log(chalk.yellow('技能模块未就绪，请先执行 pnpm --filter @ai-tool/core build'));
+      else {
+        const list = api.listSkills(process.cwd());
+        if (!list.length) console.log(chalk.yellow('暂无技能。可在 ~/.mofang/skills/ 或项目 .mofang/skills/ 放 .md 文件。'));
+        else for (const sk of list) console.log(`  ${chalk.cyan(sk.id.padEnd(20))} ${chalk.gray(sk.description || sk.name)} ${chalk.dim(`[${sk.source}]`)}`);
+      }
+      rl.prompt(); return;
+    }
+    // #232 审核修正：`/skills foo` 原会被 startsWith('/skill') 当成「挂载名为 foo 的技能」而静默执行。
+    // 现在只接受精确的 `/skill` 或 `/skill <name>`。
+    if (trimmed === '/skill' || trimmed.startsWith('/skill ')) {
+      const id = trimmed.split(/\s+/)[1];
+      if (!id) { console.log(chalk.yellow('用法: /skill <name>（先 /skills 列出）')); rl.prompt(); return; }
+      const api = await skillsApi();
+      if (!api) { console.log(chalk.yellow('技能模块未就绪，请先执行 pnpm --filter @ai-tool/core build')); rl.prompt(); return; }
+      const sk = api.getSkill(id, process.cwd());
+      if (!sk) { console.log(chalk.red(`技能不存在: ${id}`)); rl.prompt(); return; }
+      pendingExtra.push(api.renderSkillPrompt(sk));
+      console.log(chalk.green(`已挂载技能 ${sk.name}，将随下一条消息下发`));
+      rl.prompt(); return;
+    }
+    if (trimmed === '/attach' || trimmed.startsWith('/attach ')) {
+      const target = trimmed.slice('/attach'.length).trim();
+      if (!target) { console.log(chalk.yellow('用法: /attach <文件路径>')); rl.prompt(); return; }
+      const abs = path.isAbsolute(target) ? target : path.resolve(process.cwd(), target);
+      // #232 审核修正：先过凭据围栏（与 Agent 的 read_file 同一套规则），拒绝把密钥文件送进模型。
+      const denied = await assertNotCredentialPath(abs);
+      if (denied) {
+        console.log(chalk.red(`拒绝附带：${denied} 属于凭据文件，受安全策略保护`));
+        rl.prompt(); return;
+      }
+      try {
+        const text = fs.readFileSync(abs, 'utf8');
+        const body = text.slice(0, 12000);
+        pendingExtra.push(`--- 附件：${path.basename(abs)} ---\n${body}`);
+        console.log(chalk.green(
+          `已附带 ${path.basename(abs)}（${body.length} 字符${text.length > body.length ? '，已截断' : ''}）`));
+      } catch (e) {
+        console.log(chalk.red(`读取失败: ${e instanceof Error ? e.message : String(e)}`));
+      }
+      rl.prompt(); return;
+    }
 
     if (trimmed.startsWith('/model')) {
       const parts = trimmed.split(/\s+/);
