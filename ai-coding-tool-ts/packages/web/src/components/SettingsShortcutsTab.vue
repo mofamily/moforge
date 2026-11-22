@@ -22,9 +22,6 @@ const shortcuts = [
   { keys: 'Ctrl + Home',   desc: '对话区跳到顶部' },
   { keys: 'Ctrl + End',    desc: '对话区跳到底部' },
   { keys: 'Esc',           desc: '关闭弹窗 / 取消中断 / 停止运行中任务' },
-  { keys: 'Ctrl + .',      desc: '折叠 / 展开任务卡' },
-  { keys: 'Ctrl + R',      desc: '一键重放当前任务' },
-  { keys: 'Ctrl + Enter',  desc: '标注规划期思考并沉淀（📌）' },
 ];
 </script>
 

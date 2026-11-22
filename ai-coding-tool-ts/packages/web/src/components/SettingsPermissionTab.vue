@@ -18,7 +18,7 @@
     </aside>
 
     <div class="perm-main">
-    <SettingCard title="权限预设" desc="选一个档位，决定 Agent 自动执行多少、需要你确认多少">
+    <SettingCard title="权限预设" desc="选一个档位，决定 Agent 自动执行多少、需要你确认多少" mode="save">
       <!-- #54：原生 radio → element-plus el-radio-group（卡片样式保留在 el-radio 上） -->
       <el-radio-group v-model="permissionPreset" class="preset-list" @change="handlePresetChange">
         <el-radio
@@ -56,7 +56,7 @@
       </div>
     </SettingCard>
 
-    <SettingCard title="监督粒度" desc="在档位之上额外加强监督，只会更严、不会更松；不确定就保持默认">
+    <SettingCard title="监督粒度" desc="在档位之上额外加强监督，只会更严、不会更松；不确定就保持默认" mode="save">
       <el-radio-group v-model="supervision" class="preset-list" @change="handleSupervisionChange">
         <el-radio
           v-for="opt in supervisionOptions"
@@ -79,6 +79,7 @@
     <SettingCard
       title="授权等待与超时"
       desc="Agent 请求授权时最多等多久、超时后怎么处理。此前固定 10 分钟且一律按「用户拒绝」处理，不可配置"
+      mode="save"
     >
       <div class="interrupt-cfg">
         <div class="ic-row">
@@ -112,6 +113,7 @@
     <SettingCard
       title="各命令细项权限"
       desc="在档位之上对单个命令做覆盖；留「跟随档位」即按上面预设裁决。硬底线命令（删文件 / git push 等）不受「放行」影响"
+      mode="save"
     >
       <div class="tool-override-head">
         <span class="to-col to-name">命令</span>
@@ -183,11 +185,14 @@ import SettingCard from "./SettingCard.vue";
 const settingsStore = useSettingsStore();
 
 /* ----------------------------- 侧边目录导航 ----------------------------- */
-/** 目录项：与下方 5 张卡片按渲染顺序一一对应（无需给卡片加 id） */
+/** 目录项：与下方 6 张卡片按渲染顺序一一对应（无需给卡片加 id）。
+ *  #221 复审补：原漏「授权等待与超时」（#3 加卡时未同步目录）→ 6 卡仅 5 标签，
+ *  点「各命令细项权限/信任管理」滚错卡、滚到末卡无高亮。此处补齐对齐。 */
 const sections = [
   { label: '权限预设' },
   { label: '硬底线' },
   { label: '监督粒度' },
+  { label: '授权等待与超时' },
   { label: '各命令细项权限' },
   { label: '信任管理' },
 ];
@@ -239,25 +244,25 @@ type Preset = 'autonomous' | 'balanced' | 'cautious' | 'strict';
 type Supervision = 'off' | 'step' | 'risky-only' | 'full';
 type OverrideValue = 'auto' | 'allow' | 'deny' | 'ask';
 
-const permissionPreset = ref<Preset>(settingsStore.settings.permissionPreset || 'balanced');
-const supervision = ref<Supervision>(settingsStore.settings.supervision || 'step');
+// #221：权限为「保存后生效」——本地 ref 从草稿层 draft 初始化（tab 每次挂载重读），
+// 编辑只写 draft，点面板「保存」才合并落盘；core 门禁读已提交层 settings，未保存不影响行为。
+const permissionPreset = ref<Preset>(settingsStore.draft.permissionPreset || 'balanced');
+const supervision = ref<Supervision>(settingsStore.draft.supervision || 'step');
 
 // #163：授权等待时长（分钟，UI 口径）与超时处理方式；落盘统一换算成毫秒
 type InterruptAction = 'decline' | 'pause_only' | 'wait';
 const interruptTimeoutMinutes = ref<number>(
-  Math.round((settingsStore.settings.interruptTimeoutMs ?? 600000) / 60000)
+  Math.round((settingsStore.draft.interruptTimeoutMs ?? 600000) / 60000)
 );
 const interruptTimeoutAction = ref<InterruptAction>(
-  (settingsStore.settings.interruptTimeoutAction as InterruptAction) || 'decline'
+  (settingsStore.draft.interruptTimeoutAction as InterruptAction) || 'decline'
 );
 
 function handleInterruptCfgChange() {
   const m = Number(interruptTimeoutMinutes.value);
   const minutes = Number.isFinite(m) && m >= 0 ? m : 10;
-  settingsStore.updateSettings({
-    interruptTimeoutMs: minutes * 60000,
-    interruptTimeoutAction: interruptTimeoutAction.value,
-  });
+  settingsStore.draft.interruptTimeoutMs = minutes * 60000;
+  settingsStore.draft.interruptTimeoutAction = interruptTimeoutAction.value;
 }
 
 // 文案与 core/agent/permission-policy.ts 的 resolveToolGate 严格对应，避免"UI 说一套、执行另一套"
@@ -342,39 +347,32 @@ function riskLabel(risk: string): string {
   )[risk] || risk;
 }
 
-const overrideCount = computed(() => Object.keys(settingsStore.settings.toolPermissions).length);
+const overrideCount = computed(() => Object.keys(settingsStore.draft.toolPermissions).length);
 
 // 当前某命令的覆盖值（未设置=auto 跟随档位）
 function currentOverride(name: string): OverrideValue {
-  const v = settingsStore.settings.toolPermissions[name];
+  const v = settingsStore.draft.toolPermissions[name];
   return (v as OverrideValue) || 'auto';
 }
 
-// 设置/清除某命令覆盖：auto 即从 map 删除，确保「跟随档位」不残留脏数据
+// 设置/清除某命令覆盖：auto 即从 map 删除，确保「跟随档位」不残留脏数据。
+// #221：只写草稿层，点「保存」才落盘 + 随下一条消息热更新到 agent（§4.8 端到端生效）。
 function setOverride(name: string, value: OverrideValue) {
-  const next: Record<string, 'allow' | 'deny' | 'ask'> = { ...settingsStore.settings.toolPermissions };
+  const next: Record<string, 'allow' | 'deny' | 'ask'> = { ...settingsStore.draft.toolPermissions };
   if (value === 'auto') {
     delete next[name];
   } else {
     next[name] = value;
   }
-  settingsStore.updateSettings({ toolPermissions: next });
-  // 立即持久化 + 随下一条消息热更新到 agent（§4.8 端到端生效）
-  void settingsStore.saveToServer();
+  settingsStore.draft.toolPermissions = next;
 }
 
 function resetOverrides() {
-  settingsStore.updateSettings({ toolPermissions: {} });
-  void settingsStore.saveToServer();
-}
-
-// 预设 / 监督切换后立即落盘，避免刷新后丢失（此前只改内存、不保存，是「设置无效」的主因之一）
-function persist() {
-  void settingsStore.saveToServer();
+  settingsStore.draft.toolPermissions = {};
 }
 
 function handlePresetChange() {
-  settingsStore.settings.permissionPreset = permissionPreset.value;
+  settingsStore.draft.permissionPreset = permissionPreset.value;
   switch (permissionPreset.value) {
     case 'autonomous':
       supervision.value = 'off';
@@ -389,13 +387,11 @@ function handlePresetChange() {
       supervision.value = 'full';
       break;
   }
-  settingsStore.settings.supervision = supervision.value;
-  persist();
+  settingsStore.draft.supervision = supervision.value;
 }
 
 function handleSupervisionChange() {
-  settingsStore.settings.supervision = supervision.value;
-  persist();
+  settingsStore.draft.supervision = supervision.value;
 }
 
 /* ----------------------------- 信任管理 ----------------------------- */

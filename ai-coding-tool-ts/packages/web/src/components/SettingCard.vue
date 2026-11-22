@@ -6,11 +6,16 @@
          Vue 3.5 的 block 树在锚点追踪时会拿到已被置空的旧 vnode → 打开设置面板即抛
          `Cannot read properties of null (reading 'subTree')`（patchElement 栈）。
          改为「结构恒定 + 用 $slots 只决定头部的显隐外壳」，避免把插槽存在性作为整体分支。 -->
-    <header v-if="title || desc || hasHeaderSlot" class="sc-header">
-      <slot name="header">
-        <h4 v-if="title" class="sc-title">{{ title }}</h4>
-        <p v-if="desc" class="sc-desc">{{ desc }}</p>
-      </slot>
+    <header v-if="title || desc || hasHeaderSlot || mode" class="sc-header">
+      <div class="sc-header-main">
+        <slot name="header">
+          <h4 v-if="title" class="sc-title">{{ title }}</h4>
+          <p v-if="desc" class="sc-desc">{{ desc }}</p>
+        </slot>
+      </div>
+      <!-- #221：生效模式标签。instant=即时生效（改完自动落盘）；save=保存后生效（需点「保存」）。
+           mode 是稳定 prop，不参与 #48 的插槽存在性分支，故不会重新引入锚点竞态。 -->
+      <span v-if="mode" class="sc-mode" :class="'sc-mode-' + mode" :title="modeHint">{{ modeLabel }}</span>
     </header>
     <div class="sc-body">
       <slot />
@@ -24,14 +29,23 @@ import { computed, useSlots } from "vue";
 /**
  * SettingCard —— 设置页通用卡片容器
  * 参考 墨坊 / 现代 macOS 设置：圆角卡片、顶部标题区、内容区分行。
+ * #221：新增 mode 生效模式标签（instant 即时生效 / save 保存后生效），让用户一眼知道哪些项需点保存。
  */
-defineProps<{ title?: string; desc?: string }>();
+const props = defineProps<{ title?: string; desc?: string; mode?: "instant" | "save" }>();
 
 /**
  * 是否存在具名 header 插槽。用 `useSlots()` 取一次并暴露为布尔，
  * 供模板在稳定作用域内判断，避免直接在 v-if 里读 `$slots` 造成的锚点竞态（见模板注释 #48）。
  */
 const hasHeaderSlot = computed(() => !!useSlots().header);
+
+/** #221：模式标签文案与悬浮解释。 */
+const modeLabel = computed(() => (props.mode === "save" ? "保存后生效" : "即时生效"));
+const modeHint = computed(() =>
+  props.mode === "save"
+    ? "修改后需点击下方「保存」按钮才生效，并写入配置文件"
+    : "修改后立即生效，并自动写入配置文件（无需点保存）"
+);
 </script>
 
 <style scoped>
@@ -43,8 +57,36 @@ const hasHeaderSlot = computed(() => !!useSlots().header);
   box-shadow: var(--shadow-card, 0 2px 12px rgba(0, 0, 0, 0.06));
 }
 .sc-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border);
+}
+.sc-header-main {
+  flex: 1;
+  min-width: 0;
+}
+/* #221：生效模式标签——即时=中性绿，保存=琥珀（与风险/状态标签同一套色板）。 */
+.sc-mode {
+  flex-shrink: 0;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  cursor: help;
+}
+.sc-mode-instant {
+  color: #1a7f37;
+  background: rgba(26, 127, 55, 0.12);
+}
+.sc-mode-save {
+  color: #9a6700;
+  background: rgba(154, 103, 0, 0.14);
 }
 .sc-title {
   font-size: 15px;

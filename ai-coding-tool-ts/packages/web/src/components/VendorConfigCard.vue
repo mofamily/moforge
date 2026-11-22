@@ -1,5 +1,5 @@
 <template>
-  <SettingCard class="vendor-card" :class="{ 'is-active': isActive }">
+  <SettingCard class="vendor-card" :class="{ 'is-active': isActive }" mode="instant">
     <template #header>
       <div class="vc-head">
         <!-- #54：原生 radio → element-plus el-radio（单向受控：选中态由 activeProviderId 驱动） -->

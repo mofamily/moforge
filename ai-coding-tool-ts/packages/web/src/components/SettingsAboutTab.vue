@@ -1,13 +1,22 @@
 <template>
   <div class="about-tab">
-    <SettingCard title="关于" desc="{{ BRAND.full }} — 类 Claude Code 的本地 AI 编程工坊">
+    <SettingCard title="关于" :desc="aboutDesc">
       <div class="about-content">
         <div class="about-logo">
-          <svg width="48" height="48" viewBox="0 0 64 64" fill="none">
-            <circle cx="32" cy="32" r="28" fill="var(--bg-input)" />
-            <rect x="16" y="20" width="32" height="28" rx="5" fill="var(--accent)" />
-            <circle cx="44" cy="28" r="5" fill="#16161e" />
-            <circle cx="44" cy="39" r="5" fill="#16161e" />
+          <!-- 品牌视觉规范 §2：朱砂底 + 宣纸墨滴，方印孔寓意「器出于墨」 -->
+          <svg width="48" height="48" viewBox="0 0 96 96" role="img" :aria-label="BRAND.full">
+            <defs>
+              <linearGradient id="aboutBg" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#AB4A2C" />
+                <stop offset="1" stop-color="#8C3620" />
+              </linearGradient>
+            </defs>
+            <rect width="96" height="96" rx="21.6" fill="url(#aboutBg)" />
+            <path
+              fill-rule="evenodd"
+              d="M48 18 C42 32 24 46 24 63 C24 77 34 86 48 86 C62 86 72 77 72 63 C72 46 54 32 48 18 Z M40 57 H56 V72 H40 Z"
+              fill="#F6EFE4"
+            />
           </svg>
           <div class="about-title">
             <strong>{{ BRAND.full }}</strong>
@@ -30,7 +39,7 @@
 
         <p class="about-footer">
           构建：{{ buildTime }}<br />
-          双栈策略：TypeScript 先写框架（验证架构） + Java 同步实现（验证能力）
+          墨坊以 TypeScript 实现为主，Java 版用于同步验证架构可行性；两者均在本地运行。
         </p>
       </div>
     </SettingCard>
@@ -45,6 +54,14 @@ import SettingCard from "./SettingCard.vue";
 
 const settingsStore = useSettingsStore();
 const buildTime = new Date().toLocaleString("zh-CN", { hour12: false });
+
+/**
+ * 关于页一句话定位（产品定义口径）。
+ * 原实现把 `{{ BRAND.full }}` 写进**静态属性** `desc="..."`，Vue 不解析属性值里的插值，
+ * 于是界面上原样显示花括号；且「类 Claude Code」是早期内部类比，不是产品对外定位。
+ * 现改为计算属性 + 品牌语：墨坊 = 造器，本地优先、数据全留本机。
+ */
+const aboutDesc = computed(() => `${BRAND.full} — 造器于墨，本地优先的 AI 编程工坊；数据与模型凭据全部留在本机。`);
 
 const themeLabel = computed(() => {
   const map: Record<string, string> = { dark: "深色", light: "浅色", system: "跟随系统" };

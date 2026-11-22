@@ -1,12 +1,12 @@
 <template>
   <div class="agent-tab">
-    <SettingCard title="Agent 配置" desc="控制对话轮数与工具调用超时，影响 Agent 单轮循环的行为">
+    <SettingCard title="Agent 配置" desc="控制对话轮数与工具调用超时，影响 Agent 单轮循环的行为" mode="save">
       <SettingRow title="最大对话轮数" desc="Agent 单次任务最多调用模型的轮数。填 0 = 不限制（仍有连续失败熔断与「停止任务」兜底）">
         <div class="inline-control">
           <input
             type="number"
             class="modern-input"
-            :value="settingsStore.settings.maxTurns"
+            :value="settingsStore.draft.maxTurns"
             @input="(e) => handleMaxTurnsChange((e.target as HTMLInputElement).value)"
             min="0"
             max="10000"
@@ -21,7 +21,7 @@
         <input
           type="number"
           class="modern-input"
-          :value="settingsStore.settings.summaryMaxTokens"
+          :value="settingsStore.draft.summaryMaxTokens"
           @input="(e) => handleSummaryMaxTokensChange((e.target as HTMLInputElement).value)"
           min="1024"
           max="32768"
@@ -33,7 +33,7 @@
         <input
           type="number"
           class="modern-input"
-          :value="settingsStore.settings.toolTimeout"
+          :value="settingsStore.draft.toolTimeout"
           @input="(e) => handleToolTimeoutChange((e.target as HTMLInputElement).value)"
           min="30"
           max="600"
@@ -44,7 +44,7 @@
         <input
           type="number"
           class="modern-input"
-          :value="settingsStore.settings.maxContextTokens"
+          :value="settingsStore.draft.maxContextTokens"
           @input="(e) => handleMaxContextTokensChange((e.target as HTMLInputElement).value)"
           min="2048"
           max="128000"
@@ -52,7 +52,7 @@
         />
       </SettingRow>
     </SettingCard>
-    <SettingCard title="历史加载" desc="长会话/长轨迹只渲染最近 N 条，超出部分点「加载更多」按需取，避免一次渲染全量卡死前端">
+    <SettingCard title="历史加载" desc="长会话/长轨迹只渲染最近 N 条，超出部分点「加载更多」按需取，避免一次渲染全量卡死前端" mode="instant">
       <SettingRow title="对话消息条数" desc="当前会话对话区一次渲染的最近消息数（默认 20）">
         <input type="number" class="modern-input" :value="settingsStore.settings.historyMessageLimit || 30" @input="(e) => updateLimit('historyMessageLimit', (e.target as HTMLInputElement).value)" min="5" max="500" />
       </SettingRow>
@@ -63,40 +63,98 @@
         <input type="number" class="modern-input" :value="settingsStore.settings.historySessionLimit || 30" @input="(e) => updateLimit('historySessionLimit', (e.target as HTMLInputElement).value)" min="10" max="1000" />
       </SettingRow>
     </SettingCard>
+    <SettingCard title="系统通知" desc="任务完成/失败时记入通知中心（状态栏铃铛），并按下方开关弹出系统通知——离开页面也能第一时间知道结果" mode="instant">
+      <SettingRow title="启用通知" desc="总开关：开启后所有任务终态都记入通知历史；关闭则不记录、不弹窗">
+        <el-switch
+          :model-value="settingsStore.settings.notificationsEnabled"
+          @change="handleNotifyEnabled"
+        />
+      </SettingRow>
+      <SettingRow title="成功时弹窗" desc="任务成功完成时弹出系统通知（历史记录始终保留，不受此开关影响）">
+        <el-switch
+          :model-value="settingsStore.settings.notifyOnSuccess"
+          :disabled="!settingsStore.settings.notificationsEnabled"
+          @change="(v) => updateNotify('notifyOnSuccess', v)"
+        />
+      </SettingRow>
+      <SettingRow title="失败/取消时弹窗" desc="任务失败、被取消或连接中断时弹出系统通知">
+        <el-switch
+          :model-value="settingsStore.settings.notifyOnFailure"
+          :disabled="!settingsStore.settings.notificationsEnabled"
+          @change="(v) => updateNotify('notifyOnFailure', v)"
+        />
+      </SettingRow>
+      <SettingRow title="仅后台时弹窗" desc="开启后只有页面失焦（切到别的标签页/应用，桌面端最小化或失焦）才弹窗；正看着页面则不打扰">
+        <el-switch
+          :model-value="settingsStore.settings.notifyOnlyWhenBackground"
+          :disabled="!settingsStore.settings.notificationsEnabled"
+          @change="(v) => updateNotify('notifyOnlyWhenBackground', v)"
+        />
+      </SettingRow>
+    </SettingCard>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from "vue";
+import { ElMessage } from "element-plus";
 import { useSettingsStore } from "../stores/settings";
+import { useNotificationsStore } from "../stores/notifications";
 import SettingCard from "./SettingCard.vue";
 import SettingRow from "./SettingRow.vue";
 
 const settingsStore = useSettingsStore();
+const notificationsStore = useNotificationsStore();
 
-/** #187：0 = 不限制，输入框右侧显式标注，避免用户以为填 0 是「不执行」 */
-const isUnlimitedTurns = computed(() => settingsStore.settings.maxTurns === 0);
+/** #187：0 = 不限制，输入框右侧显式标注，避免用户以为填 0 是「不执行」。
+ *  #221：读草稿层——输入框绑定 draft，提示需跟随用户正在编辑的值（保存前即时反馈）。 */
+const isUnlimitedTurns = computed(() => settingsStore.draft.maxTurns === 0);
 
+// #221：Agent 行为参数为「保存后生效」——只写草稿层 draft，点面板「保存」才合并落盘。
 function handleMaxTurnsChange(v: string) {
   const n = parseInt(v);
   // #187：0 = 不限制，是合法值；只有非法输入才回落 30（旧实现 `|| 30` 会把 0 吞掉）
-  settingsStore.updateSettings({ maxTurns: Number.isFinite(n) && n >= 0 ? n : 30 });
+  settingsStore.draft.maxTurns = Number.isFinite(n) && n >= 0 ? n : 30;
 }
 function handleSummaryMaxTokensChange(v: string) {
   const n = parseInt(v);
-  settingsStore.updateSettings({ summaryMaxTokens: Number.isFinite(n) && n >= 1024 ? n : 8192 });
+  settingsStore.draft.summaryMaxTokens = Number.isFinite(n) && n >= 1024 ? n : 8192;
 }
 function handleToolTimeoutChange(v: string) {
-  settingsStore.updateSettings({ toolTimeout: parseInt(v) || 120 });
+  settingsStore.draft.toolTimeout = parseInt(v) || 120;
 }
 function handleMaxContextTokensChange(v: string) {
   const n = parseInt(v);
-  settingsStore.updateSettings({ maxContextTokens: (Number.isFinite(n) && n >= 2048 ? n : 8192) });
+  settingsStore.draft.maxContextTokens = Number.isFinite(n) && n >= 2048 ? n : 8192;
 }
 
+// #221：历史加载为「即时生效」——改完立即落盘（与通知开关一致），刷新后不丢。
 function updateLimit(key: "historyMessageLimit" | "historyTraceLimit" | "historySessionLimit", v: string) {
   const n = parseInt(v);
-  if (Number.isFinite(n) && n > 0) settingsStore.updateSettings({ [key]: n });
+  if (Number.isFinite(n) && n > 0) {
+    settingsStore.updateSettings({ [key]: n });
+    void settingsStore.saveToServer();
+  }
+}
+
+/** #220：启用通知总开关——开启时在用户手势内请求浏览器授权（桌面端直接视为已授权）。 */
+async function handleNotifyEnabled(v: boolean | string | number) {
+  const enabled = Boolean(v);
+  settingsStore.updateSettings({ notificationsEnabled: enabled });
+  void settingsStore.saveToServer();
+  if (!enabled) return;
+  const perm = await notificationsStore.requestWebPermission();
+  if (perm === "denied") {
+    ElMessage.warning("浏览器已拒绝通知权限，请在地址栏站点设置中允许通知，否则只会记录历史、不弹窗");
+  } else if (perm === "unsupported") {
+    ElMessage.warning("当前环境不支持系统通知弹窗，通知仍会记入铃铛历史");
+  }
+}
+
+/** #220：成功/失败/仅后台三个弹窗子开关（记录不受其影响，仅门控 OS 弹窗）。 */
+function updateNotify(key: "notifyOnSuccess" | "notifyOnFailure" | "notifyOnlyWhenBackground", v: boolean | string | number) {
+  settingsStore.updateSettings({ [key]: Boolean(v) });
+  void settingsStore.saveToServer();
 }
 
 </script>

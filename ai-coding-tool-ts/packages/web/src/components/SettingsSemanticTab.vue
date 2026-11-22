@@ -10,16 +10,27 @@
 <template>
   <div class="semantic-tab">
     <div class="st-section">
-      <div class="st-section-title">语义检索（Embedding）</div>
+      <div class="st-section-title">
+        <span>语义检索（Embedding）</span>
+        <span class="st-mode-save" title="修改后需点击「保存配置」或面板底部「保存设置」才生效，并写入配置文件">保存后生效</span>
+      </div>
       <p class="st-desc">
         把历史对话 / 知识库向量化，供「召回 N 轮」语义检索使用。召回内容为轮次摘要；
         会话内近期原文由对话窗口直接携带。
       </p>
+      <div class="st-chain">
+        <div class="st-chain-title">这条链路在「记忆」页可以看到全貌</div>
+        <div class="st-chain-flow">写入记忆 → 向量化入库（同一套 zvec）→ 语义检索召回 → 注入 LLM 上下文</div>
+        <div class="st-chain-note">
+          向量库不只存代码：全局画像 user_profile、会话轮次 sessions_*、任务步骤 task_steps 都是集合。
+          关闭语义召回时，记忆改由 SQLite 结构化表做关键词兜底，<b>不会失效</b>，只是失去语义相似度排序。
+        </div>
+      </div>
 
       <div class="st-row st-row-switch">
         <span class="st-label">语义召回</span>
         <el-switch v-model="emb.enabled" />
-        <span class="st-hint" style="padding-top: 6px;">关闭后「召回 N 轮」恒为 0（轮次不再向量化入库）。</span>
+        <span class="st-hint" style="padding-top: 6px;">关闭后「召回 N 轮」恒为 0（轮次不再向量化入库），用户画像仍由结构化表兜底。</span>
       </div>
 
       <template v-if="emb.enabled">
@@ -119,8 +130,9 @@ import { ElMessage } from "element-plus";
 import { useSettingsStore } from "../stores/settings";
 
 const settingsStore = useSettingsStore();
-// 取 embedding 配置（默认值已在 store 初始化时保证存在）
-const emb = computed(() => settingsStore.settings.embedding!);
+// #221：语义检索为「保存后生效」——绑定草稿层 draft.embedding，编辑只改草稿，
+// 点「保存配置」或面板「保存设置」才 commitDraft 落盘（默认值已在 store 初始化时保证存在）。
+const emb = computed(() => settingsStore.draft.embedding!);
 
 // #118：回退链路的默认向量模型镜像（与 server 端 FALLBACK_EMBED_MODEL 保持一致，仅用于页面展示与预填）
 const FALLBACK_EMBED: Record<string, { model: string; dimension: number }> = {
@@ -236,15 +248,17 @@ onMounted(() => {
   loadStatus();
 });
 
-// #18 修复：把当前 embedding 配置落盘（localStorage + 后端 PUT /api/config），保证重开会话后 agent-service 能读到
+// #18/#221：提交草稿落盘（commitDraft 仅合并 save-mode 键 → PUT /api/config），保证重开会话后 agent-service 能读到。
+// 保留本页独立「保存配置」按钮：提交后不关闭面板，便于「保存 → 测试连接」迭代（测试打的是服务端磁盘配置）。
 const saving = ref(false);
 async function saveConfig() {
   saving.value = true;
   try {
-    await settingsStore.saveToServer();
+    await settingsStore.commitDraft();
     ElMessage.success("语义检索配置已保存");
     await loadStatus();
-  } catch {
+  } catch (error) {
+    console.error("[semantic] 保存配置失败", error);
     ElMessage.error("保存失败，请重试");
   } finally {
     saving.value = false;
@@ -259,8 +273,13 @@ onMounted(loadStatus);
 <style scoped>
 .semantic-tab { display: flex; flex-direction: column; gap: 18px; }
 .st-section { display: flex; flex-direction: column; gap: 14px; }
-.st-section-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.st-section-title { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.st-mode-save { font-size: 11px; font-weight: 600; line-height: 1; padding: 4px 8px; border-radius: 6px; white-space: nowrap; cursor: help; color: #9a6700; background: rgba(154, 103, 0, 0.14); }
 .st-desc { font-size: 13px; line-height: 1.6; color: var(--text-secondary); margin: 0; }
+.st-chain { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.st-chain-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.st-chain-flow { font-size: 12px; color: var(--accent); line-height: 1.6; }
+.st-chain-note { font-size: 12px; color: var(--text-muted); line-height: 1.6; }
 .st-row { display: grid; grid-template-columns: 140px 1fr; align-items: start; gap: 12px; }
 .st-row-switch { align-items: center; }
 .st-label { font-size: 13px; color: var(--text-secondary); padding-top: 6px; }

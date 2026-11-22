@@ -9,6 +9,13 @@
       </SettingRow>
     </SettingCard>
 
+    <SettingCard
+      title="数据库明细"
+      desc="只读查看 ~/.mofang/sessions.db 的表与行数；删除会话前后刷新即可确认对应数据确实已清除"
+    >
+      <DbViewer />
+    </SettingCard>
+
     <SettingCard title="危险操作" desc="请谨慎执行以下操作">
       <SettingRow title="清空本地缓存" desc="清空后所有 localStorage 配置会重置（后端 config.json 不受影响），用于排查 UI bug">
         <button class="danger-btn" @click="handleClearLocalStorage">清空缓存</button>
@@ -22,6 +29,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { useProjectStore } from "../stores/project";
 import SettingCard from "./SettingCard.vue";
 import SettingRow from "./SettingRow.vue";
+import DbViewer from "./DbViewer.vue";
 
 const projectStore = useProjectStore();
 
@@ -35,7 +43,7 @@ async function handleClearLocalStorage() {
   } catch {
     return; // 用户取消
   }
-  for (const k of ["mofang-config", "aitool-config", "ai-tool-theme", "ai-tool-ui-version", "v3-file-ratio"]) {
+  for (const k of ["mofang-config", "mofang-theme", "mofang-ui-version", "mofang-auth-token", "aitool-config", "ai-tool-theme", "ai-tool-ui-version", "v3-file-ratio"]) {
     localStorage.removeItem(k);
   }
   ElMessage.success("已清空，页面即将刷新");

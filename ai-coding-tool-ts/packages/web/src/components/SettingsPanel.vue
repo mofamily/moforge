@@ -1,9 +1,9 @@
 <template>
-  <div class="settings-overlay" @click.self="$emit('close')">
+  <div class="settings-overlay" @click.self="requestClose">
     <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <header class="sp-header">
         <h3 id="settings-title">设置</h3>
-        <button class="sp-close" @click="$emit('close')" aria-label="关闭">
+        <button class="sp-close" @click="requestClose" aria-label="关闭">
           <el-icon><Close /></el-icon>
         </button>
       </header>
@@ -39,11 +39,20 @@
           <span v-if="saveStatus === 'success'" class="sp-save-status success">
             <el-icon><Check /></el-icon> 设置已保存
           </span>
-          <span v-if="saveStatus === 'error'" class="sp-save-status error">
+          <span v-else-if="saveStatus === 'error'" class="sp-save-status error">
             <el-icon><Warning /></el-icon> 保存失败，请重试
           </span>
+          <span v-else-if="settingsStore.isDirty" class="sp-save-status dirty">
+            <el-icon><Warning /></el-icon> {{ settingsStore.dirtyCount }} 项待保存
+          </span>
+          <span v-else class="sp-footer-hint">「即时生效」项已自动保存；「保存后生效」项修改后需点保存</span>
         </div>
-        <button class="sp-save-btn" :disabled="saving" @click="handleSave">
+        <button
+          class="sp-save-btn"
+          :class="{ dirty: settingsStore.isDirty }"
+          :disabled="saving || !settingsStore.isDirty"
+          @click="handleSave"
+        >
           <span v-if="saving" class="sp-save-spin"><el-icon class="is-loading"><Loading /></el-icon></span>
           {{ saving ? '保存中…' : '保存设置' }}
         </button>
@@ -53,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, shallowRef, markRaw, watch } from "vue";
+import { ref, computed, shallowRef, markRaw, onMounted } from "vue";
 import {
   Close,
   Check,
@@ -69,6 +78,7 @@ import {
   InfoFilled,
   Grid,
   Search,
+  Platform,
 } from "@element-plus/icons-vue";
 import { useSettingsStore } from "../stores/settings";
 
@@ -82,6 +92,7 @@ import SettingsDataTab from "./SettingsDataTab.vue";
 import SettingsShortcutsTab from "./SettingsShortcutsTab.vue";
 import SettingsAboutTab from "./SettingsAboutTab.vue";
 import SettingsSemanticTab from "./SettingsSemanticTab.vue";
+import SettingsDesktopTab from "./SettingsDesktopTab.vue";
 
 /**
  * SettingsPanel —— 设置主壳（左侧分组导航 + 右侧动态内容）。
@@ -104,10 +115,16 @@ const tabs = [
   { id: 'about',       icon: markRaw(InfoFilled),  label: '关于' },
 ] as const;
 
+// 「桌面」Tab 仅桌面端渲染（桌宠/目录对话框/系统通知都是桌面壳能力，浏览器版没有意义）
+const isDesktop = Boolean(window.mofangDesktop);
+const visibleTabs = isDesktop
+  ? [...tabs, { id: 'desktop' as const, icon: markRaw(Platform), label: '桌面' }]
+  : [...tabs];
+
 const groups = [
-  { id: 'general', label: '通用', tabs: tabs.filter((t) => ['model', 'appearance', 'shortcuts'].includes(t.id)) },
-  { id: 'agent',   label: 'Agent', tabs: tabs.filter((t) => ['agent', 'capability', 'permission', 'memory', 'semantic'].includes(t.id)) },
-  { id: 'system',  label: '系统', tabs: tabs.filter((t) => ['data', 'about'].includes(t.id)) },
+  { id: 'general', label: '通用', tabs: visibleTabs.filter((t) => ['model', 'appearance', 'shortcuts'].includes(t.id)) },
+  { id: 'agent',   label: 'Agent', tabs: visibleTabs.filter((t) => ['agent', 'capability', 'permission', 'memory', 'semantic'].includes(t.id)) },
+  { id: 'system',  label: '系统', tabs: visibleTabs.filter((t) => ['desktop', 'data', 'about'].includes(t.id)) },
 ];
 
 const components: Record<string, any> = {
@@ -120,44 +137,58 @@ const components: Record<string, any> = {
   data: markRaw(SettingsDataTab),
   shortcuts: markRaw(SettingsShortcutsTab),
   about: markRaw(SettingsAboutTab),
+  desktop: markRaw(SettingsDesktopTab),
   semantic: markRaw(SettingsSemanticTab),
 };
 
 const activeTab = ref<typeof tabs[number]['id']>('model');
 const activeComponent = computed(() => components[activeTab.value]);
 
-// #74：若打开设置时指定了目标 tab（如从「语义检索未启用」提示跳转），自动切到该 tab
-watch(
-  () => settingsStore.isOpen,
-  (open) => {
-    if (open) {
-      const t = settingsStore.consumePendingTab();
-      if (t && components[t]) activeTab.value = t as typeof activeTab.value;
-    }
-  },
-);
-
 const saving = ref(false);
 const saveStatus = ref<"" | "success" | "error">("");
 
-/** 保存：先写 localStorage 兜底，再同步到后端；成功后 800ms 自动关闭。 */
+// #74/#221：面板由父级 v-if="isOpen" 挂载，挂载时 isOpen 已为 true——非 immediate 的 watch(isOpen)
+// 永不触发，故「待跳转 tab」与「草稿基线」都在 onMounted 处理（每次打开都是全新挂载）。
+onMounted(() => {
+  // 消费待跳转 tab（如从「语义检索未启用」提示跳转到 semantic）。
+  const t = settingsStore.consumePendingTab();
+  if (t && components[t]) activeTab.value = t as typeof activeTab.value;
+  // #222：每次打开设置都重读磁盘实时配置（loadFromServer 刷新已提交层），再落草稿基线。
+  // 此前仅 App 启动读一次盘，启动后手改 config.json 再打开设置看不到新值；现「打开即同步」断根。
+  // 基线必须在重读之后：否则草稿落在旧值上会误判脏、甚至点保存把旧值覆盖回新值。
+  // loadFromServer 内部对失败已兜底（不 throw），故无需再等 initialized。
+  void (async () => {
+    await settingsStore.loadFromServer();
+    settingsStore.initDraft();
+    saveStatus.value = "";
+  })();
+});
+
+/** #221：保存 = 提交草稿（仅 save-mode 键合并回已提交层并落盘，即时项不受影响）；成功后 800ms 自动关闭。 */
 async function handleSave() {
+  if (!settingsStore.isDirty) return;
   saving.value = true;
   saveStatus.value = "";
   try {
-    localStorage.setItem("mofang-config", JSON.stringify(settingsStore.settings));
-    await settingsStore.saveToServer();
+    await settingsStore.commitDraft();
     saveStatus.value = "success";
     setTimeout(() => {
       emit('close');
       saveStatus.value = "";
     }, 800);
-  } catch {
+  } catch (error) {
+    console.error("[settings] 保存失败", error);
     saveStatus.value = "error";
     setTimeout(() => { saveStatus.value = ""; }, 3000);
   } finally {
     saving.value = false;
   }
+}
+
+/** #221：关闭统一交给 store.closeSettings（脏确认已下沉到 store，覆盖齿轮等所有关闭路径）。
+ *  面板只发出 close 事件，由父级调用 closeSettings；不在此重复确认逻辑，避免双来源。 */
+function requestClose() {
+  emit('close');
 }
 </script>
 
@@ -314,6 +345,8 @@ async function handleSave() {
 }
 .sp-save-status.success { color: var(--success); }
 .sp-save-status.error { color: var(--danger); }
+.sp-save-status.dirty { color: #9a6700; }
+.sp-footer-hint { font-size: 12px; color: var(--text-muted); line-height: 1.4; }
 .sp-save-btn {
   background: var(--accent);
   color: #ffffff;
@@ -331,5 +364,7 @@ async function handleSave() {
 .sp-save-btn:hover:not(:disabled) { background: var(--accent-hover); }
 .sp-save-btn:active:not(:disabled) { transform: translateY(1px); }
 .sp-save-btn:disabled { opacity: 0.65; cursor: not-allowed; }
+/* #221：有未保存改动时按钮高亮（外发光），与禁用态形成明显区分。 */
+.sp-save-btn.dirty { box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.25); }
 .sp-save-spin { display: inline-flex; align-items: center; }
 </style>

@@ -1,11 +1,11 @@
 <template>
   <div class="memory-tab">
-    <SettingCard title="用户记忆" desc="让 Agent 记住你常用的偏好、约定与个人信息，下次直接复用">
+    <SettingCard title="记忆中心" desc="一眼看清 Agent 记住了什么：偏好摘要、全局 / 项目 / 会话分层与召回链路">
       <div class="memory-body">
         <MemoryPanel />
       </div>
     </SettingCard>
-    <SettingCard title="向量库（zvec RAG）" desc="查看语义检索后建立的向量集合与文档，可手动触发代码库索引">
+    <SettingCard title="向量库（zvec RAG）" desc="同一套向量库同时存放全局记忆、会话轮次、任务步骤与代码索引；集合按用途分类标注，可手动触发代码库索引">
       <RagViewer />
     </SettingCard>
   </div>

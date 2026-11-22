@@ -1,6 +1,6 @@
 <template>
   <div class="appearance-tab">
-    <SettingCard title="外观" desc="界面主题与显示偏好">
+    <SettingCard title="外观" desc="界面主题与显示偏好" mode="instant">
       <SettingRow title="主题" desc="选择你喜欢的界面风格，或跟随系统自动切换" vertical>
         <div class="theme-options">
           <button

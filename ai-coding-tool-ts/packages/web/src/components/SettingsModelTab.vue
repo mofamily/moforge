@@ -69,6 +69,7 @@
     <SettingCard
       title="扩展搜索工具 · anysearch"
       desc="配置 anysearch API Key 后，Agent 即可调用 anysearch 工具做可溯源实时检索（与 web_search 互补）"
+      mode="instant"
     >
       <div class="anysearch-card">
         <label class="as-label">anysearch API Key</label>
