@@ -4,7 +4,7 @@
  * 导出符号：configRouter。
  */
 import { Router } from "express";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, chmodSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, chmodSync, copyFileSync, unlinkSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 import { logger } from "../logger.js";
@@ -271,16 +271,68 @@ function mergeProviders(seed: any[], stored: any[], base?: any[]): any[] {
 }
 
 /**
+ * 读取 config.json 原文（兼容 Windows 记事本另存带来的 UTF-8 BOM）。
+ * BOM 残留会让 JSON.parse 直接抛 Unexpected token，历史上属「配置突然读不出来」的隐形原因。
+ */
+function readConfigText(): string {
+  return readFileSync(CONFIG_PATH, "utf-8").replace(/^\uFEFF/, "");
+}
+
+/**
+ * #226 损坏现场保留（墨桥 D-06）：把解析失败的 config.json 改名成
+ * config.corrupt-<时间戳>.json，**绝不删除**；返回保留路径（失败返回 null）。
+ * 不保留的后果是：下一次 PUT 会把损坏文件整体覆盖，用户原来的 provider/Key 再也找不回。
+ */
+function preserveCorruptConfig(): string | null {
+  const ts = new Date().toISOString().replace(/[-:]/g, "").replace("T", "").slice(0, 14);
+  const target = join(CONFIG_DIR, `config.corrupt-${ts}.json`);
+  try {
+    renameSync(CONFIG_PATH, target);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取写前备份 config.json.bak（存在且可解析才返回）。 */
+function readBackupConfig(): any | null {
+  const bakPath = `${CONFIG_PATH}.bak`;
+  if (!existsSync(bakPath)) return null;
+  try {
+    return JSON.parse(readFileSync(bakPath, "utf-8").replace(/^\uFEFF/, ""));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 加载并合并配置：从 CONFIG_PATH 读取存储配置与默认配置合并，activeProvider 悬空时回退首个 Provider（#51）。
  * @returns 合并后的完整配置对象
  */
 export function loadConfig(): typeof defaultConfig {
   let stored: any = {};
-  try {
-    if (existsSync(CONFIG_PATH)) {
-      stored = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
+  if (existsSync(CONFIG_PATH)) {
+    try {
+      stored = JSON.parse(readConfigText());
+    } catch (err) {
+      // #226（墨桥 D-06）：解析失败**不能**静默当默认值 —— 上层拿默认值再 saveConfig 会把
+      // 用户配置整体覆盖成默认。先把现场保留，再尝试用写前备份恢复。
+      const keptAs = preserveCorruptConfig();
+      const recovered = readBackupConfig();
+      if (recovered) {
+        stored = recovered;
+        logger.warn(
+          "config",
+          `config.json 解析失败（${(err as Error)?.message}），已从 config.json.bak 恢复；损坏副本：${keptAs ?? "保留失败"}`,
+        );
+      } else {
+        logger.error(
+          "config",
+          `config.json 解析失败（${(err as Error)?.message}）且无可用备份，本次回退默认配置；损坏副本：${keptAs ?? "保留失败"}`,
+        );
+      }
     }
-  } catch { /* use default */ }
+  }
   const merged: typeof defaultConfig = { ...defaultConfig, ...stored };
   merged.providers = mergeProviders(defaultConfig.providers, stored.providers);
   // #51：activeProvider 悬空（指向不存在或已被归位替换的 id）时回退第一个 Provider，
@@ -367,16 +419,58 @@ export function saveConfig(config: typeof defaultConfig) {
     chmodSync(CONFIG_DIR, 0o700);
   } catch { /* 权限已满足或非属主，忽略 */ }
 
-  const tmpPath = `${CONFIG_PATH}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  const json = JSON.stringify(config, null, 2);
+
+  // #226（墨桥 D-06）：内容完全相同就不写盘、也不轮转备份 —— 否则每次 PUT 都会把
+  // config.json.bak 冲成当前内容，真出问题时反而没有「上一版」可用。
   try {
-    chmodSync(tmpPath, 0o600);
-    renameSync(tmpPath, CONFIG_PATH);
-    chmodSync(CONFIG_PATH, 0o600);
+    if (existsSync(CONFIG_PATH) && readFileSync(CONFIG_PATH, "utf-8") === json) return;
+  } catch { /* 读不到就照常写 */ }
+
+  // 写前备份：旧文件 → config.json.bak（备份失败只告警，不阻断本次保存）
+  try {
+    if (existsSync(CONFIG_PATH)) copyFileSync(CONFIG_PATH, `${CONFIG_PATH}.bak`);
   } catch (err) {
-    logger.error("config", "保存配置文件失败", (err as Error)?.message);
+    logger.warn("config", `备份 config.json 失败（继续写入）`, (err as Error)?.message);
+  }
+
+  const tmpPath = `${CONFIG_PATH}.${process.pid}.tmp`;
+  writeFileSync(tmpPath, json, { mode: 0o600 });
+  try {
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch { /* Windows 上 chmod 语义有限，忽略 */ }
+    renameSync(tmpPath, CONFIG_PATH);
+  } catch (err) {
+    // Windows 下 rename 可能被杀软/索引器短暂占用（EPERM/EBUSY）。同步 API 没有 sleep，
+    // 与其自旋阻塞事件循环，不如降级为直接覆写：保住本次保存比坚持原子性更重要。
+    logger.warn("config", "原子替换失败，降级为直接覆写", (err as Error)?.message);
+    try {
+      writeFileSync(CONFIG_PATH, json, { mode: 0o600 });
+    } finally {
+      try {
+        unlinkSync(tmpPath);
+      } catch { /* 临时文件清不掉不影响主文件 */ }
+    }
+  }
+
+  try {
+    chmodSync(CONFIG_PATH, 0o600);
+  } catch { /* 同上 */ }
+
+  // 二次读比对：把「写了但没生效」从静默失败变成显式错误
+  let written: string;
+  try {
+    written = readFileSync(CONFIG_PATH, "utf-8");
+  } catch (err) {
+    logger.error("config", "配置写入后回读失败", (err as Error)?.message);
     throw err;
   }
+  if (written !== json) {
+    logger.error("config", "配置写入校验失败：落盘内容与预期不一致", `expect=${json.length}B actual=${written.length}B`);
+    throw new Error("配置写入校验失败：落盘内容与预期不一致（请检查磁盘权限或文件占用）");
+  }
+
   logger.info("config", "配置已持久化（权限 0600）");
 }
 

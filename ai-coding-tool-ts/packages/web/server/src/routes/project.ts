@@ -340,6 +340,44 @@ export function deleteWorkspaceForSession(sessionId: string) {
  */
 
 
+/**
+ * #230：按会话 id 或「已知路径」解析工作区边界。
+ *
+ * 背景：目录浏览 / 新建子目录 / 打开目录三个接口历史上只认客户端传的 workspaceId，
+ * 而前端（DirectoryBrowser、openInExplorer）在多个入口根本没传它 →
+ * getWorkspace("") 返回空 rootPath → 一律 400「未选择工作区」，界面误报
+ * 「无法访问该目录」「打开目录失败」，用户却明明已经选中了会话/目录。
+ *
+ * 兜底策略（边界仍只取自 DB 中已登记的 projectPath，客户端传来的路径仅用于反查，
+ * 不会被直接当作 root，越界仍由 resolveWithinRoot 拦截，安全红线不变）：
+ * 1) workspaceId 有效 → 原逻辑；
+ * 2) 否则用 hintPath 精确匹配某会话的 projectPath；
+ * 3) 再否则取「hintPath 位于其内」的最长匹配会话目录；
+ * 4) 都没有 → 空占位（由调用方返回明确错误）。
+ */
+function getWorkspaceForPath(sessionId: string | undefined, hintPath?: string): WorkspaceEntry {
+  if (sessionId) {
+    const ws = getWorkspace(sessionId);
+    if (ws.rootPath) return ws;
+  }
+  if (!hintPath || typeof hintPath !== "string" || !hintPath.trim()) {
+    return { rootPath: "", name: "", type: "unknown" };
+  }
+  const target = resolvePath(hintPath.trim());
+  let best: { root: string; name: string } | null = null;
+  try {
+    for (const meta of sessionManager.listSessions()) {
+      const root = meta.projectPath?.trim();
+      if (!root) continue;
+      const abs = resolvePath(root);
+      const contains = target === abs || target.startsWith(abs + sep);
+      if (!contains) continue;
+      if (!best || abs.length > best.root.length) best = { root: abs, name: meta.name || abs };
+    }
+  } catch { /* DB 不可用：回落空占位 */ }
+  return best ? { rootPath: best.root, name: best.name, type: "default" } : { rootPath: "", name: "", type: "unknown" };
+}
+
 function getWorkspace(sessionId: string): WorkspaceEntry {
 
 
@@ -562,7 +600,7 @@ function findRepoRoot(startDir: string): string | null {
  * 优先级：
 
 
- * 1. `~/.ai-coding-tool/config.json` 的 `workspaceRoot`（用户显式配置，打包后主要途径）——
+ * 1. 数据目录 config.json（dataPath 解析：~/.mofang 优先、旧 ~/.ai-coding-tool 回退）的 `workspaceRoot`（用户显式配置，打包后主要途径）——
 
 
  *    不存在则创建（用户显式意图，允许副作用）；
@@ -870,13 +908,13 @@ projectRouter.post("/open-in-explorer", (req, res) => {
   // P2-1：把待打开路径约束在工作区内，杜绝任意目录/路径穿越被系统文件管理器打开
 
 
-  const ws = getWorkspace(workspaceId as string);
+  const ws = getWorkspaceForPath(workspaceId as string | undefined, path);
 
 
   const rootPath = ws.rootPath;
 
 
-  if (!rootPath) return res.status(400).json({ error: "未选择工作区，无法打开目录" });
+  if (!rootPath) return res.status(400).json({ error: "未找到该目录所属的工作区，请先在会话列表选中对应会话，或用「系统选择」重新指定目录" });
 
 
   const abs = resolveWithinRoot(rootPath, path);
@@ -1519,13 +1557,13 @@ projectRouter.post("/mkdir", (req, res) => {
   }
 
 
-  const ws = getWorkspace(workspaceId as string);
+  const ws = getWorkspaceForPath(workspaceId as string | undefined, subPath as string | undefined);
 
 
   const rootPath = ws.rootPath;
 
 
-  if (!rootPath) return res.status(400).json({ error: "未选择工作区，无法创建目录" });
+  if (!rootPath) return res.status(400).json({ error: "未找到该目录所属的工作区，请先选中会话或重新选择目录" });
 
 
   // subPath 仅允许为工作区内的相对子目录（缺省为根）；最终目标再经 resolveWithinRoot 校验，越界拒绝
@@ -1585,16 +1623,16 @@ projectRouter.get("/dirs", (req, res) => {
   const wsId = req.query.workspaceId as string | undefined;
 
 
-  const ws = getWorkspace(wsId || "");
+  const rawPath = (req.query.path as string) || "/";
+
+
+  const ws = getWorkspaceForPath(wsId, rawPath === "/" ? undefined : rawPath);
 
 
   const rootPath = ws.rootPath;
 
 
-  if (!rootPath) return res.status(400).json({ error: "未选择工作区" });
-
-
-  const rawPath = (req.query.path as string) || "/";
+  if (!rootPath) return res.status(400).json({ error: "未找到该目录所属的工作区，请先选中会话或重新选择目录" });
 
 
   const dirPath = rawPath === "/" || !rawPath ? rootPath : resolveWithinRoot(rootPath, rawPath);

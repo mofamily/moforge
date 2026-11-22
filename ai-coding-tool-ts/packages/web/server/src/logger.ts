@@ -2,7 +2,7 @@
  * 统一结构化日志（F4）：取代散落的 console + 静默 catch。
  *
  * P0 增强：
- * - 支持文件落盘（~/.ai-coding-tool/logs/server.log，由 @ai-tool/core 的 dataPath 解析，默认回退 ~/.mofang）+ 大小轮转（默认 5MB × 5 份）；
+ * - 支持文件落盘（logs/server.log，路径由 @ai-tool/core 的 dataPath 解析：~/.mofang 优先、旧 ~/.ai-coding-tool 回退）+ 大小轮转（默认 5MB × 5 份）；
  * - 通过 `loggerEvents` EventEmitter 把每条日志广播给上层（WebSocket 实时 server_log 流），
  *   供前端 LogPanel 展示后端运行时日志。
  *

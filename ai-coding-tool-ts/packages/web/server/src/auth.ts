@@ -22,7 +22,7 @@ import { logger } from "./logger.js";
  *   WebSocket 升级走同一套校验（见 {@link verifyWsToken}）。
  *
  * 这是「工业级最小闭环」：本地开发零配置；一旦需要跨机/多用户，设一个环境变量即开启
- * Bearer 鉴权，无需改业务代码。配套前端通过 `localStorage["ai-tool-auth-token"]` 注入令牌
+ * Bearer 鉴权，无需改业务代码。配套前端通过 `localStorage["mofang-auth-token"]` 注入令牌
  * （见 packages/web/src/api/auth.ts）。
  */
 const AUTH_TOKEN = process.env.AUTH_TOKEN || "";

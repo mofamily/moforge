@@ -8,6 +8,9 @@
  */
 import { Router } from "express";
 import { execFile } from "child_process";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+import { existsSync } from "fs";
 import { logger } from "../logger.js";
 
 export const systemRouter: Router = Router();
@@ -79,24 +82,35 @@ systemRouter.post("/pick-directory", async (_req, res) => {
   directoryPickerBusy = true;
   try {
     const picked = await new Promise<string | null>((resolve) => {
-      // FolderBrowserDialog 需要 STA 线程（-STA）；windowsHide 只隐藏宿主控制台，WinForms 对话框正常弹出；
-      // stdout 显式 UTF-8，避免中文路径按 OEM 编码解码乱码；300s 无操作按取消处理。
-      const script = [
-        "$ErrorActionPreference='Stop';",
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
-        "Add-Type -AssemblyName System.Windows.Forms | Out-Null;",
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog;",
-        "$d.Description = '选择工作目录';",
-        "$d.ShowNewFolderButton = $true;",
-        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }",
-      ].join("; ");
+      // #231/P02：改为调用独立脚本，优先用 COM IFileOpenDialog + FOS_PICKFOLDERS 弹出
+      // 系统现代文件夹选择器（地址栏 / 搜索框 / 列视图，即用户截图 #1）。
+      // 旧实现内联 WinForms FolderBrowserDialog 是老式树形窗口（截图 #2），已明确被用户否定。
+      // -STA 保证 COM 对话框所需的线程模型；stdout UTF-8 避免中文路径乱码；300s 按取消处理。
+      const here = dirname(fileURLToPath(import.meta.url));
+      // dev: server/src/routes → server/scripts；打包: .stage/server/routes → .stage/server/scripts
+      const candidates = [
+        join(here, "..", "..", "scripts", "pick-folder.ps1"),
+        join(here, "..", "scripts", "pick-folder.ps1"),
+        join(process.cwd(), "packages", "web", "server", "scripts", "pick-folder.ps1"),
+      ];
+      const scriptPath = candidates.find((p) => existsSync(p));
+      if (!scriptPath) {
+        logger.error("system", "找不到目录选择脚本 pick-folder.ps1", candidates.join(" | "));
+        resolve(null);
+        return;
+      }
       execFile(
         "powershell.exe",
-        ["-NoProfile", "-STA", "-NonInteractive", "-Command", script],
+        ["-NoProfile", "-STA", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
         { timeout: 300_000, windowsHide: true, maxBuffer: 1024 * 64 },
-        (err, stdout) => {
+        (err, stdout, stderr) => {
           const pickedPath = String(stdout || "").trim();
-          resolve(!err && pickedPath ? pickedPath : null);
+          if (err || !pickedPath) {
+            logger.warn("system", "系统目录选择未返回路径", String(stderr || err?.message || "用户取消").slice(0, 200));
+            resolve(null);
+            return;
+          }
+          resolve(pickedPath);
         },
       );
     });
