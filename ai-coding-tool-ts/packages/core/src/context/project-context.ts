@@ -291,12 +291,12 @@ export class ProjectContextManager {
   }
 
   /**
-   * 加载项目自定义规则文件（.cursorrules / .mofangrc），注入到 System Prompt。
+   * 加载项目自定义规则文件（.mofangrc / .cursorrules / .aitoolrc 等），注入到 System Prompt。
    * 返回原始规则文本（保持现有行为兼容）。
    */
   async loadProjectRules(): Promise<string | null> {
     const ruleFiles = [".mofangrc", ".cursorrules", ".aitoolrc", ".aitoolrules"];
-    // 按数组顺序优先返回首个「存在且非空」的规则文件（.cursorrules 优先于 .mofangrc），保持对旧版工具链的兼容。
+    // 按数组顺序优先返回首个「存在且非空」的规则文件（.mofangrc 为新品牌规则文件，最前优先；其余为旧名/第三方名兼容回退）。
     for (const file of ruleFiles) {
       try {
         const content = await fs.readFile(path.join(this.rootPath, file), "utf-8");

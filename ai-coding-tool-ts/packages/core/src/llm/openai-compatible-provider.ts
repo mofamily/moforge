@@ -272,7 +272,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private buildOpenAIBody(messages: Message[], options: ChatOptions): any {
     const apiMessages = this.toOpenAIMessages(messages);
     const apiTools = options.tools ? this.toOpenAITools(options.tools) : undefined;
-    return {
+    const body: any = {
       model: options.model || this.modelName,
       messages: apiMessages,
       max_tokens: options.maxTokens,
@@ -283,6 +283,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
       // 不兼容的本地服务（如部分 ollama 版本）会忽略未知字段，不会报错。
       stream_options: { include_usage: true },
     };
+    // 思考强度：模型声明了 reasoningEfforts 且用户选了档位才下发（OpenAI 兼容 reasoning_effort）。
+    // 不支持的 Provider 会忽略未知字段。
+    if (options.reasoningEffort) body.reasoning_effort = options.reasoningEffort;
+    return body;
   }
 
   /**

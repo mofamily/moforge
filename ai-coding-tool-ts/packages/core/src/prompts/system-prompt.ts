@@ -54,7 +54,7 @@ export function isChineseNativeModel(model?: string): boolean {
  * 依据模型语种自动选择中/英模板；可选注入项目专属规则与当前工作目录。
  * 该提示词在 Agent 启动时作为首条 system 消息推送，贯穿整个会话。
  *
- * @param projectRules 项目自定义规则（通常来自 .aitoolrc 的 rules 字段）
+ * @param projectRules 项目自定义规则（通常来自 .mofangrc 的 rules 字段）
  * @param model 模型标识符，用于自动判断提示词语种
  * @param workspacePath 当前工作目录（绝对/相对路径），用于约束文件操作范围
  * @returns 完整系统提示词字符串

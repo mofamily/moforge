@@ -20,7 +20,8 @@ import type { AgentSpec, AgentRegistry } from "./agent-registry-types";
 export type { AgentSpec, AgentRegistry } from "./agent-registry-types";
 
 import type { AgentLoop } from "./agent-loop";
-import { normalizeProjectPath } from "../session/session-manager";
+import { normalizeProjectPath } from "../session/session-manager";
+import { brandEnv } from "../config/env";
 
 /** 创建 AgentLoop 的规格：含用于区分实例的缓存键（含 workspaceDir）与构建工厂。 */
 
@@ -42,11 +43,11 @@ export class SingleAgentRegistry implements AgentRegistry {
   private agents = new Map<string, { agent: AgentLoop; cacheKey: string }>();
   /** key → 最近一次使用时间（LRU 淘汰依据） */
   private lastUsed = new Map<string, number>();
-  /** 常驻实例上限，可由 AI_TOOL_AGENT_CACHE_SIZE 覆盖（默认 12） */
+  /** 常驻实例上限，可由 MOFANG_AGENT_CACHE_SIZE（旧 AI_TOOL_AGENT_CACHE_SIZE 兼容）覆盖（默认 12） */
   private readonly maxSize: number;
 
   constructor(maxSize?: number) {
-    const fromEnv = Number(process.env.AI_TOOL_AGENT_CACHE_SIZE);
+    const fromEnv = Number(brandEnv("AGENT_CACHE_SIZE"));
     const n = maxSize ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 12);
     this.maxSize = Math.max(1, Math.floor(n));
   }

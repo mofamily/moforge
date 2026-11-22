@@ -17,6 +17,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 import { dataPath } from "../config/data-dir";
+import { brandEnv } from "../config/env";
 import { normalizeProjectPath } from "../session/session-manager";
 import { mainAgent } from "./main-agent";
 
@@ -26,8 +27,8 @@ const MAX_ENTRIES = 200;
 const MAX_COMMANDS_PER_ROUND = 20;
 
 function profileDir(): string {
-  // AI_TOOL_PROFILE_DIR 仅用于测试隔离，生产走用户数据目录
-  return process.env.AI_TOOL_PROFILE_DIR || dataPath("profiles");
+  // MOFANG_PROFILE_DIR（旧 AI_TOOL_PROFILE_DIR 兼容）仅用于测试隔离，生产走用户数据目录
+  return brandEnv("PROFILE_DIR") || dataPath("profiles");
 }
 
 /**

@@ -56,6 +56,7 @@ import { DEFAULT_CONFIG } from "../config/default-config";
 import { ProjectContextManager, type MofangrcConfig } from "../context/project-context";
 import { logOperation, addAllowedCommand, addAllowedPath } from "../security/security-manager";
 import { guardBashCommand } from "../security/bash-path-guard";
+import { ThinkTagSplitter } from "../utils/think-tag-splitter";
 import { WorkspaceAuthorizer } from "../security/workspace-auth";
 import { McpManager, getSharedMcpManager } from "../mcp/mcp-manager";
 import { recordDirectoryRound, renderDirectoryProfileForPrompt } from "./directory-profile";
@@ -123,6 +124,8 @@ export interface AgentLoopConfig {
   toolRegistry: ToolRegistry;
   /** 使用的模型标识（如 claude-sonnet-4 / qwen-plus） */
   model: string;
+  /** 思考强度档位（OpenAI 兼容 reasoning_effort）：模型声明了档位且用户选定后下发；缺省不发 */
+  reasoningEffort?: string;
   /** 单次 run() 的最大推理轮次，防止 ReAct 无限循环（默认 30）。**传 0 = 不限制**（#187） */
   maxTurns?: number;
   /** 上下文窗口上限（token），超出时触发历史裁剪（默认 8192） */
@@ -184,6 +187,8 @@ export class AgentLoop {
   private toolRegistry: ToolRegistry;
   /** 当前使用的模型标识 */
   private model: string;
+  /** 思考强度档位（reasoning_effort）：构造时传入，主对话请求按需下发 */
+  private reasoningEffort?: string;
   /** 最大推理轮次（来自 config 或默认 30） */
   private maxTurns: number;
   /** 上下文 token 上限 */
@@ -394,6 +399,7 @@ export class AgentLoop {
     this.provider = config.provider;
     this.toolRegistry = config.toolRegistry;
     this.model = config.model;
+    this.reasoningEffort = config.reasoningEffort;
     // #190：0 = 不限制是合法值；负数/NaN 视为误配置回退 30（否则负数会被 turnLimit 当成「不限」）
     this.maxTurns = config.maxTurns ?? 30;
     if (!Number.isFinite(this.maxTurns) || this.maxTurns < 0) this.maxTurns = 30;
@@ -735,6 +741,7 @@ export class AgentLoop {
         for await (const chunk of this.provider.chat(messages, {
           model: this.model,
           tools,
+          reasoningEffort: this.reasoningEffort,
           signal,
         })) {
           // §H2：推理流（reasoning_content）原样透传为 reasoning 字段，
@@ -1102,6 +1109,12 @@ export class AgentLoop {
       let turnUsage: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number } | undefined;
 
       try {
+        // #233：部分模型（deepseek-v4.1-flash 等）**不走** reasoning_content 通道，
+        // 而是把 `<think>…</think>` 直接夹在 content 里返回。前端只认 thinking 事件，
+        // 于是这些标签连同思考正文一起以纯文本渲染进对话气泡 —— 用户看到裸 `<think>`。
+        // 在 core 流式层拆分（每次 LLM 调用一个实例，跨 chunk 保持状态）：
+        // 思考段转 thinking 事件，其余仍是正文。CLI / Web / 桌面端同时受益。
+        const thinkSplitter = new ThinkTagSplitter();
         for await (const chunk of this.retryChat(
           activeMessages,
           tools.length > 0 ? tools : undefined,
@@ -1118,9 +1131,21 @@ export class AgentLoop {
             };
           }
           if (chunk.content) {
-            this.costOutputChars += chunk.content.length;
-            fullContent += chunk.content;
-            yield { type: "text", content: this.filterCredentials(chunk.content) };
+            // #233：先拆 <think> 段 —— 思考走 thinking 事件，正文才进 fullContent 与对话气泡。
+            const split = thinkSplitter.push(chunk.content);
+            if (split.thinking) {
+              this.costOutputChars += split.thinking.length;
+              yield {
+                type: "thinking",
+                phase: "chat",
+                content: this.filterCredentials(split.thinking),
+              };
+            }
+            if (split.text) {
+              this.costOutputChars += split.text.length;
+              fullContent += split.text;
+              yield { type: "text", content: this.filterCredentials(split.text) };
+            }
           }
           // §10.7 成本透明:Provider 返回真实用量则采用（#58 成本真实化：直接累计真实 token，
           // 替换原「真实 token ×4 转回字符再 ÷4」的绕圈口径；同步更新校准因子 EMA）
@@ -1156,6 +1181,25 @@ export class AgentLoop {
           if (chunk.finishReason === "stop") break;
           // §18.6.1 H1: 流式期间若被取消,立即结束生成器
           if (this.aborted) break;
+        }
+
+        // #233：收尾 —— 模型被截断时思考段可能没有闭合标签，把残留缓冲按思考/正文吐出来，
+        // 否则尾部内容会凭空丢失（用户看到回答少一截）。
+        {
+          const tail = thinkSplitter.flush();
+          if (tail.thinking) {
+            this.costOutputChars += tail.thinking.length;
+            yield {
+              type: "thinking",
+              phase: "chat",
+              content: this.filterCredentials(tail.thinking),
+            };
+          }
+          if (tail.text) {
+            this.costOutputChars += tail.text.length;
+            fullContent += tail.text;
+            yield { type: "text", content: this.filterCredentials(tail.text) };
+          }
         }
 
         // #58:本轮 Provider 未回传真实 usage（如旧版 Ollama）→ 输入按本轮估算、输出按 字符/4 补累计
@@ -2284,23 +2328,22 @@ export class AgentLoop {
 
   /** LLM 调用完全失败时的本地回退总结（#31：带上终态，取消/中断如实标注） */
   private buildLocalRoundSummary(
-    userQ: string,
+    _userQ: string,
     outcome: "done" | "cancelled" | "error" = "done",
   ): TaskSummary {
     const stats = this.computeRoundStats();
     const prefix =
       outcome === "cancelled" ? "（已取消）" : outcome === "error" ? "（异常中断）" : "";
-    // #99：兜底卡也必须把 agent 真实答复塞进来——否则退化为「已完成本轮对话：xxx，共调用 N 次工具」机械卡，
-    // 既无价值又掩盖了 LLM 总结失败的真相。优先用真实答复，无答复才退回工具计数。
-    const answer = this.collectFinalAnswer().trim();
+    // #232 审核修正：#99「兜底卡必须塞入真实答复」与 #231/P06「不重复正文」相冲突。
+    // 本轮以 #231/P06 为准 —— 正文已完整渲染在上方，卡片只保留状态与统计，
+    // 不再复述 answer（否则同一段总结在页面上出现两次）。
+    // _userQ 形参保留仅为兼容既有调用签名；answer 不再取值，也省掉一次正文拼接开销。
     const sections: TaskSummary["sections"] = [];
-    if (answer) {
-      sections.push({
-        severity: "ok",
-        title: "本轮答复",
-        detail: answer.length > 800 ? answer.slice(0, 800) + "…（完整内容见上方对话）" : answer,
-      });
-    } else if (stats.total > 0) {
+    // #231/P06：LLM 归纳失败时，正文（answer）已经完整渲染在上方。
+    // 旧实现把 answer 前 400/800 字再抄进兜底卡 → 同一段总结出现两次，
+    // 且异常轮末尾还会重复出现「完成·本轮答复」。这里改为**只留状态与统计**，
+    // 卡片退化成一行说明，完整内容一律指向上方正文（与 #75「不产卡/不复述正文」同口径）。
+    if (stats.total > 0) {
       sections.push({ severity: "ok", title: "执行动作", detail: `共调用 ${stats.total} 次工具` });
     }
     if (outcome === "cancelled") {
@@ -2308,13 +2351,9 @@ export class AgentLoop {
     } else if (outcome === "error") {
       sections.push({ severity: "critical", title: "本轮异常中断", detail: "任务执行过程中出现错误，未能正常结束。" });
     }
-    // 【#154 真修复】兜底卡 overview 优先用 agent 真实答复摘要——「已完成本轮对话：<问题复读>」
-    // 对用户零信息量且掩盖了「LLM 总结失败」的真相；答复缺失时才退回问题回显。
-    const answerHead = answer
-      ? answer.slice(0, 400) + (answer.length > 400 ? "…（完整内容见上方对话）" : "")
-      : "";
+    const stateText = outcome === "cancelled" ? "本轮已取消" : outcome === "error" ? "本轮异常中断" : "本轮对话已结束";
     return {
-      overview: `${prefix}${answerHead || (userQ ? `已完成本轮对话：${userQ}` : "本轮对话已完成。")}`,
+      overview: `${prefix}${stateText}；模型未返回结构化归纳，完整内容见上方对话正文。`,
       stats,
       sections,
       outcome,
@@ -2937,7 +2976,7 @@ export class AgentLoop {
    *
    * 两类裁决：
    *  - `protected`：命中凭据/密钥黑名单 → 硬拒，不给授权机会（避免「LLM 问到用户就顺手批」），
-   *    确需访问由用户显式设 AI_TOOL_ALLOW_CREDENTIAL_ACCESS=1；
+   *    确需访问由用户显式设 MOFANG_ALLOW_CREDENTIAL_ACCESS=1（旧 AI_TOOL_ALLOW_CREDENTIAL_ACCESS 兼容）；
    *  - `outside`：解析后落在工作目录之外 → 弹授权卡，批准后 `approve()` 写入**会话级 allowlist**。
    *    由于 WorkspaceAuthorizer 的 allowlist 按 sessionId 全局共享，文件工具随后命中同一份记录，
    *    于是「一次授权、全链路一致」，不会出现 bash 放行而 read_file 照旧拒绝的割裂。
@@ -2963,7 +3002,7 @@ export class AgentLoop {
     if (guard.kind === "protected") {
       const denyText =
         `错误: 命令涉及受保护凭据路径 ${guard.path}（命中规则 ${guard.pattern}），已被安全策略拒绝。`
-        + "如确需访问，请由用户在宿主环境设置 AI_TOOL_ALLOW_CREDENTIAL_ACCESS=1 后重试；请勿尝试绕过。";
+        + "如确需访问，请由用户在宿主环境设置 MOFANG_ALLOW_CREDENTIAL_ACCESS=1 后重试；请勿尝试绕过。";
       const denyMsg = { role: "tool" as const, tool_call_id: toolCallId ?? "", content: denyText };
       this.messages.push(denyMsg);
       if (extraSink) extraSink.push(denyMsg);
@@ -3008,7 +3047,7 @@ export class AgentLoop {
       toolName,
       commandPreview: command,
       // 不给「记住此授权」勾选框：approve 只在本会话/本进程内有效，重启即失效，
-      // 长期放行请走配置通道 AI_TOOL_ALLOWED_DIRS（勾选框在这里会是假开关）
+      // 长期放行请走配置通道 MOFANG_ALLOWED_DIRS（旧 AI_TOOL_ALLOWED_DIRS 兼容；勾选框在这里会是假开关）
       allowRemember: false,
     };
     yield interruptEvent;
@@ -3054,7 +3093,7 @@ export class AgentLoop {
     why = "",
   ): Generator<AgentEvent, false, unknown> {
     const denyText = `错误: 命令涉及工作目录外的路径 ${guardPath}，已被拒绝${why ? `（${why}）` : ""}。` +
-      `如确需放行，请由用户批准授权卡、设置环境变量 AI_TOOL_ALLOWED_DIRS（冒号分隔绝对目录），或把文件放进当前工作目录。`;
+      `如确需放行，请由用户批准授权卡、设置环境变量 MOFANG_ALLOWED_DIRS（冒号分隔绝对目录），或把文件放进当前工作目录。`;
     const msg = { role: "tool" as const, tool_call_id: toolCallId ?? "", content: denyText };
     this.messages.push(msg);
     if (extraSink) extraSink.push(msg);

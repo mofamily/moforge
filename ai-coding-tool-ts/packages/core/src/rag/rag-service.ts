@@ -8,7 +8,7 @@
  */
 
 import * as path from "path";
-import { promises as fs, readFileSync, writeFileSync } from "fs";
+import { promises as fs, existsSync, readFileSync, writeFileSync } from "fs";
 import {
   CollectionManager,
   SESSION_FIELDS,
@@ -38,6 +38,52 @@ const MIN_SCORE = 0.3;
 /** 向量化批处理大小，按批 embedding 以降低请求次数 */
 const BATCH_SIZE = 20;
 
+/**
+ * #158：机器产物目录名（构建/打包/依赖生成物）——一律不参与索引。
+ * 典型场景：Electron 打包输出 release-2026xxxx-xx:xx:xx/win-unpacked/resources、
+ * dist/build/out/target 等：海量、机器生成、每次构建都变，索引无检索价值且持续占用。
+ */
+const MACHINE_OUTPUT_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "obj",
+  "bin",
+  "vendor",
+  "coverage",
+  "win-unpacked",
+  "electron-dist",
+  "__pycache__",
+  ".next",
+  ".nuxt",
+  ".output",
+  ".cache",
+  ".gradle",
+  ".venv",
+  "venv",
+]);
+
+/** #158：机器产物目录名前缀（release-2026xxx / tmp / temp 等时间戳/临时产物目录） */
+const MACHINE_OUTPUT_DIR_PREFIXES = ["release", "tmp", "temp", "dist-", "build-"];
+
+/** #158：机器产物文件后缀（压缩/映射/二进制产物，无检索价值） */
+const MACHINE_OUTPUT_FILE_SUFFIXES = [".min.js", ".min.css", ".map", ".asar", ".exe", ".dll", ".pdb", ".zip", ".7z", ".tar", ".gz"];
+
+/** #158：判断目录名是否为机器产物目录 */
+function isMachineOutputDir(name: string): boolean {
+  if (MACHINE_OUTPUT_DIRS.has(name)) return true;
+  const lower = name.toLowerCase();
+  return MACHINE_OUTPUT_DIR_PREFIXES.some((p) => lower.startsWith(p));
+}
+
+/** #158：判断文件名是否为机器产物文件 */
+function isMachineOutputFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return MACHINE_OUTPUT_FILE_SUFFIXES.some((s) => lower.endsWith(s));
+}
+
 export class RagService {
   private cm: CollectionManager;
   private embeddingProvider: EmbeddingProvider;
@@ -48,7 +94,7 @@ export class RagService {
    * indexDirectory 比对文件当前 mtime 与此值，相等则跳过（文件未变更），避免重复 embedding 浪费。
    */
   private indexMeta: Map<string, number> = new Map(); // filePath → mtimeMs
-  /** #12 修复：增量索引 mtime 元数据落盘路径（<ws>/.aitool/rag/index-meta.json），重启后可读回，避免全量重嵌 */
+  /** #12 修复：增量索引 mtime 元数据落盘路径（<ws>/.mofang/rag/index-meta.json，旧 .aitool/rag 回退），重启后可读回，避免全量重嵌 */
   private indexMetaFile: string = "";
 
 /**
@@ -59,7 +105,10 @@ export class RagService {
     this.workspacePath = config.workspacePath;
     this.embeddingProvider = config.embeddingProvider;
     this.maxFileSize = config.maxFileSize || DEFAULT_MAX_FILE_SIZE;
-    const dbPath = path.join(config.workspacePath, ".aitool", "rag");
+    // #225 品牌收口：索引目录 .aitool/rag → .mofang/rag。新目录存在即用；旧目录存在则回退读旧索引（免重嵌入）；全新安装建新目录。
+    const nextDb = path.join(config.workspacePath, ".mofang", "rag");
+    const legacyDb = path.join(config.workspacePath, ".aitool", "rag");
+    const dbPath = existsSync(nextDb) || !existsSync(legacyDb) ? nextDb : legacyDb;
     this.cm = new CollectionManager(dbPath);
     // #12 修复：构造时即从磁盘加载历史 mtime 元数据，使增量索引跨重启生效
     this.indexMetaFile = path.join(dbPath, "index-meta.json");
@@ -715,16 +764,16 @@ export class RagService {
    * 递归扫描目录，返回可索引文件的绝对路径列表。
    *
    * @param dir 扫描根目录
-   * @returns 命中可索引扩展名、且未被 .gitignore 忽略的文件路径
+   * @returns 命中可索引扩展名、且未被排除规则/.gitignore 忽略的文件路径
    */
   private async scanFiles(dir: string): Promise<string[]> {
     const results: string[] = [];
     const gitignorePatterns = await this.loadGitignore(dir);
 
-/**
- * 递归遍历目录收集可索引文件：跳过点文件 / node_modules / .gitignore 命中项。
- * @param currentDir 当前遍历目录
- */
+    /**
+     * 递归遍历目录收集可索引文件：跳过点文件 / node_modules / 机器产物目录 / .gitignore 命中项。
+     * @param currentDir 当前遍历目录
+     */
     async function walk(currentDir: string) {
       const entries = await fs.readdir(currentDir, { withFileTypes: true });
       for (const entry of entries) {
@@ -732,12 +781,15 @@ export class RagService {
         const relative = path.relative(dir, fullPath);
 
         if (relative.startsWith(".") || relative.includes("node_modules")) continue;
+        // #158：机器产物目录一律不索引——release-*/win-unpacked/dist/build/out/target 等
+        // 由构建工具生成、海量且每次构建都变，索引它们既无检索价值又白耗 embedding 费用。
+        if (entry.isDirectory() && isMachineOutputDir(entry.name)) continue;
         // 命中任一 .gitignore 规则则跳过该路径（含其子目录，递归时已不再进入）
         if (gitignorePatterns.some((p) => p.test(relative))) continue;
 
         if (entry.isDirectory()) {
           await walk(fullPath);
-        } else if (entry.isFile() && isIndexableFile(entry.name)) {
+        } else if (entry.isFile() && isIndexableFile(entry.name) && !isMachineOutputFile(entry.name)) {
           results.push(fullPath);
         }
       }
