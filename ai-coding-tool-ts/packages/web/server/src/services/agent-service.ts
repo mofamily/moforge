@@ -209,8 +209,10 @@ function makeConfigKey(config: {
   model: string;
   baseURL: string;
   execution?: { mode?: string };
+  reasoningEffort?: string;
 }): string {
-  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.mode || "auto"}`;
+  // 思考强度入键：切档位要重建会话实例，否则新档位永远不会生效
+  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.mode || "auto"}|${config.reasoningEffort || ""}`;
 }
 
 /**
@@ -360,6 +362,8 @@ export class AgentService extends EventEmitter {
   private embeddingProvider: any = null;
   /** #77 Phase3：embedder 连通性探测结果（connected/degraded/error/unconfigured） */
   private embeddingStatus: any = { configured: false, status: "unconfigured" };
+  /** #231/P09：自定义厂商无向量模型时的可解释原因（getter 会优先展示它） */
+  private unsupportedEmbedReason = "";
   /** #77 Phase3：构造 provider 时解析出的 Embedding 元信息，供探测/状态展示复用 */
   private embeddingMeta: any = null;
   /** #77 Phase4：当前工作区路径（索引用） */
@@ -597,8 +601,14 @@ export class AgentService extends EventEmitter {
   async initialize(workspacePath?: string) {
     // #4 修复：工作区感知初始化。未传或仍是占位 /workspace 时沿用已初始化的工作区
     // （guardedRun 会传入真实 projectPath）；传入的真实工作区与当前不一致时重建 RAG
-    // （向量库按目录隔离在 <workspace>/.aitool/rag），避免多项目/切换目录后索引落错目录。
+    // （向量库按目录隔离在 <workspace>/.mofang/rag，旧 .aitool/rag 回退），避免多项目/切换目录后索引落错目录。
     const ws = workspacePath && workspacePath !== "/workspace" ? workspacePath : this.workspacePath;
+    // #232 审核修正：unsupportedEmbedReason 只在「自定义厂商无向量模型映射」时被写入，
+    // 旧代码从不清零 → 用户改回内置厂商后，getRagStatus().reason 仍返回**过期**的归因，
+    // 且因为读取顺序是 `unsupportedEmbedReason || embeddingStatus.reason`，
+    // 它还会**遮蔽**真实状态（探测成功时 embeddingStatus.reason 已被置为 undefined）。
+    // 这里在每次初始化求值前清零，保证 reason 只反映当前配置。
+    this.unsupportedEmbedReason = "";
     // #121-d：语义召回总开关（设置→语义检索「语义召回」）——放在单飞锁之前动态判断：
     // 关闭时直接返回（不缓存 init promise、不置 initialized_），因此「关→开」在进程内
     // 下一次 initialize 调用（下一条消息触发）即重新走完整初始化，无需重启；
@@ -695,8 +705,13 @@ export class AgentService extends EventEmitter {
           // #72：优先使用独立的「语义检索」Embedding 配置（与对话模型解耦）
           // #117：专用 embedding 配置「可用」门槛 = enabled + baseURL + （有 key 或本地 ollama）；
           // 缺 key 时视为未配置 → 走对话 Provider 回退（否则空 key 必失败且静默）。
+          // #232 审核修正：model 门槛**不能**套在 ollama 上 —— 本地 ollama 的向量模型名有默认值
+          // （nomic-embed-text），用户常常不填 model。旧判定要求 model 非空 → ollama 落到
+          // 「对话 Provider 回退」分支 → embBaseURL 被改写成**对话厂商**的地址 → ollama 向量器
+          // 指向错误主机 → 嵌入必失败 → 召回恒 0（正是本轮要修的 P09 症状在 ollama 上原样复现）。
           const dedicatedUsable = !!(embCfg && embCfg.enabled && embCfg.baseURL && String(embCfg.baseURL).trim()
-            && (embCfg.provider === "ollama" || isRealEmbedKey(embCfg.apiKey)));
+            && (embCfg.provider === "ollama"
+              || (String(embCfg.model || "").trim() && isRealEmbedKey(embCfg.apiKey))));
           if (dedicatedUsable) {
             embBaseURL = String(embCfg.baseURL).replace(/\/+$/, "");
             embApiKey = embCfg.apiKey || "";
@@ -710,7 +725,18 @@ export class AgentService extends EventEmitter {
               embProviderName = cfg.activeProvider;
               // #117：回退时 embedding 模型必须随 Provider 匹配——此前盲用 text-embedding-3-small，
               // 在 qwen/dashscope 渠道必然 404 → indexTurnMemory 静默失败 → 每轮都不入库 → 召回恒 0。
-              embModel = FALLBACK_EMBED_MODEL[cfg.activeProvider] || FALLBACK_EMBED_MODEL._default;
+              const known = FALLBACK_EMBED_MODEL[cfg.activeProvider];
+              if (known) {
+                embModel = known;
+              } else {
+                // 自定义厂商（如 mobridge-*）没有已知向量模型：盲用 text-embedding-3-small
+                // 在该渠道必然 404 → 每轮不入库 → 召回恒 0。这里显式标记不可用原因，
+                // 让用户能在界面看到「为什么是 0」并可到设置里手填 embedding 模型。
+                this.unsupportedEmbedReason =
+                  `当前对话厂商「${activeProvider.name || cfg.activeProvider}」没有匹配的 Embedding 模型；` +
+                  `请在「设置 → 语义检索」填写该渠道支持的向量模型与 API 地址，或切换到内置厂商。`;
+                logger.warn("agent", "语义召回不可用：自定义厂商缺少 embedding 模型映射", this.unsupportedEmbedReason);
+              }
             }
           }
         } catch { /* use defaults */ }
@@ -721,7 +747,9 @@ export class AgentService extends EventEmitter {
           // 用一次探测 embed 拿到真实向量维度；避免「默认768建集合 + 真实模型维度不符」报错
           const ollamaDim = embCfg.dimension && embCfg.dimension > 0 ? embCfg.dimension : 0;
           this.embeddingProvider = new OllamaEmbeddingProvider(
-            embBaseURL,
+            // #232 审核修正：ollama 必须用**它自己的** baseURL，不能复用共享变量 embBaseURL
+            // —— 该变量在「专用配置不可用」时会被改写成对话厂商的地址。
+            String(embCfg.baseURL || "").replace(/\/+$/, "") || embBaseURL,
             embCfg.model || "nomic-embed-text",
             embApiKey,
             ollamaDim,
@@ -757,9 +785,20 @@ export class AgentService extends EventEmitter {
         } catch { /* best-effort */ }
         // P1-4：把本工作区 ragService 收入按工作区分桶的 Map（原全局单例改为多实例）
         this.ragServices_.set(ws, this.ragService);
+        // #220：安装记忆行为门禁（真开关：关闭后拦截读取与沉淀，非仅隐藏 UI）
+        try {
+          const { installMemoryBehaviorGates } = await import("./memory-behavior.js");
+          await installMemoryBehaviorGates(this.ragService);
+        } catch { /* best-effort：门禁装不上不影响主流程 */ }
       } catch (err) {
         // #117：失败不再完全静默——语义召回不可用是用户可感知的能力缺失，至少留一条可发现的日志
-        logger.warn("agent", "RAG/Embedding 初始化失败，语义召回将不可用（设置→语义检索可配置）", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.warn("agent", "RAG/Embedding 初始化失败，语义召回将不可用（设置→语义检索可配置）", msg);
+        this.embeddingStatus = {
+          configured: this.embeddingStatus?.configured ?? false,
+          status: "error",
+          reason: `Embedding 初始化失败：${msg}。请到「设置 → 语义检索」补全模型 / API 地址 / 密钥。`,
+        };
       }
     }
       this.initialized_ = true;
@@ -814,7 +853,7 @@ export class AgentService extends EventEmitter {
       provider: this.embeddingStatus.provider,
       model: this.embeddingStatus.model,
       dimension: this.embeddingStatus.dimension,
-      reason: this.embeddingStatus.reason,
+      reason: this.unsupportedEmbedReason || this.embeddingStatus.reason,
       hasRagService: !!this.ragService,
     };
   }
@@ -1584,6 +1623,8 @@ export class AgentService extends EventEmitter {
             provider,
             toolRegistry: registry,
             model: config.model,
+            // 思考强度：前端随运行参数带来的档位（模型声明了 reasoningEfforts 才有值）
+            reasoningEffort: (config as { reasoningEffort?: string }).reasoningEffort,
             // #187：0 = 不限制轮次，必须用 `??` 保留（`||` 会把 0 吞成 30）
             maxTurns: config.maxTurns ?? 30,
             toolTimeout: (config.toolTimeout || 120) * 1000,

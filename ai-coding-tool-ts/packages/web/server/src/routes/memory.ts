@@ -5,6 +5,8 @@
  */
 import { Router } from "express";
 import { agentService } from "../services/agent-service.js";
+import { buildMemoryOverview } from "../services/memory-overview.js";
+import { loadBehavior, setBehavior, installMemoryBehaviorGates } from "../services/memory-behavior.js";
 
 /**
  * 记忆相关路由（问题6/§4.6 持久记忆 — user_profile 列表/导出/导入/清空）。
@@ -48,7 +50,10 @@ memoryRouter.get("/profile", async (_req, res) => {
       seen.add(key);
       merged.push(v);
     }
-    res.json({ entries: merged });
+    // #219：一次请求返回「明细 + 概览」。概览是实时聚合视图，不新增存储；
+    // 保持 entries 字段不变，旧调用方（导出/清空等）完全兼容。
+    const overview = await buildMemoryOverview(merged).catch(() => null);
+    res.json({ entries: merged, ...(overview || {}) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "list profile failed" });
   }
@@ -89,5 +94,29 @@ memoryRouter.delete("/profile", async (_req, res) => {
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "clear profile failed" });
+  }
+});
+
+/** GET /behavior — 读取记忆行为开关；同时兜底安装 core 门禁（RAG 未初始化时也生效）。 */
+memoryRouter.get("/behavior", async (_req, res) => {
+  try {
+    await installMemoryBehaviorGates(null);
+    res.json(await loadBehavior());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "load behavior failed" });
+  }
+});
+
+/** PUT /behavior — 即时生效并落盘；无需重启服务、无需重建 core dist。 */
+memoryRouter.put("/behavior", async (req, res) => {
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") {
+    return res.status(400).json({ error: "enabled must be boolean" });
+  }
+  try {
+    await installMemoryBehaviorGates(null);
+    res.json(await setBehavior(enabled));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "save behavior failed" });
   }
 });
