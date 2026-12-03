@@ -24,6 +24,7 @@ import { skillsRouter } from "./routes/skills.js";
 import { authMiddleware } from "./auth.js";
 import { setupWebSocket } from "./ws/chat-ws.js";
 import { logger } from "./logger.js";
+import { mountFamilyRoutes } from "./family-routes.js";
 
 /** 前端构建产物（dist）目录，用于托管静态资源与兜底 HTML。#216：桌面端可用 MOFANG_STATIC_DIR（旧 AI_TOOL_STATIC_DIR 兼容）覆盖（指向 element 构建产物）。 */
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -61,13 +62,16 @@ const distPath = readBrandEnv("STATIC_DIR") || join(__dirname, "..", "..", "dist
  *
  * @returns 已配置好的 Express app 与底层 HTTP server（供 listen 使用）
  */
-export function createApp(): { app: Express; httpServer: Server } {
+export function createApp(options: { familyToken?: string } = {}): { app: Express; httpServer: Server } {
   const app = express();
   const httpServer = createServer(app);
 
   app.use(cors());
   // P1-6：限制 JSON 请求体大小（默认无限制易被大请求打满内存），10mb 覆盖常规对话/附件元数据
   app.use(express.json({ limit: "10mb" }));
+
+  // 家族调用使用 dataDir/token，必须早于可选 AUTH_TOKEN 全站鉴权；两者互不替代。
+  mountFamilyRoutes(app, () => options.familyToken);
 
   // F3：全站鉴权中间件（默认关闭，仅当 AUTH_TOKEN 环境变量设置时启用 Bearer 校验）
   app.use(authMiddleware);

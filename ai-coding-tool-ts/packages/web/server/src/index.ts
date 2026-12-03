@@ -2,6 +2,13 @@ import { createApp } from "./app.js";
 import { authRequired } from "./auth.js";
 import { logger } from "./logger.js";
 import { getSessionManager } from "@ai-tool/core";
+import { setupAutonomy } from "./services/autonomy-service.js";
+import {
+  ensureFamilyToken,
+  resolveFamilyDataDir,
+  startFamilyRegistry,
+  type FamilyRegistry,
+} from "./family.js";
 
 /** 服务监听端口，可由环境变量 PORT 覆盖，默认 3001。强制为 number（http.listen 类型要求）。 */
 process.on("uncaughtException", (err) => {
@@ -23,8 +30,18 @@ const PORT = process.env.PORT ? Number(process.env.PORT) : 3001;
  */
 const HOST = process.env.HOST || "127.0.0.1";
 
-// 创建应用并启动 HTTP/WebSocket 服务
-const { httpServer } = createApp();
+// 创建应用并启动 HTTP/WebSocket 服务。token 与产品数据目录一致，且独立于 AUTH_TOKEN。
+const familyDataDir = await resolveFamilyDataDir();
+const familyToken = await ensureFamilyToken(familyDataDir).catch((error) => {
+  logger.error("family", "家族令牌初始化失败；本地服务继续，家族端点暂不可用", error);
+  return undefined;
+});
+const { app, httpServer } = createApp({ familyToken });
+let familyRegistry: FamilyRegistry | undefined;
+let familyStartup: Promise<void> | undefined;
+
+// 自主运行（autonomy）：默认关闭；唯一接线点，详见 docs/design/autonomy/（design.md §2.1 非侵入接入）
+setupAutonomy({ app });
 
 /**
  * #191：清理过期的原始事件流（agent_events 每个事件一行，无保留期会无限膨胀）。
@@ -59,4 +76,37 @@ httpServer.listen(PORT, HOST, () => {
   const ready = { type: "mofang-server-ready", port: actualPort };
   process.send?.(ready);
   (process as unknown as { parentPort?: { postMessage(msg: unknown): void } }).parentPort?.postMessage(ready);
+  // 登记必须发生在 listen 成功之后，PORT=0 时只允许登记操作系统报告的真实端口。
+  familyStartup = startFamilyRegistry({
+    port: actualPort,
+    dataDir: familyDataDir,
+    version: "0.1.0",
+    log: (message) => logger.warn("family", message),
+  }).then((registry) => { familyRegistry = registry; }).catch((error) => {
+    logger.error("family", "家族注册生命周期启动失败", error);
+  });
+});
+
+let shuttingDown = false;
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info("server", `收到 ${signal}，正在优雅退出`);
+  try {
+    await familyStartup;
+    await familyRegistry?.stop();
+  } catch (error) {
+    logger.error("family", "退出时摘除 registry 失败", error);
+  }
+  await new Promise<void>((resolve) => {
+    httpServer.close(() => resolve());
+    httpServer.closeAllConnections?.();
+  });
+  process.exit(exitCode);
+}
+process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+process.once("SIGINT", () => { void shutdown("SIGINT"); });
+httpServer.once("error", (error) => {
+  logger.error("server", "HTTP 服务异常", error);
+  void shutdown("server error", 1);
 });
