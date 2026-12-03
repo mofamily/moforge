@@ -8,7 +8,11 @@
     "skipLibCheck": true,
     "outDir": "dist",
     "rootDir": "src",
-    "declaration": true
+    "declaration": true,
+    "baseUrl": ".",
+    "paths": {
+      "@mofamily/kernel": ["../../../../../../../../../15_mofamily/mokernel"]
+    }
   },
   "include": ["src/**/*.ts"]
 }

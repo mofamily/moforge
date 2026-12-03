@@ -112,6 +112,8 @@ chatRouter.get("/task-state", async (req, res) => {
 
   } = { plan: null, steps: [], stepsTree: [], toolCalls: [], simpleTaskDone: false };
 
+  let queryFailed = false;
+
   try {
 
     snapshot = sessionManager.getLatestTaskSnapshot(sessionId);
@@ -122,17 +124,29 @@ chatRouter.get("/task-state", async (req, res) => {
 
     logger.error("chat", `GET /task-state sessionId=${sessionId} getLatestTaskSnapshot 异常`, err);
 
+    queryFailed = true;
+
   }
 
   // §S1/L1：即使无 plan，若后台 agent 仍有挂起中断，也要让前端恢复卡片（覆盖 run() 直接模式）
 
   let hasPendingInterrupt = false;
 
+  // #247（扫描 P0-5/P0-7）：查询失败必须与「确无挂起/确未运行」区分开。
+  // 此前两处 catch 都吞成 false，懂看门狗的前端会把「查不到」当「已结束」→ 把真在跑的任务判死。
+  // queryFailed 已在 snapshot 查询处声明；这里只累加，不重复声明。
+
   try {
 
     hasPendingInterrupt = agentService.hasPendingInterrupt(sessionId);
 
-  } catch { /* 查询失败按无挂起处理 */ }
+  } catch (err) {
+
+    queryFailed = true;
+
+    logger.error("chat", `GET /task-state sessionId=${sessionId} hasPendingInterrupt 查询异常`, err);
+
+  }
 
   // §L7：若后台 agent 处于主运行循环进行中（thinking/acting，含挂起中断态），让前端重建 WS 订阅实时刷新 UI
 
@@ -142,7 +156,13 @@ chatRouter.get("/task-state", async (req, res) => {
 
     isRunning = agentService.isRunning(sessionId);
 
-  } catch { /* 查询失败按未运行处理 */ }
+  } catch (err) {
+
+    queryFailed = true;
+
+    logger.error("chat", `GET /task-state sessionId=${sessionId} isRunning 查询异常`, err);
+
+  }
 
   // #113：读路径自愈——计划卡 running/pending 但后端确无在途运行且无挂起中断 = 陈旧计划
 
@@ -150,7 +170,9 @@ chatRouter.get("/task-state", async (req, res) => {
 
   // 存量脏数据随首次打开自愈，前端 planRunning 不再恒真（假运行扫光条 / 轮询的根因）。
 
-  if (snapshot.plan && (snapshot.plan.status === "running" || snapshot.plan.status === "pending") && !isRunning && !hasPendingInterrupt) {
+  // #247（扫描 P1-1）：queryFailed 时绝不写回 cancelled——DB/内存查询瞬时失败会让 !isRunning
+  // 成立，一次抖动就永久毁掉运行中的计划（用户看到「计划被取消但 agent 还在跑」）。
+  if (!queryFailed && snapshot.plan && (snapshot.plan.status === "running" || snapshot.plan.status === "pending") && !isRunning && !hasPendingInterrupt) {
 
     try {
 
@@ -224,7 +246,8 @@ chatRouter.get("/task-state", async (req, res) => {
 
   }
 
-  res.json({ ...snapshot, hasPendingInterrupt, isRunning, queueDepth, queuePolicy, lastContextUsage });
+  // #247（扫描 P0-7）：queryFailed 随快照下发，前端看门狗据此跳过本轮判定（不把「查不到」当「已结束」）。
+  res.json({ ...snapshot, hasPendingInterrupt, isRunning, queryFailed, queueDepth, queuePolicy, lastContextUsage });
 
 });
 

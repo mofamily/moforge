@@ -146,12 +146,22 @@ statsRouter.post("/activity", (req, res) => {
   const sessionId = body.sessionId as string | undefined;
   const messageId = body.messageId as string | undefined;
   const segments = body.segments;
+  const terminal = body.terminal === true;
   if (!sessionId || !messageId || !Array.isArray(segments)) {
     res.status(400).json({ error: "sessionId / messageId / segments 必填" });
     return;
   }
   try {
-    sessionManager.saveActivity(sessionId, messageId, segments);
+    // #244（扫描 P0-2）：saveActivity 现在返回真实布尔值——DB 写失败必须让前端看见，
+    // 此前恒吞错、路由恒 200，导致前端 #243 的落库重试/告警永远不触发。
+    // #270（三轮审查 P1）：透传 terminal 终态锁——服务端拒绝终态后的过期增量覆盖。
+    // 类型断言兼容 core dist 未重建时仍为 3 参旧签名：多传的第 4 参被忽略，行为不变。
+    const ok = (sessionManager.saveActivity as (...args: unknown[]) => boolean | void)(sessionId, messageId, segments, terminal);
+    if (ok === false) {
+      logger.error("stats", "保存 Agent 执行流失败：session-manager 落库返回 false");
+      res.status(500).json({ error: "执行流落库失败" });
+      return;
+    }
     res.json({ ok: true });
   } catch (err) {
     logger.error("stats", "保存 Agent 执行流失败", err instanceof Error ? err.message : String(err));
@@ -181,7 +191,13 @@ statsRouter.post("/round-summary", (req, res) => {
     return;
   }
   try {
-    sessionManager.saveRoundSummary(sessionId, messageId, summary);
+    // #244（扫描 P0-2）：同 saveActivity，DB 写失败回 5xx 让前端可感知/重试。
+    const ok = (sessionManager.saveRoundSummary as (...args: unknown[]) => boolean | void)(sessionId, messageId, summary);
+    if (ok === false) {
+      logger.error("stats", "保存本轮总结失败：session-manager 落库返回 false");
+      res.status(500).json({ error: "总结落库失败" });
+      return;
+    }
     res.json({ ok: true });
   } catch (err) {
     logger.error("stats", "保存本轮总结失败", err instanceof Error ? err.message : String(err));

@@ -542,6 +542,25 @@ configRouter.put("/", (req, res) => {
   // #51/#99：落盘前重跑内置合并（含 unknown-* 归位）；base=磁盘真实密钥作为掩码回退基线，
   // 即使前端把脱敏掩码原样回传，也不会覆盖磁盘上已持久化的真实 key。
   merged.providers = mergeProviders(defaultConfig.providers, merged.providers, disk.providers);
+  // D-14（墨桥手册，2026-11-28 家族审查实锤）：墨桥等外部工具按家族约定写入
+  // mobridge* 前缀的 provider（家族命名空间）。前端内存快照若早于外部写入——
+  // 「普通保存」的请求体里就没有它们，整体回写会把外部条目抹掉（用户实锤：
+  // 墨桥写入后回墨坊点保存，条目消失/activeProvider 回退）。按 id 前缀从磁盘回补；
+  // 用户自己的 provider 不带此前缀，正常删除不受影响。
+  const bodyProviderIds = new Set(
+    (Array.isArray(merged.providers) ? merged.providers : []).map((p: any) => p?.id),
+  );
+  const diskProviders = Array.isArray(disk.providers) ? disk.providers : [];
+  for (const external of diskProviders) {
+    if (
+      external &&
+      typeof external.id === "string" &&
+      external.id.startsWith("mobridge") &&
+      !bodyProviderIds.has(external.id)
+    ) {
+      merged.providers.push(external);
+    }
+  }
   // #99：embedding apiKey 同样保护——掩码/空时不覆盖磁盘真实密钥。
   if (merged.embedding && disk.embedding) {
     if (isMaskedKey(merged.embedding.apiKey)) {

@@ -388,6 +388,8 @@ export class AgentService extends EventEmitter {
   private sessionStepTitles = new Map<string, Map<string, string>>();
   /** P0 用量统计：每个会话最近一次收到的 cost_update 累计值，用于计算增量（避免后端重复累加） */
   private lastCostSnapshot = new Map<string, { in: number; out: number; cost: number }>();
+  /** #254（扫描 P1-4）：正文增量落库节流点。进程崩溃时最多丢 5 秒/4000 字，而不是整轮正文。 */
+  private lastAssistantContentPersist = new Map<string, { at: number; len: number }>();
 
   /** 延迟获取会话管理器（core 懒加载后才可用）。 */
   private getSessionMgr(): any {
@@ -395,6 +397,31 @@ export class AgentService extends EventEmitter {
       this.sessionManager = getSessionManagerFn();
     }
     return this.sessionManager;
+  }
+
+  /**
+   * #254（扫描 P1-4）：把累积中的助手正文增量写回 SQLite。
+   * 旧实现只在 run finally 里写一次，服务端进程中途崩溃 = 整轮正文全丢。
+   * 节流策略：距上次 ≥5s 或正文新增 ≥4000 字才写；终态 force=true 必写全量。
+   */
+  private persistAssistantContentThrottled(
+    sessionId: string,
+    assistantMsg: { id: string; content: string; toolResults?: any[]; toolCalls?: any[] },
+    force = false,
+  ): void {
+    const mgr = this.getSessionMgr();
+    if (!mgr || !assistantMsg?.id) return;
+    const now = Date.now();
+    const prev = this.lastAssistantContentPersist.get(sessionId);
+    const delta = prev ? assistantMsg.content.length - prev.len : assistantMsg.content.length;
+    if (!force && prev && now - prev.at < 5000 && delta < 4000) return;
+    try {
+      mgr.updateMessage(sessionId, assistantMsg.id, assistantMsg.content, assistantMsg.toolResults, assistantMsg.toolCalls);
+      this.lastAssistantContentPersist.set(sessionId, { at: now, len: assistantMsg.content.length });
+    } catch (err) {
+      // 非致命：终态 finally 仍会再写一次；这里只保证失败可见。
+      logger.warn("agent", "助手正文增量落库失败（终态将重试）", err);
+    }
   }
 
   /**
@@ -1083,22 +1110,87 @@ export class AgentService extends EventEmitter {
   /**
    * §S1：WS 连接建立时若该会话有挂起 HITL 中断，主动补发给前端恢复卡片，
    * 避免「切会话再切回」后中断卡消失、core 仍在 await resolveInterrupt 导致 agent 永久挂起。
+   *
+   * #258（二次审查 P1-1）：旧实现「内存 agent 不在就静默 return void」，是 #248 重试机制失效的
+   * 根因——调用方 try/catch 只认异常，静默 return 被当成成功。现改为返回「是否真正处理完毕」：
+   * - 内存 agent 有挂起中断 → 补发可交互卡片（进程内切会话场景，真恢复），返回 true；
+   * - 内存无 agent，但 DB 有 pending 中断 → 进程重启后的孤儿态：那个 awaitInterrupt Promise
+   *   已随进程消失，**无法仅凭 DB 续跑**。此时绝不发一张「点了也没人解锁」的假卡（假闭环），
+   *   而是明确告知用户授权已失效并需重新发起，同时把 DB 记录收敛为 expired（避免永久 pending
+   *   让 /task-state 永远 hasPending=true），返回 true（已妥善处理，无需重试）；
+   * - 两者都无 → 本就没有挂起，返回 true；
+   * - 抛异常 → 由调用方 catch 走 #248 的 500ms 重试 + server_log。
    */
-  replayPendingInterrupt(sessionId: string): void {
+  replayPendingInterrupt(sessionId: string): boolean {
     const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
-    if (!agent || typeof agent.getPendingInterrupt !== 'function') return;
-    const pending = agent.getPendingInterrupt();
-    if (pending) this.emitInterruptToClient(sessionId, pending);
+    if (agent && typeof agent.getPendingInterrupt === 'function') {
+      const pending = agent.getPendingInterrupt();
+      if (pending) {
+        this.emitInterruptToClient(sessionId, pending);
+        return true;
+      }
+    }
+    // 内存无可用 agent：查 DB 是否残留 pending 中断（进程重启 / agent 回收后的孤儿态）。
+    const mgr = this.getSessionMgr();
+    if (!mgr || typeof mgr.peekPendingInterrupt !== 'function') {
+      // core dist 未重建（新符号缺失）时安全降级：视为无挂起，不误报失败。
+      return true;
+    }
+    let orphan: { interruptId: string } | null = null;
+    try {
+      orphan = mgr.peekPendingInterrupt(sessionId);
+    } catch (err) {
+      logger.error("ws", `peekPendingInterrupt failed session=${sessionId}`, err);
+      throw err; // 交给调用方重试
+    }
+    if (orphan) {
+      // #269（三轮审查 P2）：用真正的 expireTaskInterrupt 写 status=expired（此前误用 resolve
+      // 写成 resolved，审计无法区分「用户批准」与「后台重启失效」）。changes===1 才告警，
+      // 顺带消除多实例/多 WS 并发下 peek 到同一条时的重复告警。
+      let expired = false;
+      try {
+        if (typeof mgr.expireTaskInterrupt === 'function') {
+          expired = mgr.expireTaskInterrupt(orphan.interruptId) === 1;
+        } else if (typeof mgr.resolveTaskInterrupt === 'function') {
+          // 旧 core dist 无 expireTaskInterrupt：降级为 resolved + [EXPIRED] 前缀，
+          // 虽审计上不能按 status 区分，但至少能收敛 pending、不让 hasPending 永远为真。
+          expired = mgr.resolveTaskInterrupt(orphan.interruptId, '[EXPIRED:AGENT_GONE]') === 1;
+        }
+      } catch (err) { logger.warn("agent", `孤儿中断收敛失败 ${orphan.interruptId}`, err); }
+      if (expired) {
+        logger.warn("agent", `[授权] 会话 ${sessionId} 孤儿挂起中断 ${orphan.interruptId} 已标记 expired（内存 agent 已回收）`);
+        // 明确告知用户：这张卡点不动了，必须重新发起任务。
+        this.emit("agentEvent", sessionId, {
+          type: "server_log",
+          level: "warn",
+          message: "此前挂起的授权确认因后台服务重启已失效，本轮任务已中断。请重新发送消息以继续。",
+        } as WSMessage);
+      }
+    }
+    return true;
   }
 
   /**
    * §S1/L1：判断某会话后台 agent 是否仍有「挂起（未解决）的 HITL 中断」。
    * 用于 `/task-state` 快照，使前端在「run() 直接模式（无 plan）中断」场景下也能触发 resumeWS 恢复卡片。
+   *
+   * #258：内存无 agent 时也查 DB，避免进程重启后「有孤儿 pending 却报空闲」→ 前端不重建 WS、
+   * 不告警。注意这里用 DB 只为保证「保守地认为可能有挂起」（触发 resumeWS 去走 replay 的诚实告警路径），
+   * 并非承诺能从 DB 续跑 agent。
    */
   hasPendingInterrupt(sessionId: string): boolean {
     const agent = this.activeAgents.get(sessionId) || this.sessionAgentMap.get(sessionId);
-    if (!agent || typeof agent.getPendingInterrupt !== 'function') return false;
-    return !!agent.getPendingInterrupt();
+    if (agent && typeof agent.getPendingInterrupt === 'function' && agent.getPendingInterrupt()) {
+      return true;
+    }
+    const mgr = this.getSessionMgr();
+    if (mgr && typeof mgr.peekPendingInterrupt === 'function') {
+      // #271（三轮审查 P2）：DB 查询异常绝不能吞成 false——路由 /task-state 用 try/catch
+      // 捕获本方法异常来置 queryFailed=true（#247）。若在此吞掉，快照会错误报告
+      // 「确无挂起中断」，前端不再重建 WS，与「查询失败被当真」同构。让异常冒泡给路由。
+      return !!mgr.peekPendingInterrupt(sessionId);
+    }
+    return false;
   }
 
   /**
@@ -1166,7 +1258,11 @@ export class AgentService extends EventEmitter {
     }
     const rag = (this as any).ragService;
     if (rag && typeof rag.clearUserProfile === 'function') {
-      rag.clearUserProfile().catch(() => {});
+      // #253（扫描 P1-4）：向量库清理失败会让「已删除画像」在后续检索中复活。
+      // 这里不阻断本地清空，但必须留下可观测日志，不能静默吞掉。
+      rag.clearUserProfile().catch((err: unknown) => {
+        logger.warn("memory", "清空用户画像后，RAG 向量库清理失败", err);
+      });
     }
   }
 
@@ -2111,17 +2207,9 @@ export class AgentService extends EventEmitter {
           cancelled: roundOutcome === "cancelled",
         } as WSMessage);
       }
-      const mgr = this.getSessionMgr();
-      if (mgr) {
-        // #42-4：连 tool_calls 一并回写（旧签名只写 content/tool_results，tool_calls 永失）
-        mgr.updateMessage(
-          sessionId,
-          assistantMsg.id,
-          assistantMsg.content,
-          assistantMsg.toolResults,
-          assistantMsg.toolCalls,
-        );
-      }
+      // #254：终态强制全量回写（含 tool_calls）；过程中的增量落库由 text 事件节流触发。
+      this.persistAssistantContentThrottled(sessionId, assistantMsg, true);
+      this.lastAssistantContentPersist.delete(sessionId);
       this.activeAgents.delete(sessionId);
     }
   }
@@ -2302,6 +2390,25 @@ export class AgentService extends EventEmitter {
     if (!finalSummary) {
       finalSummary = { overview: "", stats: { total: 0, done: 0, failed: 0, skipped: 0 }, sections: [], outcome };
     }
+    // #244（扫描 P0-1）：服务端权威落库——总结由服务端 LLM 产出，此前却只发 WS、由前端
+    // 收到后再 POST 回写，前端卡住/刷新/断连错过终态即永久丢失（与 #243 执行流同构）。
+    // 这里在产出 finalSummary 的同一处直接落库，服务端不再依赖前端存活；前端若仍 POST
+    // composed 版本（合并了正文），INSERT OR REPLACE 会覆盖为更完整的版本，二者幂等兼容。
+    const roundSummaryMgr = this.getSessionMgr();
+    if (roundSummaryMgr && typeof (roundSummaryMgr as any).saveRoundSummary === "function") {
+      try {
+        // #264（二次审查 P2-2）：saveRoundSummary 内部吞错返回 false（从不 throw），
+        // 旧代码丢弃返回值 → catch 是死代码、DB 写失败静默。这里显式判 false 记告警，
+        // 让「服务端权威落库失败」可见；前端 POST 仍兜底（INSERT OR REPLACE 幂等）。
+        const saved = (roundSummaryMgr as any).saveRoundSummary(sessionId, assistantId, finalSummary);
+        if (saved === false) {
+          logger.warn("agent", `[轮末总结] round ${round} 服务端落库返回失败（session=${sessionId} message=${assistantId}），依赖前端 POST 兜底`);
+        }
+      } catch (err) {
+        // 落库失败不阻断 WS 下发；由前端 POST 兜底
+        logger.warn("agent", `[轮末总结] round ${round} 服务端落库异常，保留前端 POST 兜底`, err);
+      }
+    }
     this.emit("agentEvent", sessionId, {
       type: "round_summary",
       messageId: assistantId,
@@ -2393,6 +2500,7 @@ export class AgentService extends EventEmitter {
 
     if (event.type === "text") {
       assistantMsg.content += event.content || "";
+      this.persistAssistantContentThrottled(sessionId, assistantMsg);
     } else if (event.type === "tool_end") {
       if (!assistantMsg.toolResults) assistantMsg.toolResults = [];
       // #42-4：同步累积 tool_calls。此前只记 toolResults，导致落库后 assistant 消息
