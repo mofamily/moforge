@@ -122,14 +122,19 @@
         <div class="ic-progress">{{ index + 1 }} / {{ total }}</div>
         <div class="ic-q">{{ current?.question }}</div>
         <span v-if="current?.supplement" class="ic-badge-sup">补充信息（可选）</span>
+        <!-- 用户诉求：AI 问得不对时，用户可主动取消本次咨询（复用会话级停止，避免挂起等待） -->
+        <button class="ic-btn ic-cancel-all" title="停止本次任务，不再等待回答" @click="cancelConsult">取消本次任务</button>
       </div>
+      <!-- 选项：单选=点选高亮、再点取消；多选=勾选/取消多个。自定义输入只在两态间做不同互斥处理。 -->
       <div v-if="current?.kind === 'choice'" class="ic-options">
         <button
           v-for="opt in current.options"
           :key="opt.id"
           class="ic-btn ic-option"
-          :class="{ active: draft[currentQid] && draft[currentQid].optionId === opt.id }"
-          @click="chooseOpt(opt.id)"
+          :class="{ active: isOptSelected(currentQid, opt.id) }"
+          :disabled="optDisabled"
+          :aria-pressed="isOptSelected(currentQid, opt.id)"
+          @click="toggleOpt(opt.id)"
         >{{ opt.label }}</button>
       </div>
       <div v-if="current?.allowCustom || current?.kind === 'input'" class="ic-custom">
@@ -140,6 +145,7 @@
           :rows="3"
           class="ic-textarea"
           :placeholder="current?.placeholder || (current?.supplement ? '可补充任何背景 / 偏好 / 约束，留空也可提交' : '请输入')"
+          @input="onCustomInput"
         />
         <el-input
           v-else
@@ -147,9 +153,10 @@
           class="ic-input"
           size="small"
           :placeholder="current?.placeholder || '其他（自由录入）'"
+          @input="onCustomInput"
           @keyup.enter="submitCustomForCurrent"
         />
-        <span class="ic-count">{{ customText.length }} / 500</span>
+        <span class="ic-count">{{ customText.length }} / {{ ANSWER_LIMIT }}</span>
         <button v-if="current?.kind !== 'input'" class="ic-btn ic-option" @click="submitCustomForCurrent">用此填写</button>
       </div>
       <div v-if="warn" class="ic-warn">{{ warn }}</div>
@@ -177,7 +184,10 @@ import type { InterruptView } from "../types/task";
  */
 const props = defineProps<{ interrupt: InterruptView }>();
 
-const { submitInterrupt } = useAgent();
+const { submitInterrupt, cancelRequest } = useAgent();
+
+/** 单题回答字数上限（用户诉求：500 太短，放宽到 20000；软上限，超出只提示不截断） */
+const ANSWER_LIMIT = 20000;
 
 const rejectReason = ref("");
 const customText = ref("");
@@ -269,13 +279,21 @@ function submitInput() {
     submitInterrupt({ kind: "input", text: trimmed });
   }
 }
-  // --- #47 批量问卷向导（F1+F2+F3） ---
+  // --- #47 批量问卷向导（F1+F2+F3）---
+  // #239 重构：草稿统一保存 optionId（单选）/ optionIds（多选）/ text（自填）。
+  // 关键修复：翻页时不再把已选答案覆盖为空（旧 saveCurrentToDraft 无条件写 optionId:undefined，
+  // 导致「点了选项→下一步→提交」提示未作答，只能手输文本才过校验）。
+  type AnswerDraft = { optionId?: string; optionIds?: string[]; text?: string };
   const index = ref(0);
-  const draft = ref<Record<string, { optionId?: string; text?: string }>>({});
+  const draft = ref<Record<string, AnswerDraft>>({});
   const warn = ref("");
   const current = computed(() => (props.interrupt.questions ? props.interrupt.questions[index.value] : undefined));
   const total = computed(() => props.interrupt.total ?? (props.interrupt.questions?.length || 1));
   const currentQid = computed(() => current.value?.qid || "");
+  /** 当前题是否多选：由 core 下发 multiple 标记；未下发时按单选处理（向后兼容） */
+  const isMultiple = computed(() => !!current.value?.multiple);
+  /** 单选模式下，一旦开始自由录入就禁用选项按钮（互斥）；多选模式不禁用 */
+  const optDisabled = computed(() => !isMultiple.value && current.value?.kind === "choice" && customText.value.trim().length > 0);
 
   watch(
     () => props.interrupt,
@@ -292,18 +310,54 @@ function submitInput() {
     const d = draft.value[currentQid.value];
     customText.value = d?.text || "";
   }
+  /** 翻页只做「输入框 → 草稿」的同步，绝不覆盖已积累的 optionId / optionIds */
   function saveCurrentToDraft() {
     if (!currentQid.value) return;
-    draft.value[currentQid.value] = { optionId: undefined, text: customText.value };
+    const prev = draft.value[currentQid.value] || {};
+    draft.value[currentQid.value] = { ...prev, text: customText.value };
   }
-  function chooseOpt(optionId: string) {
+  function isOptSelected(qid: string, optionId: string): boolean {
+    const d = draft.value[qid];
+    if (!d) return false;
+    const q = props.interrupt.questions?.find((x) => x.qid === qid);
+    if (q?.multiple) return !!d.optionIds?.includes(optionId);
+    return d.optionId === optionId;
+  }
+  /** 点选项：单选=选中/再点取消；多选=在 optionIds 数组里增删（可取消其中一个） */
+  function toggleOpt(optionId: string) {
     if (!currentQid.value) return;
-    draft.value[currentQid.value] = { optionId, text: undefined };
+    const d = draft.value[currentQid.value] || {};
+    if (isMultiple.value) {
+      const ids = [...(d.optionIds || [])];
+      const at = ids.indexOf(optionId);
+      if (at >= 0) ids.splice(at, 1);
+      else ids.push(optionId);
+      draft.value[currentQid.value] = { ...d, optionIds: ids, optionId: undefined };
+    } else {
+      const next = d.optionId === optionId ? undefined : optionId;
+      draft.value[currentQid.value] = { ...d, optionId: next, optionIds: undefined, text: next ? "" : d.text };
+      if (next) customText.value = ""; // 与自填互斥
+    }
+    warn.value = "";
+  }
+  /** 自填输入：单选清空已选选项并禁用；多选保留选项（两者可并存） */
+  function onCustomInput() {
+    if (!currentQid.value) return;
+    const d = draft.value[currentQid.value] || {};
+    if (isMultiple.value) {
+      draft.value[currentQid.value] = { ...d, text: customText.value };
+    } else {
+      draft.value[currentQid.value] = { ...d, optionId: undefined, optionIds: undefined, text: customText.value };
+    }
     warn.value = "";
   }
   function submitCustomForCurrent() {
     if (!currentQid.value) return;
-    draft.value[currentQid.value] = { optionId: undefined, text: customText.value };
+    if (!customText.value.trim()) { warn.value = "请先填写内容"; return; }
+    const d = draft.value[currentQid.value] || {};
+    draft.value[currentQid.value] = isMultiple.value
+      ? { ...d, text: customText.value }
+      : { optionId: undefined, optionIds: undefined, text: customText.value };
     warn.value = "";
   }
   function prev() {
@@ -320,20 +374,38 @@ function submitInput() {
     syncCustomFromDraft();
     warn.value = "";
   }
+  /** 取消本次咨询：复用会话级停止，解除 core 侧 awaitInterrupt 永久挂起 */
+  function cancelConsult() {
+    cancelRequest();
+  }
   function submitBatch() {
+    saveCurrentToDraft(); // 提交时同样先同步最后一题的输入框，避免末题在途文本丢失
     const qs = props.interrupt.questions || [];
     for (const q of qs) {
       if (q.supplement) continue;
       const d = draft.value[q.qid];
-      if (!d || (!d.optionId && !d.text)) {
+      const answered = q.multiple
+        ? !!((d?.optionIds && d.optionIds.length > 0) || d?.text?.trim())
+        : !!(d?.optionId || d?.text?.trim());
+      if (!answered) {
         warn.value = `请先回答第 ${qs.indexOf(q) + 1} 题（${q.question}）`;
         return;
       }
     }
+    if (customText.value.length > ANSWER_LIMIT) {
+      warn.value = `回答超出 ${ANSWER_LIMIT} 字，请精简后再提交`;
+      return;
+    }
     warn.value = "";
     const answers = qs.map((q) => {
       const d = draft.value[q.qid] || {};
-      return { qid: q.qid, kind: q.kind, optionId: d.optionId, text: d.text };
+      return {
+        qid: q.qid,
+        kind: q.kind,
+        optionId: q.multiple ? undefined : d.optionId,
+        optionIds: q.multiple ? d.optionIds : undefined,
+        text: d.text,
+      };
     });
     submitInterrupt({ kind: "batch", answers } as unknown as InterruptResponse);
   }
@@ -572,6 +644,34 @@ function submitInput() {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+/* #239：多选题选项改单列全宽，长选项不再被 flex-wrap 挤到第三行孤零零显示 */
+.kind-batch .ic-options {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+.kind-batch .ic-options .ic-option {
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.5;
+}
+.ic-option:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.ic-cancel-all {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font-size: 10px;
+  color: var(--danger, #f56c6c);
+  border-color: rgba(245, 108, 108, 0.35);
+  background: rgba(245, 108, 108, 0.06);
+}
+.ic-cancel-all:hover {
+  border-color: var(--danger, #f56c6c);
+  background: rgba(245, 108, 108, 0.12);
 }
 
 .ic-custom {

@@ -319,7 +319,7 @@ function handleWorkspaceUseDefault() {
 
 onMounted(async () => {
   agent.initialize();
-  settingsStore.initTheme();
+  await settingsStore.initTheme();
   await settingsStore.loadFromServer();
   await sessionStore.loadSessions();
   // V3 初始化页：启动时不自动切换到首个会话，也不自动弹工作目录选择器。

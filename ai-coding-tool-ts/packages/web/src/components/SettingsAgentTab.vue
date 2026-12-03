@@ -64,7 +64,7 @@
       </SettingRow>
     </SettingCard>
     <SettingCard title="系统通知" desc="任务完成/失败时记入通知中心（状态栏铃铛），并按下方开关弹出系统通知——离开页面也能第一时间知道结果" mode="instant">
-      <SettingRow title="启用通知" desc="总开关：开启后所有任务终态都记入通知历史；关闭则不记录、不弹窗">
+      <SettingRow title="启用通知" desc="总开关：控制是否弹出系统通知。任务终态始终记入通知历史（状态栏铃铛），关闭此处仅不再弹窗">
         <el-switch
           :model-value="settingsStore.settings.notificationsEnabled"
           @change="handleNotifyEnabled"

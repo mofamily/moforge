@@ -50,7 +50,9 @@ export const useNotificationsStore = defineStore("notifications", () => {
     body?: string;
   }) {
     const settings = useSettingsStore().settings;
-    if (!settings.notificationsEnabled) return;
+    // #253（扫描 P1-4）：总开关只控制 OS 弹窗，不控制「通知历史」落库。
+    // 旧实现在 notificationsEnabled=false 时直接 return，铃铛中心连历史都看不到，
+    // 与本文件顶部「记录与弹窗解耦」契约矛盾；终态历史属于审计数据，必须始终记录。
     if (opts.runKey) {
       if (notifiedRuns.has(opts.runKey)) return;
       notifiedRuns.add(opts.runKey);
@@ -73,8 +75,9 @@ export const useNotificationsStore = defineStore("notifications", () => {
       console.error("[notifications] 记录通知失败", e);
     }
 
-    // 2) 弹窗门控：成功级看 notifyOnSuccess，其余（失败/取消）看 notifyOnFailure
-    const gate = opts.level === "success" ? settings.notifyOnSuccess : settings.notifyOnFailure;
+    // 2) 弹窗门控：总开关 + 成功/失败分级开关；历史记录在步骤 1 已完成，不受这里影响。
+    const gate = settings.notificationsEnabled &&
+      (opts.level === "success" ? settings.notifyOnSuccess : settings.notifyOnFailure);
     if (!gate) return;
     popup(opts.title, body, opts.sessionId, settings.notifyOnlyWhenBackground ?? true);
   }

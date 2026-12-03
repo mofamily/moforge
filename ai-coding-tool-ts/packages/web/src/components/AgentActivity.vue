@@ -10,7 +10,7 @@
       <span v-if="toolStats.failed" class="fh-fail">，其中 {{ toolStats.failed }} 次失败</span>
     </button>
 
-    <template v-for="block in processBlocks" :key="block.kind === 'seg' ? 's' + block.idx : block.gid">
+    <template v-for="block in processBlocks" :key="block.kind === 'seg' ? 's' + block.key : block.gid">
       <!-- ============ 工具折叠组（#76 P1：按文本段为界切分，组内可整体折叠） ============ -->
       <template v-if="block.kind === 'group'">
         <div v-if="!toolsCollapsed" class="tool-group">
@@ -23,7 +23,7 @@
             <!-- 组内工具段（沿用 #71 单行样式 + 序号徽标） -->
             <div
               v-for="k in block.indices"
-              :key="'tool' + k"
+              :key="'tool' + toolAt(k).id"
               v-show="!toolsCollapsed"
               class="seg seg-tool"
               :class="{ 'is-running': toolAt(k).status === 'running' }"
@@ -58,7 +58,7 @@
                       输出
                       <button class="kv-copy" @click.stop="copyText(toolAt(k).output || '', '输出')">复制</button>
                     </div>
-                    <pre class="kv-pre out" v-html="hlLine(outView(toolAt(k)), toolAt(k).target)"></pre>
+                    <pre class="kv-pre out scroll-body" v-html="hlLine(outView(toolAt(k)), toolAt(k).target)"></pre>
                     <button v-if="outTruncated(toolAt(k))" class="kv-expand" @click.stop="toggleOut(toolAt(k).id)">
                       {{ outExpanded[toolAt(k).id] ? '▲ 收起' : `▼ 展开全部（共 ${outLines(toolAt(k)).length} 行）` }}
                     </button>
@@ -85,17 +85,16 @@
           </div>
         </div>
 
-        <!-- 思考段（#76 P2：折叠态默认展示首行正文） -->
+        <!-- 思考段（收起态仅保留标题行，展开才显示正文；按段独立折叠） -->
         <div v-else-if="segAt(block.idx).kind === 'thinking'" class="seg seg-think">
           <span class="gutter"><i class="g-dot think" /></span>
           <div class="body">
-            <button class="toggle" @click="toggle('think')">
-              <el-icon class="caret-ic" :class="{ open: expanded['think'] }"><ArrowRight /></el-icon>
+            <button class="toggle" @click="toggle('think:' + block.key)">
+              <el-icon class="caret-ic" :class="{ open: expanded['think:' + block.key] }"><ArrowRight /></el-icon>
               <span>深度思考</span>
               <span class="think-state">{{ thinkStateText(block.idx) }}</span>
             </button>
-            <div v-if="!expanded['think']" class="think-body think-preview-body">{{ segThinkText(block.idx) }}</div>
-            <div v-show="expanded['think']" class="think-body">{{ segThinkText(block.idx) }}</div>
+            <div v-show="expanded['think:' + block.key]" class="think-body think-expanded-body scroll-body">{{ segThinkText(block.idx) }}</div>
           </div>
         </div>
 
@@ -247,12 +246,6 @@ function md(src: string): string {
 const renderedTextHtml = computed<string[]>(() =>
   props.segments.map((s) => (s.kind === "text" ? renderMarkdown(s.text || "") : "")),
 );
-
-/** 思考段折叠态的预览（首行/前若干字） */
-function preview(text: string): string {
-  const first = (text || "").split("\n").find((l) => l.trim()) || "";
-  return first.length > 60 ? first.slice(0, 60) + "…" : first;
-}
 
 /** 命令行类工具：状态词用「运行」族（运行中/已运行/运行失败），其余用「执行」族 */
 const COMMAND_TOOLS = new Set([
@@ -470,45 +463,77 @@ function shortPath(path: string): string {
  *  这样每个「文本段 + 其后的一组工具」自然成组、可独立折叠。
  */
 type RenderBlock =
-  | { kind: "seg"; idx: number }
+  // #266（二次审查 P2-2）：key 为段对象稳定标识（WeakMap 分配），finalizeStream 过滤段后 idx 位移不影响折叠态
+  | { kind: "seg"; idx: number; key: string }
   | { kind: "group"; gid: string; indices: number[] };
+
+/** #266：给段对象分配跨 rAF / 跨 finalize 稳定的 key（对象引用不变，filter 保留原对象）。 */
+const segKeyMap = new WeakMap<object, string>();
+let segKeySeq = 0;
+function segKeyOf(seg: unknown): string {
+  if (!seg || typeof seg !== "object") return "?";
+  const obj = seg as object;
+  let k = segKeyMap.get(obj);
+  if (!k) { k = "seg" + (++segKeySeq); segKeyMap.set(obj, k); }
+  return k;
+}
 
 const groupCollapsed = reactive<Record<string, boolean>>({});
 
-const renderBlocks = computed<RenderBlock[]>(() => {
+/**
+ * #251（扫描 P2-1）：过程区分组改为 rAF 节流快照。
+ * 旧实现是 computed 直接依赖 props.segments，639 条事件的长轮里每个 chunk 都全量 O(n)
+ * 重建分组并触发模板 diff，是「卡住」观感的直接来源。现在流式期间每帧最多重建一次；
+ * 非流式（历史回放/收尾）立即同步重建，保证最终状态不滞后。
+ */
+function buildProcessBlocks(): RenderBlock[] {
   const blocks: RenderBlock[] = [];
   const segs = props.segments;
   let i = 0;
-  let gseq = 0;
   while (i < segs.length) {
     if (segs[i].kind === "tool") {
       const indices: number[] = [];
       const start = i;
       while (i < segs.length && segs[i].kind === "tool") { indices.push(i); i++; }
-      // 单条工具不单独成组（仍按组渲染，保证序号/折叠一致体验）
-      const gid = "g" + gseq++ + "_" + start;
+      // #266：gid 基于组内首个工具段的稳定 key，不再用 start 下标（finalize 删段后 start 会位移）。
+      const gid = "g_" + segKeyOf(segs[start]);
       blocks.push({ kind: "group", gid, indices });
     } else {
-      blocks.push({ kind: "seg", idx: i });
+      const s = segs[i];
+      // #185：过程区 = 工具组 + 非文本段 + 被降级为 process 的文本段；
+      // 正文段（answer）渲染在过程区下方，收起过程区时不受影响。
+      if (s.kind !== "text" || s.channel === "process") blocks.push({ kind: "seg", idx: i, key: segKeyOf(s) });
       i++;
     }
   }
   return blocks;
-});
+}
 
-/**
- * #185：过程区 = 工具组 + 非文本段 + 被降级为 process 的文本段。
- * 正文段（answer）不在这里，渲染在过程区下方，收起过程区时不受影响。
- */
-const processBlocks = computed<RenderBlock[]>(() =>
-  renderBlocks.value.filter((b) => {
-    if (b.kind === "group") return true;
-    const s = props.segments[b.idx];
-    if (!s) return false;
-    if (s.kind === "text") return s.channel === "process";
-    return true;
-  }),
+const processBlockSnapshot = ref<RenderBlock[]>([]);
+let processRaf = 0;
+function flushProcessBlocks() {
+  if (processRaf) {
+    cancelAnimationFrame(processRaf);
+    processRaf = 0;
+  }
+  processBlockSnapshot.value = buildProcessBlocks();
+}
+watch(
+  () => props.segments,
+  () => {
+    if (!props.streaming) {
+      flushProcessBlocks();
+      return;
+    }
+    if (processRaf) return;
+    processRaf = requestAnimationFrame(() => {
+      processRaf = 0;
+      processBlockSnapshot.value = buildProcessBlocks();
+    });
+  },
+  { immediate: true, deep: true },
 );
+const processBlocks = computed<RenderBlock[]>(() => processBlockSnapshot.value);
 
 /** #185：正文段（answer 通道）按序拼成一篇连续 markdown —— 跨工具调用不再被拆断 */
 const answerSegs = computed<SegText[]>(() =>
@@ -548,6 +573,7 @@ watch(
 );
 onBeforeUnmount(() => {
   if (answerRaf) cancelAnimationFrame(answerRaf);
+  if (processRaf) cancelAnimationFrame(processRaf);
 });
 
 /** 组内失败计数（用于组标题「其中 M 次失败」） */
@@ -741,15 +767,6 @@ function toggleGroup(gid: string) {
   font-size: 12.5px;
   font-weight: 600;
 }
-.think-preview {
-  color: var(--text-muted);
-  font-weight: 400;
-  font-style: italic;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 60%;
-}
 .think-body {
   margin: 4px 0 4px 2px;
   padding: 8px 10px;
@@ -860,7 +877,10 @@ function toggleGroup(gid: string) {
   overflow: auto;
   color: var(--text-primary);
 }
-.kv-pre.out { color: var(--text-secondary); }
+.kv-pre.out {
+  color: var(--text-secondary);
+  min-height: calc(6 * 1.5em); /* 文件输出块 line-height 1.5，固定 6 行高度 */
+}
 .kv-pre.err { color: #f56c6c; background: rgba(245, 108, 108, 0.08); border-color: rgba(245, 108, 108, 0.3); }
 
 /* 文件段 */
@@ -1094,14 +1114,16 @@ function toggleGroup(gid: string) {
 }
 .fd-copy { margin-left: 0; }
 
-/* 思考段折叠态：直接展示首行正文（#76 P2） */
-.think-preview-body {
-  max-height: 3.4em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+/* 展开态：固定最小 6 行（思考块 line-height 1.6），超出限高与滚动统一交给 .scroll-body */
+.think-expanded-body {
+  min-height: calc(6 * 1.6em);
+}
+
+/* 统一滚动正文：思考展开态与文件输出共用——各块按自身 line-height 覆写 min-height 固定 6 行，
+   最高 360px 超出滚动，让短内容也有稳定高度、长内容不出格。 */
+.scroll-body {
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 /* v-html 注入的语法高亮 span（scoped 下需 :deep 才能命中运行时生成的节点） */

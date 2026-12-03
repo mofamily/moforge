@@ -1245,6 +1245,11 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
    */
 
 
+  function applyThemeToDocument(effectiveTheme: "dark" | "light") {
+    document.documentElement.setAttribute("data-theme", effectiveTheme);
+    document.documentElement.classList.toggle("dark", effectiveTheme === "dark");
+  }
+
   function applyTheme() {
 
 
@@ -1272,25 +1277,21 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
         : storedTheme;
 
 
-    document.documentElement.setAttribute("data-theme", effectiveTheme);
-
-
-    if (effectiveTheme === "dark") {
-
-
-      document.documentElement.classList.add("dark");
-
-
-    } else {
-
-
-      document.documentElement.classList.remove("dark");
-
-
-    }
+    applyThemeToDocument(effectiveTheme);
 
 
     localStorage.setItem("mofang-theme", storedTheme);
+
+    // 桌面端由 main 统一改变 nativeTheme；渲染层只提交三态选择，不直接猜系统颜色。
+    const desktop = window.mofangDesktop;
+    if (desktop?.setTheme) {
+      void desktop.setTheme(storedTheme).then((state) => {
+        if (settings.value.theme === "system" && state.source === "system") {
+          systemThemeOverride.value = state.effective;
+          applyThemeToDocument(state.effective);
+        }
+      }).catch(() => { /* web 或旧 preload 无桌面桥时保持现有浏览器主题 */ });
+    }
 
 
   }
@@ -1356,31 +1357,32 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
 
 
-  /** 应用初始化主题：优先使用已保存值，否则默认 system（跟随系统偏好） */
-
-
-  function initTheme() {
+  /** 应用初始化主题：桌面端优先采用主进程已恢复的选择，否则回退本地保存值或 system。 */
+  async function initTheme() {
+    desktopThemeInitialized = false;
 
 
     const stored = lsGetMigrated("mofang-theme", "ai-tool-theme") as "dark" | "light" | "system" | null;
-
-
-    if (stored) {
-
-
-      settings.value.theme = stored;
-
-
+    const fallback = stored === "dark" || stored === "light" || stored === "system" ? stored : "system";
+    const desktop = window.mofangDesktop;
+    if (desktop?.getThemeState) {
+      try {
+        const state = await desktop.getThemeState();
+        settings.value.theme = state.source;
+        if (state.source === "system") systemThemeOverride.value = state.effective;
+      } catch {
+        settings.value.theme = fallback;
+      }
     } else {
-
-
-      settings.value.theme = "system";
-
-
+      settings.value.theme = fallback;
     }
 
 
+    watchDesktopTheme();
+
+
     applyTheme();
+    desktopThemeInitialized = true;
 
 
     watchSystemTheme();
@@ -1484,6 +1486,26 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
 
    */
 
+
+  let desktopThemeWatcherBound = false;
+  let desktopThemeInitialized = false;
+
+  /** 桌面主题变化以主进程为准；初始化期间先等待 getThemeState，避免本地默认值抢先覆盖。 */
+  function watchDesktopTheme() {
+    if (desktopThemeWatcherBound) return;
+    const desktop = window.mofangDesktop;
+    if (!desktop?.onThemeChanged) return;
+    desktopThemeWatcherBound = true;
+    desktop.onThemeChanged((state) => {
+      if (!desktopThemeInitialized) return;
+      if (state.source !== settings.value.theme) {
+        settings.value.theme = state.source;
+        localStorage.setItem("mofang-theme", state.source);
+      }
+      if (state.source === "system") systemThemeOverride.value = state.effective;
+      applyThemeToDocument(state.effective);
+    });
+  }
 
   let systemThemeWatcherBound = false;
 

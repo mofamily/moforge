@@ -1,5 +1,7 @@
 <template>
   <div class="change-record">
+    <!-- #253（扫描 P2）：查询失败必须显式告知，不能伪装成「无变更/无提交」 -->
+    <div v-if="loadError" class="cr-error">加载失败：{{ loadError }}</div>
     <!-- 未提交变更 -->
     <div class="cr-section">
       <div class="cr-section-head" @click="toggleUncommitted">
@@ -100,6 +102,8 @@ const commitFilesLoading = ref(false);
 const commitSelected = ref<string | null>(null);
 const commitDiff = ref<string | null>(null);
 const commitDiffLoading = ref(false);
+/** #253（扫描 P2）：Git 查询失败原因；非空时显示错误条，避免把失败误读成「工作区干净」。 */
+const loadError = ref("");
 
 function root() {
   return projectStore.rootPath;
@@ -110,16 +114,17 @@ async function loadChanges() {
   if (!r) return;
   try {
     const res = await fetch(`/api/project/git/changes?repo=${encodeURIComponent(r)}&limit=20`);
-    if (res.ok) {
-      const data = await res.json();
-      isRepo.value = data.isRepo;
-      commits.value = data.commits || [];
-      uncommittedFiles.value = data.uncommittedFiles || [];
-      // 列表刷新后，重校已打开的详情（保持打开但拉取最新 diff，或文件已不存在则收起）
-      reconcileDetail();
-    }
-  } catch {
-    // 网络异常静默兜底
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    isRepo.value = data.isRepo;
+    commits.value = data.commits || [];
+    uncommittedFiles.value = data.uncommittedFiles || [];
+    loadError.value = "";
+    // 列表刷新后，重校已打开的详情（保持打开但拉取最新 diff，或文件已不存在则收起）
+    reconcileDetail();
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : String(e);
+    console.warn("[ChangeRecord] 加载 Git 状态失败", e);
   }
 }
 
@@ -139,8 +144,9 @@ async function onSelectUncommitted(file: string) {
       const data = await res.json();
       uncommittedDiff.value = data.diff || "";
     }
-  } catch {
-    // 网络异常静默兜底
+  } catch (e) {
+    loadError.value = `读取文件差异失败：${e instanceof Error ? e.message : String(e)}`;
+    console.warn("[ChangeRecord] 读取未提交 diff 失败", e);
   } finally {
     uncommittedDiffLoading.value = false;
   }
@@ -149,10 +155,9 @@ async function onSelectUncommitted(file: string) {
 async function fetchCommitFiles(hash: string) {
   const r = root();
   const res = await fetch(`/api/project/git/commit?repo=${encodeURIComponent(r)}&hash=${encodeURIComponent(hash)}`);
-  if (res.ok) {
-    const data = await res.json();
-    commitFiles.value = data.files || [];
-  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  commitFiles.value = data.files || [];
 }
 
 async function onToggleCommit(hash: string) {
@@ -167,8 +172,10 @@ async function onToggleCommit(hash: string) {
   commitFilesLoading.value = true;
   try {
     await fetchCommitFiles(hash);
-  } catch {
-    // 网络异常静默兜底
+    loadError.value = "";
+  } catch (e) {
+    loadError.value = `读取提交文件列表失败：${e instanceof Error ? e.message : String(e)}`;
+    console.warn("[ChangeRecord] 读取提交文件列表失败", e);
   } finally {
     commitFilesLoading.value = false;
   }
@@ -224,8 +231,9 @@ async function onSelectCommitFile(file: string) {
       const data = await res.json();
       commitDiff.value = data.diff || "";
     }
-  } catch {
-    // 网络异常静默兜底
+  } catch (e) {
+    loadError.value = `读取提交差异失败：${e instanceof Error ? e.message : String(e)}`;
+    console.warn("[ChangeRecord] 读取提交 diff 失败", e);
   } finally {
     commitDiffLoading.value = false;
   }
@@ -339,6 +347,15 @@ watch(() => projectStore.changesVersion, () => {
   font-size: 12px;
   color: var(--text-muted);
   padding: 6px 0;
+}
+
+.cr-error {
+  margin: 8px 10px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--danger-color, #f56c6c);
+  background: rgba(245, 108, 108, 0.1);
 }
 
 .cr-commit {

@@ -87,20 +87,69 @@ const props = defineProps<{
  * 普通正文（含正常代码块里的 JSON）完全不受影响。
  */
 function prettifyStructuredJson(raw: string): string {
-  const text = (raw || "").trim();
-  // #232 审核修正：旧正则 `/[]}]$/` 中的 `[]` 被 JS 解析成**空字符类**（永不匹配），
-  // 于是 `!/[]}]$/.test(text)` 恒为 true → 本函数恒 `return raw`，
-  // #231/P13「JSON 正文可读化」其实从未生效，用户仍看到一屏花括号。
-  // 正确写法是 `/[\]}]/`（字符类内转义 `]`）。
-  if (text.length < 20 || !/^[[{]/.test(text) || !/[\]}]$/.test(text)) return raw;
+  // #240：定位 JSON 块——不再要求「整段纯 JSON」。真实场景里模型常先写一两句人话
+  // （「我先梳理一下当前状态：」）再吐规划 JSON，旧实现 /^[[{]/ 判断直接失败 → 一屏花括号。
+  // 支持两种形态：① 整段纯 JSON；② 混排正文里的顶层 JSON 数组/对象块。
+  // #241 回归修正：JSON 常被 ```json ... ``` 代码块包裹；若只把 JSON 抠出来、把 ``` 留在
+  // prefix/suffix，两个孤立围栏会把中间的结构化列表整个吞进代码块（显示比改前更糟）。
+  // 因此这里统一「识别围栏 → 连同围栏一起拿下 → 末尾用规范的 ```json 代码块重建」。
+  const FENCE = "```";
+  const source = raw || "";
+  const trimmed = source.trim();
+  const looksJson = (s: string) => s.length >= 20 && /^[[{]/.test(s) && /[\]}]$/.test(s);
+  let jsonText = looksJson(trimmed) ? trimmed : "";
+  let prefix = "";
+  let suffix = "";
+  if (!jsonText) {
+    // 在正文里找顶层 JSON：从每个 [ / { 起试到各 ] / }，用 JSON.parse 精确配对（不写词法器）。
+    const starts = [...source.matchAll(/[[{]/g)].map((m) => m.index!).filter((i) => source.slice(i).length >= 20);
+    for (const start of starts) {
+      for (let end = source.length; end > start; end--) {
+        const ch = source[end - 1];
+        if (ch !== "]" && ch !== "}") continue;
+        const candidate = source.slice(start, end).trim();
+        if (!looksJson(candidate)) continue;
+        try {
+          JSON.parse(candidate);
+          jsonText = candidate;
+          prefix = source.slice(0, start);
+          suffix = source.slice(end);
+          break;
+        } catch { /* 继续缩短候选 */ }
+      }
+      if (jsonText) break;
+    }
+  }
+  if (!jsonText) return raw;
+
+  // 围栏配对清理：仅当 prefix 末尾存在开围栏（``` 或 ```json）且 suffix 开头存在闭围栏时，
+  // 才把这一对拆掉；否则原样保留 prefix/suffix 的文本（不碰正文里正常的 ``` 代码块）。
+  let p = prefix.trimEnd();
+  let s = suffix.trimStart();
+  const openFenceAt = p.lastIndexOf(FENCE);
+  const closeFenceAt = s.indexOf(FENCE);
+  if (openFenceAt >= 0 && closeFenceAt === 0) {
+    const tail = p.slice(openFenceAt + FENCE.length).trim();
+    // 开围栏后只允许可选语言标记（json），否则视为正文里的普通围栏，不动它
+    if (tail === "" || /^[a-zA-Z0-9]*$/.test(tail)) {
+      p = p.slice(0, openFenceAt).trimEnd();
+      s = s.slice(FENCE.length).trimStart();
+    }
+  }
+  prefix = p;
+  suffix = s;
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return raw; }
+  try { parsed = JSON.parse(jsonText); } catch { return raw; }
   const rows: any[] = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" ? [parsed] : []);
   if (!rows.length) return raw;
+  // 结构化特征扩展 #240：兼容模型自造的别名字段（safetyLevel/dependsOn/subtasks），
+  // 这些字段在 core planner 里不被识别，但在展示层应能读成人话，避免一屏花括号。
   const isStructured = rows.every((r) => r && typeof r === "object"
-    && ("description" in r || "subSteps" in r || "expectedOutcome" in r || "toolName" in r));
+    && ("description" in r || "subSteps" in r || "subtasks" in r || "expectedOutcome" in r || "toolName" in r));
   if (!isStructured) return raw;
-  const lines = ["**结构化草案**（模型输出了 JSON，已转为人话列表；原始 JSON 见下方代码块）", ""];
+  const lines: string[] = [];
+  if (prefix) lines.push(prefix, "");
+  lines.push("**结构化草案**（模型输出了 JSON，已转为人话列表；原始 JSON 见下方代码块）", "");
   for (const r of rows) {
     const idx = r.index != null ? `第 ${r.index} 项` : "条目";
     lines.push(`- **${idx}**：${String(r.description || r.name || r.title || "（无描述）").replace(/\s+/g, " ")}`);
@@ -108,16 +157,18 @@ function prettifyStructuredJson(raw: string): string {
     // 用户恰恰需要看到是哪个工具、带了什么参数。
     if (r.toolName) lines.push(`  - 工具：${String(r.toolName)}`);
     if (r.expectedOutcome) lines.push(`  - 预期：${String(r.expectedOutcome).replace(/\s+/g, " ").slice(0, 200)}`);
-    if (r.safety) lines.push(`  - 安全等级：${String(r.safety)}`);
-    if (Array.isArray(r.subSteps)) lines.push(`  - 子步骤 ${r.subSteps.length} 个`);
+    if (r.safety || r.safetyLevel) lines.push(`  - 安全等级：${String(r.safety || r.safetyLevel)}`);
+    const subs = Array.isArray(r.subSteps) ? r.subSteps : (Array.isArray(r.subtasks) ? r.subtasks : undefined);
+    if (subs) lines.push(`  - 子步骤 ${subs.length} 个`);
   }
+  if (suffix) lines.push("", suffix);
   // #232 审核修正：旧实现用摘要**替换**原文，却宣称「原文未丢失」——实际 toolName / params /
   // index 等字段全部消失。这里把原文一并保留（用代码块，markdown 渲染器 html:false 也安全）。
   lines.push("");
   lines.push("**原始 JSON**：");
   lines.push("");
   lines.push("```json");
-  lines.push(text);
+  lines.push(jsonText);
   lines.push("```");
   return lines.join("\n");
 }

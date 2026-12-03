@@ -227,6 +227,8 @@ const statusClass = computed(() => {
 async function loadStatus() {
   try {
     const res = await fetch("/api/rag/status");
+    // #253（扫描 P2）：不检查 res.ok 会把 500 的错误 JSON 当正常状态展示。
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     ragStatus.value = await res.json();
   } catch {
     ragStatus.value = { status: "error", reason: "无法连接服务" };
@@ -236,6 +238,7 @@ async function testConnection() {
   testing.value = true;
   try {
     const res = await fetch("/api/rag/test", { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     ragStatus.value = await res.json();
   } catch (e) {
     ragStatus.value = { status: "error", reason: String(e) };

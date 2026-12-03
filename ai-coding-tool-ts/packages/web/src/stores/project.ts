@@ -110,7 +110,8 @@ export const useProjectStore = defineStore("project", () => {
 
     } catch {
 
-      // ignore
+      // #253（扫描 P2）：保留上次数据但必须留可观测日志，避免把请求失败误读成「无文件/无变更」。
+      console.warn("[project] 项目数据请求失败（保留上次数据）");
 
     }
 
@@ -152,7 +153,8 @@ export const useProjectStore = defineStore("project", () => {
 
     } catch {
 
-      // ignore
+      // #253（扫描 P2）：保留上次数据但必须留可观测日志，避免把请求失败误读成「无文件/无变更」。
+      console.warn("[project] 项目数据请求失败（保留上次数据）");
 
     }
 
@@ -183,7 +185,8 @@ export const useProjectStore = defineStore("project", () => {
 
     } catch {
 
-      // ignore
+      // #253（扫描 P2）：保留上次数据但必须留可观测日志，避免把请求失败误读成「无文件/无变更」。
+      console.warn("[project] 项目数据请求失败（保留上次数据）");
 
     }
 
@@ -215,7 +218,8 @@ export const useProjectStore = defineStore("project", () => {
 
     } catch {
 
-      // ignore
+      // #253（扫描 P2）：保留上次数据但必须留可观测日志，避免把请求失败误读成「无文件/无变更」。
+      console.warn("[project] 项目数据请求失败（保留上次数据）");
 
     }
 
@@ -365,7 +369,8 @@ export const useProjectStore = defineStore("project", () => {
 
     } catch {
 
-      // 网络异常不致命
+      // #253（扫描 P2）：目录展开失败返回空数组会显示「空目录」，至少留下可观测日志。
+      console.warn("[project] 展开目录失败（暂时返回空列表）");
 
     }
 
