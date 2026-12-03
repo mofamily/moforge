@@ -11,4 +11,5 @@
 - `迭代与审查记录/`：2026-07 开发迭代的 UI 设计 + 多轮代码审查报告（按日期归档）
 - `agent-ux-enhancements/` `task-step-execution/` `ui-redesign/` `v1-ui-issues/` `v2-layout-redesign/` `web-workspace-task-preview-fix/` `zhipu-provider-integration/` `zvec-rag-integration/` `任务步骤展示与历史回放修正/`
 - `历史方案/`：早期 agent 编写阶段方案归档
+- `autonomy/`：**墨坊自主运行**（心跳/传感分诊/目标/自评复盘）需求·设计·开发计划（2026-11-22 新建，非侵入接入，含 EARS 需求与 M1~M6 里程碑）
 - `design-conventions.md`：文档规范（元文档）
