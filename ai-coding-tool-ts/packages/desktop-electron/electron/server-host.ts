@@ -35,6 +35,8 @@ export function startServer(opts: StartOptions): Promise<ServerHandle> {
     HOST: "127.0.0.1",
     MOFANG_STATIC_DIR: opts.staticDir,
     AI_TOOL_STATIC_DIR: opts.staticDir, // 旧名兼容：防旧 server dist 未重建时收不到静态目录
+    // 自定义数据目录是隔离运行；不得让它覆盖家人的真实 registry 分片。
+    MOFANG_REGISTRY: process.env.MOFANG_DATA_DIR ? "0" : (process.env.MOFANG_REGISTRY ?? "1"),
   };
 
   return new Promise<ServerHandle>((resolve, reject) => {

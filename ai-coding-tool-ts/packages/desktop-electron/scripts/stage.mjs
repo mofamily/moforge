@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(__dirname, ".."); // desktop-electron
@@ -22,10 +22,19 @@ fs.mkdirSync(STAGE, { recursive: true });
 // 2. 合并生产依赖：core 依赖 + server 依赖 + electron-updater（@ai-tool/core 改为手动复制）
 const corePkg = JSON.parse(fs.readFileSync(path.join(TS_ROOT, "packages/core/package.json"), "utf8"));
 const serverPkg = JSON.parse(fs.readFileSync(path.join(TS_ROOT, "packages/web/server/package.json"), "utf8"));
+const webPkg = JSON.parse(fs.readFileSync(path.join(TS_ROOT, "packages/web/package.json"), "utf8"));
 const selfPkg = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8"));
+// server 运行时导入 kernel；依赖声明在 web 包。staging 深一层，必须重解析 file: 路径，
+// 否则安装后的 server 仍按裸模块解析，但 node_modules 里没有 kernel。
+const kernelDependency = webPkg.dependencies?.["@mofamily/kernel"];
+if (typeof kernelDependency !== "string" || !kernelDependency.startsWith("file:")) {
+  throw new Error("web/package.json 缺少 @mofamily/kernel 的 file: 依赖，拒绝生成不完整桌面包");
+}
+const kernelDir = path.resolve(TS_ROOT, "packages/web", kernelDependency.slice("file:".length));
 const deps = {
   ...corePkg.dependencies,
   ...serverPkg.dependencies,
+  "@mofamily/kernel": pathToFileURL(kernelDir).href,
   "electron-updater": selfPkg.dependencies["electron-updater"],
 };
 delete deps["@ai-tool/core"];

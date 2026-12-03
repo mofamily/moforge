@@ -6,6 +6,14 @@ import { startServer, type ServerHandle } from "./server-host";
 import { initUpdater, checkForUpdatesInteractive } from "./updater";
 import { loadWindowState, saveWindowState, type WindowState } from "./window-state";
 import {
+  desktopThemeState,
+  loadPersistedTheme,
+  normalizeThemeSource,
+  windowThemeColors,
+  type DesktopThemeState,
+  type ThemeSource,
+} from "./theme";
+import {
   destroyPetOnQuit,
   getPetState,
   hidePet,
@@ -24,6 +32,7 @@ let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let server: ServerHandle | null = null;
 let isQuitting = false;
+let themeSource: ThemeSource = "system";
 
 /**
  * #226 退出看门狗（墨桥 E-07）：before-quit 后 20s 仍未退完就强制 app.exit(0)。
@@ -143,7 +152,9 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 640,
     show: false,
-    backgroundColor: "#1e1f22",
+    backgroundColor: windowThemeColors(
+      nativeTheme.shouldUseDarkColors ? "dark" : "light",
+    ).backgroundColor,
     title: "墨坊 MoForge",
     icon: iconPath(),
     webPreferences: {
@@ -154,7 +165,19 @@ function createWindow(): void {
     },
   });
   if (state.maximized) win.maximize();
-  win.once("ready-to-show", () => win?.show());
+  applyWindowTheme();
+  // #242：不再在 ready-to-show 立即显示——那一刻只是 HTML 首帧，Vue 应用尚未挂载，
+  // 用户看到的是纯背景色空白窗（dev 冷启动 Vite optimizeDeps 期间可达 10 秒）。
+  // 改为前端 app.mount() 后经 IPC appReady 通知才显示；3 秒兜底防前端异常时窗口永不出现。
+  let shown = false;
+  const showOnce = () => {
+    if (shown || !win || win.isDestroyed()) return;
+    shown = true;
+    win.show();
+    win.focus();
+  };
+  ipcMain.once("desktop:app-ready", showOnce);
+  setTimeout(showOnce, 3000);
 
   // 关闭默认缩托盘（agent 后台继续运行），托盘「退出」才真正结束。
   win.on("close", (e) => {
@@ -186,6 +209,37 @@ function trayIcon(): Electron.NativeImage {
   return nativeImage.createFromPath(iconPath());
 }
 
+function currentThemeState(): DesktopThemeState {
+  return desktopThemeState(nativeTheme.themeSource, nativeTheme.shouldUseDarkColors);
+}
+
+function applyWindowTheme(): void {
+  if (!win || win.isDestroyed()) return;
+  const colors = windowThemeColors(currentThemeState().effective);
+  win.setBackgroundColor(colors.backgroundColor);
+  // 墨坊用系统默认标题栏（创建时未启用 titleBarOverlay），调 setTitleBarOverlay 会抛错，故只同步背景色。
+}
+
+function broadcastTheme(): void {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send("desktop:theme-changed", currentThemeState());
+}
+
+function setNativeTheme(source: ThemeSource): DesktopThemeState {
+  themeSource = normalizeThemeSource(source) ?? "system";
+  nativeTheme.themeSource = themeSource;
+  applyWindowTheme();
+  applyTrayIcon();
+  broadcastTheme();
+  return currentThemeState();
+}
+
+function onNativeThemeUpdated(): void {
+  applyWindowTheme();
+  applyTrayIcon();
+  broadcastTheme();
+}
+
 function applyTrayIcon(): void {
   if (tray && !tray.isDestroyed()) tray.setImage(trayIcon());
 }
@@ -195,8 +249,6 @@ function createTray(): void {
   tray.setToolTip("墨坊 MoForge");
   tray.on("click", showWindow);
   rebuildTrayMenu();
-  // 主题变化即时重建图标；只挂一次，避免重复监听
-  nativeTheme.on("updated", applyTrayIcon);
 }
 
 /** 托盘菜单可重建：桌宠开关/显隐变化时由 pet 状态监听器触发（enabled=false 时不渲染桌宠项）。 */
@@ -248,6 +300,11 @@ function registerIpc(): void {
     n.show();
   });
   ipcMain.handle("desktop:get-app-version", () => app.getVersion());
+  ipcMain.handle("desktop:theme-get-state", () => currentThemeState());
+  ipcMain.handle("desktop:theme-set", (_event, source: unknown) => {
+    const normalized = normalizeThemeSource(source);
+    return setNativeTheme(normalized ?? "system");
+  });
 
   /* ==================== 桌宠「墨滴仔」 ====================
    * 状态归 pet-window.ts（持久化 ~/.mofang/pet.json），这里只做入参校验与转发。
@@ -264,7 +321,14 @@ function registerIpc(): void {
     else hidePet();
   });
   ipcMain.on("desktop:pet-move-by", (_e, dx: unknown, dy: unknown) => {
-    if (typeof dx === "number" && typeof dy === "number") movePetBy(dx, dy);
+    // #278：typeof NaN === "number"，必须用 Number.isFinite 才挡得住非法坐标。
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    try {
+      movePetBy(dx as number, dy as number);
+    } catch (err) {
+      // #278 兜底：桌宠是装饰性功能，native setPosition 偶发抛错不该弹「主进程未捕获异常」红框。
+      console.warn("[mofang] 桌宠移动被跳过：", err);
+    }
   });
   ipcMain.on("desktop:pet-hide", () => hidePet());
   ipcMain.on("desktop:pet-click-through", (_e, clickThrough: unknown) => {
@@ -277,6 +341,9 @@ async function bootstrap(): Promise<void> {
   Menu.setApplicationMenu(null);
   // 统一在创建入口挂门禁：主窗口 / 将来任何新 WebContents 都逃不掉（只挂一次，避免重复 openExternal）
   app.on("web-contents-created", (_e, contents) => guardWebContents(contents));
+  // 首屏前恢复用户三态选择；运行中由 nativeTheme.updated 同步窗口/托盘/渲染层。
+  setNativeTheme(loadPersistedTheme(app.getPath("home")));
+  nativeTheme.on("updated", onNativeThemeUpdated);
   createWindow();
   createTray();
   registerIpc();

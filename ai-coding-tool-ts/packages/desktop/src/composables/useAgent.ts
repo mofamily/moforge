@@ -33,6 +33,8 @@ export function useAgent() {
   const projectStore = useProjectStore();
 
   let currentWS: ReturnType<typeof createChatWS> | null = null;
+  // #274（三轮审查 P2）：记录本轮 sessionId，供取消时 POST 兜底（WS 未 OPEN 时 sendCancel 是 no-op）。
+  let currentSessionId: string | null = null;
   let activeToolCallId: string | null = null;
 
   // 将用户对一次中断（HITL）的响应回传给后端；只有存在待确认项时才发送，避免误放行。
@@ -63,6 +65,7 @@ export function useAgent() {
     }
 
     const sessionId = crypto.randomUUID();
+    currentSessionId = sessionId;
 
     chatStore.addMessage({ role: "user", content });
     chatStore.setStreaming(true);
@@ -200,11 +203,21 @@ export function useAgent() {
  * 取消当前运行中的 Agent 请求。
  */
   function cancelRequest() {
+    // #274（三轮审查 P2）：与 web 端 #246 同口径——WS.sendCancel 在 CONNECTING/CLOSING 时是
+    // 静默 no-op，后端 cancelAgent 从未调用会令 HITL wait 永久挂起。补 POST 兜底（服务端幂等）。
+    if (currentSessionId) {
+      void fetch("/api/chat/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: currentSessionId }),
+      }).catch((err) => console.warn("[desktop] 后端取消请求失败", err));
+    }
     if (currentWS) {
       currentWS.sendCancel();
       currentWS.close();
       currentWS = null;
     }
+    currentSessionId = null;
     error.value = null;
     isRunning.value = false;
     chatStore.setStreaming(false);

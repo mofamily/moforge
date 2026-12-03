@@ -14,6 +14,7 @@
     "build:server": "pnpm --filter @ai-tool/web run build:server",
     "build:element": "vite build --config element/vite.config.ts",
     "build:main": "tsc -p tsconfig.electron.json && node -e \"require('fs').writeFileSync('dist-electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2))\"",
+    "test:theme": "node --test \"test/*.test.mjs\"",
     "build": "pnpm run build:core && pnpm run build:server && pnpm run build:element && pnpm run build:main",
     "start": "electron .",
     "dist": "pnpm run build && node scripts/stage.mjs && electron-builder --config electron-builder.yml"
