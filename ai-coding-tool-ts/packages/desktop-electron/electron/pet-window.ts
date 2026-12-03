@@ -187,8 +187,17 @@ export function movePetBy(dx: number, dy: number): void {
   if (!petWin || petWin.isDestroyed()) return;
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
   const bounds = petWin.getBounds();
-  petWin.setPosition(bounds.x + dx, bounds.y + dy);
-  petState.position = { x: bounds.x + dx, y: bounds.y + dy };
+  // #278：校验「相加结果」而非仅增量——bounds 异常或浮点溢出同样会传给 native 抛错。
+  const nx = bounds.x + dx;
+  const ny = bounds.y + dy;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+  try {
+    petWin.setPosition(nx, ny);
+  } catch {
+    // 拖拽瞬间窗口被销毁等竞态下 setPosition 会抛；装饰性功能不该弹主进程错误框。
+    return;
+  }
+  petState.position = { x: nx, y: ny };
   if (positionSaveTimer) return;
   positionSaveTimer = setTimeout(() => {
     positionSaveTimer = null;

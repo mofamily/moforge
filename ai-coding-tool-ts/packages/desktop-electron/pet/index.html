@@ -179,12 +179,18 @@
   var drag = null;
   pet.addEventListener('pointerdown', function (e) {
     if (e.button !== 0) return;
+    // #278 源头闸门：异常指针事件的 clientX/Y 若非有限数会污染 drag 基准，
+    // 之后每次 pointermove 都算出 NaN 增量，主进程 setPosition 连环抛错弹框。
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     pet.setPointerCapture(e.pointerId);
     drag = { x: e.clientX, y: e.clientY, moved: false };
   });
   pet.addEventListener('pointermove', function (e) {
     if (!drag) return;
+    // #278：源头拦截非法坐标；NaN 的 typeof 也是 number，主进程 typeof 守卫挡不住。
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     if (!drag.moved && Math.hypot(dx, dy) > 5) { drag.moved = true; pet.classList.add('dragging'); sayTimer && speech.classList.remove('on'); }
     if (drag.moved) {
       if (desktop && desktop.petMoveBy) desktop.petMoveBy(dx, dy);
