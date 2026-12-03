@@ -47,12 +47,17 @@ export const askUserTool: Tool = {
                   items: { type: "string" },
                   description: "可选项；提供则该题以按钮形式让用户点选",
                 },
+                multiple: { type: "boolean", description: "该题是否允许多选（可勾选多个、可取消其中任一项）；默认 false 为单选" },
                 allowCustom: { type: "boolean", description: "提供选项时是否允许「其他」自由录入（默认 true）" },
                 inputType: { type: "string", enum: ["text", "password"], description: "自由录入形态：text 或 password" },
                 supplement: { type: "boolean", description: "标记为「补充信息（可选）」题" },
               },
               required: ["question"],
             },
+          },
+          multiple: {
+            type: "boolean",
+            description: "退化单题时是否允许多选选项（默认 false 单选）",
           },
           allowCustom: {
             type: "boolean",

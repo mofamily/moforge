@@ -538,6 +538,9 @@ export class SessionManager {
     migrate(18, "messages", "tool_call_id", `ALTER TABLE messages ADD COLUMN tool_call_id TEXT`);
     // #191：中断表补会话维度，删除会话时才能定位 run 模式的中断（无 plan/step 可反查）
     migrate(19, "task_interrupts", "session_id", `ALTER TABLE task_interrupts ADD COLUMN session_id TEXT`);
+    // #270（三轮审查 P1）：执行流表补终态标记，服务端拒绝「终态落库后的增量快照」覆盖。
+    // 前端 AbortController 无法撤销已送达服务端的 POST，只能在服务端设这道权威锁。
+    migrate(21, "agent_activity", "terminal", `ALTER TABLE agent_activity ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0`);
 
     // 工具调用独立表演进：task_tool_calls → tool_calls（详见 docs/design/data-storage/tool-calls-persistence-design.md）
     migrateRaw(16, () => {
@@ -1717,6 +1720,76 @@ export class SessionManager {
   }
 
   /**
+   * #269（三轮审查 P2）：把一条 pending 中断标记为 expired（真实终态），用于进程重启/agent 回收后的
+   * 孤儿中断收敛——区别于用户真实响应（resolved）与显式拒绝。schema 的 status CHECK 已含 expired，
+   * 但此前全项目从不写入，导致审计无法区分「用户批准/拒绝」与「后台重启导致失效」。
+   * @returns 实际更新行数；0 表示该中断已是终态（并发下另一次收敛已胜出）
+   */
+  expireTaskInterrupt(id: string, reason = "[EXPIRED:AGENT_GONE]"): number {
+    const info = this.db
+      .prepare(
+        `UPDATE task_interrupts SET status = 'expired', response = ?, resolved_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(reason, new Date().toISOString(), id);
+    return info.changes;
+  }
+
+  /**
+   * #258（二次审查 P1-1）：查询某会话 DB 中最近一条仍为 pending 的 HITL 中断，供 WS 重连时判定
+   * 「内存 agent 已不在、但 DB 留有未终结授权」的孤儿态（典型：服务进程重启）。
+   *
+   * 注意语义边界：这里只返回**展示/审计所需的最小字段**，不重建 core 的 awaitInterrupt Promise——
+   * 进程重启后那个 Promise 随进程消失，无法凭 DB 记录「续跑」任务。调用方应据此告知用户该授权
+   * 已失效、需重新发起任务，而**不是**发一张用户点了也无 agent 可解锁的假授权卡（避免假闭环）。
+   *
+   * @returns 最近一条 pending 中断的最小视图，或 null（无挂起 / 已终结）
+   */
+  peekPendingInterrupt(sessionId: string): {
+    interruptId: string;
+    planId: string | null;
+    stepId: string | null;
+    type: string;
+    prompt: string;
+    options: Array<{ id: string; label: string }> | null;
+    allowCustom: boolean;
+    mask: boolean;
+    riskLevel: string | null;
+    createdAt: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, plan_id, step_id, type, prompt, options_json, allow_custom, mask, risk_level, created_at
+         FROM task_interrupts
+         WHERE session_id = ? AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(sessionId) as any;
+    if (!row) return null;
+    let options: Array<{ id: string; label: string }> | null = null;
+    if (row.options_json) {
+      try {
+        const parsed = JSON.parse(row.options_json);
+        if (Array.isArray(parsed)) options = parsed;
+      } catch {
+        /* 损坏的 options_json 按无选项处理 */
+      }
+    }
+    return {
+      interruptId: row.id,
+      planId: row.plan_id ?? null,
+      stepId: row.step_id ?? null,
+      type: row.type,
+      prompt: row.prompt,
+      options,
+      allowCustom: !!row.allow_custom,
+      mask: !!row.mask,
+      riskLevel: row.risk_level ?? null,
+      createdAt: row.created_at,
+    };
+  }
+
+  /**
    * 记录一条授权缓存 / 信任档案（§4.8.2）：按「工具名 + 风险类」精确键查维度落库，
    * 供同会话后续同类操作直接放行（信任渐进），不入向量库。
    */
@@ -2614,16 +2687,36 @@ export class SessionManager {
    * @param messageId assistant 消息 ID（全局唯一，作为执行流归类键）
    * @param segments 有序执行段数组（ExecSeg[]，已脱敏；超大文件段由前端裁剪）
    */
-  saveActivity(sessionId: string, messageId: string, segments: unknown[]): void {
+  /**
+   * 落库某消息的执行流。
+   * @param terminal 是否终态全量快照。#270（三轮审查 P1）：终态写入置 terminal=1；
+   *   非终态（增量）写入若发现该消息已有 terminal=1，直接跳过——前端 AbortController 只能中断
+   *   客户端等待、无法撤销已送达服务端的 POST，服务端必须拒绝过期增量覆盖权威终态快照。
+   * @returns 是否成功（true 含「被终态锁跳过」这一正常情形，避免前端误告警/重试）
+   */
+  saveActivity(sessionId: string, messageId: string, segments: unknown[], terminal = false): boolean {
     try {
+      if (!terminal) {
+        const row = this.db
+          .prepare(`SELECT terminal FROM agent_activity WHERE session_id = ? AND message_id = ?`)
+          .get(sessionId, messageId) as { terminal?: number } | undefined;
+        if (row && row.terminal === 1) {
+          // 终态已落库，过期增量一律丢弃（不写、不报错）
+          return true;
+        }
+      }
       this.db
         .prepare(
-          `INSERT OR REPLACE INTO agent_activity (session_id, message_id, segments_json, updated_at)
-           VALUES (?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO agent_activity (session_id, message_id, segments_json, updated_at, terminal)
+           VALUES (?, ?, ?, ?, ?)`,
         )
-        .run(sessionId, messageId, JSON.stringify(segments), new Date().toISOString());
-    } catch {
-      /* 执行流落库失败不致命，不影响主流程 */
+        .run(sessionId, messageId, JSON.stringify(segments), new Date().toISOString(), terminal ? 1 : 0);
+      // #244（扫描 P0-2）：返回真实结果——此前吞错后路由恒 200，前端无从感知落库失败。
+      // 返回 boolean 不影响既有 void 调用方（多返回值被忽略），但让路由可据此回 5xx。
+      return true;
+    } catch (err) {
+      console.warn(`[session-manager] 执行流落库失败 session=${sessionId} message=${messageId}`, err);
+      return false;
     }
   }
 
@@ -2664,17 +2757,20 @@ export class SessionManager {
    * @param messageId assistant 消息 ID（全局唯一，作为归类键）
    * @param summary 结构化 TaskSummary（已 JSON 序列化前的对象）
    */
-  saveRoundSummary(sessionId: string, messageId: string, summary: unknown): void {
+  saveRoundSummary(sessionId: string, messageId: string, summary: unknown): boolean {
     try {
-      if (!sessionId || !messageId || summary == null) return;
+      if (!sessionId || !messageId || summary == null) return false;
       this.db
         .prepare(
           `INSERT OR REPLACE INTO round_summaries (session_id, message_id, summary_json, updated_at)
            VALUES (?, ?, ?, ?)`,
         )
         .run(sessionId, messageId, JSON.stringify(summary), new Date().toISOString());
-    } catch {
-      /* 总结落库失败不致命，不影响主流程 */
+      // #244（扫描 P0-2）：返回真实结果，供路由回 5xx（此前恒吞错返回 undefined）。
+      return true;
+    } catch (err) {
+      console.warn(`[session-manager] 总结落库失败 session=${sessionId} message=${messageId}`, err);
+      return false;
     }
   }
 

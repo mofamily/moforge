@@ -1,5 +1,5 @@
 /**
- * AI Coding Tool - Core Engine
+ * 墨坊 MoForge - Core Engine
  *
  * 包统一出口：共享类型见 ./types，各子模块按域导出。
  * Phase 1: LLM Provider   → 简单对话
@@ -28,6 +28,7 @@ export { buildPreferenceExtractPrompt } from "./prompts/agent-prompt";
 export { buildImageDescribePrompt, IMAGE_DESCRIPTION_FALLBACK } from "./prompts/image-prompt";
 export { ConfigPersistence, configStore } from "./config/config-persistence";
 export { DATA_DIR, DATA_DIR_NAME, dataPath, resolveDataDir } from "./config/data-dir";
+export { brandEnv } from "./config/env";
 export { ProjectContextManager, type MofangrcConfig } from "./context/project-context";
 export { ToolRegistry } from "./tools/tool-registry";
 export { createFileTools } from "./tools/file-tools";
@@ -78,7 +79,7 @@ export type {
   DirectoryRoundFacts,
 } from "./agent/directory-profile";
 export { getSessionManager, normalizeProjectPath } from "./session/session-manager";
-export type { SessionMeta, OfficialModelMetaInput, ModelMetaRow } from "./session/session-manager";
+export type { SessionMeta, OfficialModelMetaInput, ModelMetaRow, NotificationRow, NotificationLevel } from "./session/session-manager";
 export {
   encryptApiKey,
   decryptApiKey,
@@ -86,6 +87,9 @@ export {
   readOperationLog,
 } from "./security/security-manager";
 export type { OperationLogEntry } from "./security/security-manager";
+// #232 审核修正：CLI 的 `/attach` 需要复用同一套凭据围栏（此前它绕过了这层保护，
+// 能把 .env / ~/.ssh 里的密钥原文拼进 user message 发往云端模型）。
+export { checkProtectedPath, findProtectedPath } from "./security/protected-path";
 export { McpManager } from "./mcp/mcp-manager";
 export { McpClient } from "./mcp/mcp-client";
 export type { McpServerConfig } from "./mcp/mcp-types";
@@ -132,3 +136,11 @@ export type { SyntaxNode, ParseResult } from "./context/ast-parser";
 // ---- Inline Diff 工具（§6.10，零依赖 Myers 算法）----
 export { unifiedDiff, diffToUnifiedText, applyAcceptedLines } from "./utils/diff";
 export type { DiffResult, DiffHunk, DiffLine } from "./utils/diff";
+// ---- 技能注册表（#231/P07，CLI / Web / 桌面端共用）----
+export { listSkills, getSkill, renderSkillPrompt } from "./skills/skill-registry";
+export type { SkillEntry } from "./skills/skill-registry";
+
+// ---- 自主运行（autonomy，docs/design/autonomy/；非侵入新增模块的公开出口，仅增量导出）----
+export { startAutonomy, autonomyDbExists, computeNextWake } from "./runtime/autonomy/index";
+export type { AutonomyHandle, AutonomyDeps, AutonomyLogger } from "./runtime/autonomy/index";
+export { AUTONOMY_SESSION_ID, LOG_SCOPE, TICK_TOOL_WHITELIST } from "./runtime/autonomy/constants";

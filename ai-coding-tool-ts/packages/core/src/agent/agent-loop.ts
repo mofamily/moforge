@@ -84,6 +84,20 @@ const DEFAULT_MAX_CONTEXT_TOKENS = 32768;
 
 /** #163：HITL 中断等待的默认上限（毫秒）——仅在未配置时生效，可由 config 覆盖 */
 const DEFAULT_INTERRUPT_TIMEOUT_MS = 10 * 60 * 1000;
+/**
+ * #246（扫描 P0-3/P0-4）：action=wait 的「硬上限」（毫秒，默认 30 分钟）。
+ * wait 语义是「用户不回答就一直等」，但无上限时一旦页面刷新且用户不回来，
+ * core 的 awaitInterrupt Promise 永久 pending、agent 实例与 runPromises 永久占用，
+ * 该会话再也无法开新任务。30 分钟远长于正常 HITL 决策时间，不破坏「慢慢决定」体验，
+ * 同时给出确定的止损点。可由 config.interruptHardTimeoutMs 覆盖。
+ */
+const DEFAULT_INTERRUPT_HARD_TIMEOUT_MS = 30 * 60 * 1000;
+/**
+ * #263（二次审查 P2-4）：setTimeout 的有效上限（Node 为 2^31-1 ms ≈ 24.8 天）。
+ * 传入 Infinity 或超大值会被 Node 钳到 ~1ms，导致 HITL 授权卡刚显示就超时（等于形同虚设）。
+ * 这里把配置值钳到该上限，语义仍是「几乎无限等待」，但不会触发 setTimeout 的整数溢出回退。
+ */
+const MAX_TIMER_TIMEOUT_MS = 2 ** 31 - 1;
 
 /**
  * #189：连续多少轮「无文件改动 + 无新的成功工具」判定为空转并强制收尾。
@@ -136,6 +150,8 @@ export interface AgentLoopConfig {
   toolTimeout?: number;
   /** #163：HITL 中断等待上限（毫秒）。传 0 或负数 = 永不超时；缺省用 10 分钟 */
   interruptTimeoutMs?: number;
+  /** #246：action=wait 时的硬上限（毫秒），防永久挂起；缺省 30 分钟 */
+  interruptHardTimeoutMs?: number;
   /** #163：中断超时处理方式，缺省 `decline`（旧行为） */
   interruptTimeoutAction?: InterruptTimeoutAction;
   /**
@@ -242,8 +258,10 @@ export class AgentLoop {
   private subagentResults = new Map<string, SubagentResult>();
   /** 中断等待的超时定时器表：interruptId -> timer（断线/超时置 expired，防 generator 永久挂起，§6） */
   private interruptTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** #163：中断等待上限（毫秒），由 config 注入；<=0 或 action=wait 表示永不超时 */
+  /** #163：中断等待上限（毫秒），由 config 注入；<=0 或 action=wait 表示走硬上限 */
   private interruptTimeoutMs = DEFAULT_INTERRUPT_TIMEOUT_MS;
+  /** #246：action=wait 的硬上限（毫秒），由 config 注入；防永久挂起 */
+  private interruptHardTimeoutMs = DEFAULT_INTERRUPT_HARD_TIMEOUT_MS;
   /** #163：超时处理方式（见 InterruptTimeoutAction） */
   private interruptTimeoutAction: InterruptTimeoutAction = "decline";
   /** #171：无应答通道时置 false，授权卡退化为快速拒绝（不挂起） */
@@ -413,9 +431,18 @@ export class AgentLoop {
     // #163：用 typeof 判定而非 `||`——0 是合法值（永不超时），不能被 `||` 吞成默认
     this.interruptTimeoutMs =
       typeof config.interruptTimeoutMs === "number"
-        ? config.interruptTimeoutMs
+        ? // #263：0 是合法值（交给 hardTimeout 接管），但 Infinity/超大值须钳到 setTimeout 上限
+          config.interruptTimeoutMs > 0
+          ? Math.min(config.interruptTimeoutMs, MAX_TIMER_TIMEOUT_MS)
+          : config.interruptTimeoutMs
         : DEFAULT_INTERRUPT_TIMEOUT_MS;
     this.interruptTimeoutAction = config.interruptTimeoutAction || "decline";
+    // #246：wait 硬上限，只接受正数；0/负数视为未配置（退回默认 30 分钟，绝不允许无限）
+    // #263：再钳到 setTimeout 有效上限——Infinity/超大值会让 Node 按 ~1ms 处理，授权卡形同虚设。
+    this.interruptHardTimeoutMs =
+      typeof config.interruptHardTimeoutMs === "number" && config.interruptHardTimeoutMs > 0
+        ? Math.min(config.interruptHardTimeoutMs, MAX_TIMER_TIMEOUT_MS)
+        : DEFAULT_INTERRUPT_HARD_TIMEOUT_MS;
     // #171：只有显式传 false 才关闭（缺省保持可应答，避免改动既有 Web 调用点）
     this.interruptCapable = config.interruptCapable !== false;
     this.workspacePath = config.workspacePath || process.cwd();
@@ -581,7 +608,14 @@ export class AgentLoop {
    * 与 maxTurns 同理：不重建实例、不丢已建立的对话上下文。
    */
   setInterruptTimeout(timeoutMs: number, action: InterruptTimeoutAction): void {
-    this.interruptTimeoutMs = Number.isFinite(timeoutMs) ? timeoutMs : DEFAULT_INTERRUPT_TIMEOUT_MS;
+    // #263（三轮审查 P2）：构造路径已钳制，热更新路径此前遗漏——设置页把超时改成 >2^31-1 的
+    // 有限值时，setTimeout 会回退到 ~1ms，授权卡刚显示就超时。这里与构造路径同口径钳制；
+    // 0/负数保持原值（awaitInterrupt 会走 hardTimeout），NaN/Infinity 退回默认。
+    this.interruptTimeoutMs = Number.isFinite(timeoutMs)
+      ? timeoutMs > 0
+        ? Math.min(timeoutMs, MAX_TIMER_TIMEOUT_MS)
+        : timeoutMs
+      : DEFAULT_INTERRUPT_TIMEOUT_MS;
     this.interruptTimeoutAction = action || "decline";
   }
 
@@ -1406,9 +1440,11 @@ export class AgentLoop {
           if (!proceed) continue;
 
           // 工具执行超时保护：复用 executeWithTimeout（与 runStepReAct 共用）
+          // 传入 activeMessages：composer 模式下它才是本轮真正发给模型的消息序列，
+          // 用 this.messages（全量历史）会把预算算得过小，导致历史检索过度裁剪。
           const toolStart = Date.now();
           try {
-            const result = await this.executeWithTimeout(toolName, params);
+            const result = await this.executeWithTimeout(toolName, params, activeMessages);
 
             yield { type: "tool_end", toolCallId: tc.id, toolName, result };
             // 能力 B 轨迹埋点：tool（脱敏 + 耗时）
@@ -2396,9 +2432,10 @@ export class AgentLoop {
    * @param params 工具参数
    * @returns 工具执行结果（成功/失败均含在 ToolResult 中）
    */
-  private executeWithTimeout(
+  private async executeWithTimeout(
     toolName: string,
     params: Record<string, unknown>,
+    contextMessages?: Message[],
   ): Promise<ToolResult> {
     // P1 电路breaker：工具已熔断且在冷却期内 → 直接返回失败，避免反复踩同一个坏工具（如 API Key 错误导致每个 bash 都 401）。
     const trippedAt = this.circuitTrippedAt.get(toolName);
@@ -2425,12 +2462,27 @@ export class AgentLoop {
     // 超时或 cancel() 时 abort，确保底层资源被释放而非永久阻塞。
     const toolAbort = new AbortController();
     this.activeToolAbort = toolAbort;
+    // #238 工具返回预算联动：只对检索类工具注入当前上下文占用快照。
+    // 这样 search_history 能在「生成结果前」按剩余窗口收缩，而不是等结果入窗后
+    // 被 trimMessages() 整条保留/丢弃（后者无法压缩单条工具消息）。
+    let contextBudget: { maxTokens: number; currentTokens: number } | undefined;
+    if (toolName === "search_history") {
+      try {
+        contextBudget = {
+          maxTokens: this.maxContextTokens,
+          currentTokens: await this.provider.countTokens(contextMessages ?? this.messages, this.model),
+        };
+      } catch {
+        contextBudget = undefined; // 计数失败时工具回退到自身字符硬预算，不影响主流程
+      }
+    }
     const execPromise = Promise.race([
       this.toolRegistry.execute(toolName, params, {
         workspacePath: this.workspacePath,
         sessionId: this.sessionId,
         provider: this.provider,
         model: this.model,
+        contextBudget,
         signal: toolAbort.signal,
         onFileChanged: (path, operation, oldContent, newContent) => {
           this.pendingFileChanges.push({ path, operation, oldContent, newContent });
@@ -2547,8 +2599,14 @@ export class AgentLoop {
         return;
       }
       this.pendingInterrupts.set(interruptId, { resolve, stepId, event });
-      // #163：action=wait 或 timeout<=0 → 不挂定时器，一直等待用户决定（此前 10 分钟硬编码不可配置）
-      const timeoutMs = this.interruptTimeoutAction === "wait" ? 0 : this.interruptTimeoutMs;
+      // #163：action=wait 或 timeout<=0 → 不挂定时器，一直等待用户决定（此前 10 分钟硬编码不可配置）。
+      // #246（扫描 P0-3/P0-4）：但「一直等」在无应答通道/页面刷新不回时=永久挂死（agent 实例、
+      // runPromises、pendingInterrupts 永不释放，会话再也无法开新任务）。改为 wait 走硬上限
+      // （默认 30 分钟，可配置），超时按与 decline 相同的「拒绝」口径解锁，不再永久 pending。
+      const timeoutMs =
+        this.interruptTimeoutAction === "wait" || this.interruptTimeoutMs <= 0
+          ? this.interruptHardTimeoutMs
+          : this.interruptTimeoutMs;
       if (timeoutMs > 0) {
         const timer = setTimeout(() => {
           if (this.pendingInterrupts.has(interruptId)) {
@@ -2927,10 +2985,13 @@ export class AgentLoop {
       const allowCustom = raw.allowCustom === undefined ? true : !!raw.allowCustom;
       const mask = String(raw.inputType || "text") === "password";
       const kind: "choice" | "input" = opts.length > 0 ? "choice" : "input";
+      // #239：仅在选择题上透传多选标记；无选项的 input 题不参与
+      const multiple = kind === "choice" ? !!raw.multiple || !!params.multiple : false;
       list.push({
         qid: `q${i}`,
         kind,
         question,
+        multiple: kind === "choice" ? multiple : undefined,
         options: kind === "choice" ? opts.map((label, j) => ({ id: `opt_${j}`, label })) : undefined,
         allowCustom: kind === "choice" ? allowCustom : undefined,
         mask: kind === "input" ? mask : undefined,
@@ -2953,10 +3014,17 @@ export class AgentLoop {
   /** #47 批量答案渲染（对照 renderResponse）：选项显 label（自定义显原文），输入显原文，补充题加前缀 */
   private renderAnswer(
     q: InterruptQuestion,
-    a: { kind: "choice" | "input"; optionId?: string; text?: string } | undefined,
+    a: { kind: "choice" | "input"; optionId?: string; optionIds?: string[]; text?: string } | undefined,
   ): string {
     if (!a) return "[用户未在时限内回应]";
     if (q.kind === "choice") {
+      // #239 多选：把所有勾选的 label 拼成「用户选择：A、B、C」，便于 LLM 精确理解
+      if (a.optionIds && a.optionIds.length > 0 && q.options) {
+        const labels = a.optionIds
+          .map((id) => q.options!.find((o) => o.id === id)?.label)
+          .filter((s): s is string => !!s);
+        if (labels.length) return `用户选择（多选）：${labels.join("、")}`;
+      }
       if (a.optionId && q.options) {
         const opt = q.options.find((o) => o.id === a.optionId);
         if (opt) return `用户选择：${opt.label}`;

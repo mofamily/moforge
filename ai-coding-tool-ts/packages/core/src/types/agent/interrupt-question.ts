@@ -6,6 +6,8 @@ export interface InterruptQuestion {
   qid: string;
   kind: "choice" | "input";
   question: string;
+  /** #239：多选题——用户可勾选多个选项、且可取消其中任一项；缺省为单选 */
+  multiple?: boolean;
   options?: { id: string; label: string }[];
   allowCustom?: boolean;
   mask?: boolean;
