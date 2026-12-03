@@ -223,23 +223,102 @@ export async function loadActivity(sessionId: string): Promise<Record<string, un
 }
 
 /**
+ * #244（扫描 P0-2）：落库 POST 的失败检测 + 单次重试。
+ * 此前所有 save* 都 `await fetch` 后不检查 res.ok、catch{} 吞错，且服务端 save 恒 200，
+ * 导致「DB 写失败」对前端完全不可见（#243 只修了节流、没修这层静默）。
+ * 现在：检查 res.ok + 网络/D 5xx 重试一次 + 仍失败留 console.warn + 返回布尔供调用方感知。
+ * 注意不加 keepalive：执行流快照可达数百 KB，超 64KB 限额会直接抛错，反而让本可成功的落库失败。
+ */
+async function postWithRetry(
+  url: string,
+  body: unknown,
+  label: string,
+  opts?: { signal?: AbortSignal; shouldRetry?: () => boolean },
+): Promise<boolean> {
+  const payload = JSON.stringify(body);
+  const send = (): Promise<Response> =>
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: payload,
+      signal: opts?.signal,
+    });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await send();
+      if (res.ok) return true;
+      // 4xx（如缺字段）重试无意义，直接失败
+      if (res.status < 500) {
+        console.warn(`[traceStore] ${label} 落库被拒 HTTP ${res.status}`);
+        return false;
+      }
+      if (attempt === 1) console.warn(`[traceStore] ${label} 落库失败：HTTP ${res.status}（已重试 1 次）`);
+    } catch (err) {
+      if (opts?.signal?.aborted) return false; // 被终态取消：静默放弃，不算失败
+      if (attempt === 1) {
+        console.warn(`[traceStore] ${label} 落库失败（网络异常，已重试 1 次）`, err);
+        return false;
+      }
+    }
+    // 5xx / 网络异常：短暂退避后重试一次；若调用方已失效（终态到达）则放弃，
+    // 避免「部分快照的重试」晚于「终态全量快照」落库，反向覆盖回截断版本。
+    if (opts?.shouldRetry && !opts.shouldRetry()) return false;
+    await new Promise((r) => setTimeout(r, 300));
+    if (opts?.signal?.aborted) return false;
+  }
+  return false;
+}
+
+/**
+ * #256（二次审查 P1-1）：在途增量落库登记表。
+ * 终态收敛时必须先 abort 这些请求，否则「增量 POST 的 5xx 重试」可能在终态全量 POST 之后落库，
+ * 把 DB 反向覆盖成中途部分快照（刷新后又出现执行过程缺失）。
+ */
+const inflightFlushes = new Map<string, AbortController>();
+/** activity 与 summary 是两张不同的表，必须分开登记，避免互相 abort。 */
+const flushKey = (kind: "activity" | "summary", messageId: string) => `${kind}:${messageId}`;
+
+/** 取消某条消息尚在飞行/退避中的增量落库；终态全量落库前调用。 */
+export function cancelInflightFlush(kind: "activity" | "summary", messageId: string): void {
+  const key = flushKey(kind, messageId);
+  const ctrl = inflightFlushes.get(key);
+  if (!ctrl) return;
+  ctrl.abort();
+  inflightFlushes.delete(key);
+}
+
+/**
  * 能力 B-2：把某条消息的执行流落库到后端（轮次终态收敛时调用，替代原 localStorage 方案）。
  * 后端 POST /api/stats/activity 落地 agent_activity 表（落 ~/.mofang/sessions.db，隐私本地）。
+ * @returns 是否落库成功（#244：供调用方决定是否告警/重试；忽略返回值亦兼容旧调用）
  */
 export async function saveActivity(
   sessionId: string,
   messageId: string,
   segments: unknown[],
-): Promise<void> {
-  if (!sessionId || !messageId || !Array.isArray(segments)) return;
+  opts?: { terminal?: boolean },
+): Promise<boolean> {
+  if (!sessionId || !messageId || !Array.isArray(segments)) return false;
+  const key = flushKey("activity", messageId);
+  if (opts?.terminal) {
+    // 终态：先取消在途增量（含退避重试），再落全量快照，保证 DB 最终态权威。
+    // #270（三轮审查 P1）：body 带 terminal=true，服务端据此置终态锁——
+    // 即使已发出的增量首请求无法被 abort 撤销，服务端也会拒绝它覆盖这份权威快照。
+    cancelInflightFlush("activity", messageId);
+    return postWithRetry("/api/stats/activity", { sessionId, messageId, segments, terminal: true }, "执行流");
+  }
+  const body = { sessionId, messageId, segments };
+  // 增量：同一 message 只保留最后一个在途快照，旧快照直接放弃（内容已过时）。
+  cancelInflightFlush("activity", messageId);
+  const ctrl = new AbortController();
+  inflightFlushes.set(key, ctrl);
   try {
-    await fetch(`/api/stats/activity`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-      body: JSON.stringify({ sessionId, messageId, segments }),
+    return await postWithRetry("/api/stats/activity", body, "执行流", {
+      signal: ctrl.signal,
+      shouldRetry: () => inflightFlushes.get(key) === ctrl,
     });
-  } catch {
-    /* 落库失败不致命，不影响主流程 */
+  } finally {
+    if (inflightFlushes.get(key) === ctrl) inflightFlushes.delete(key);
   }
 }
 
@@ -247,21 +326,31 @@ export async function saveActivity(
  * 能力 B-2 补（#25）：把某条消息的「本轮对话总结」(结构化 TaskSummary) 落库到后端。
  * 后端 POST /api/stats/round-summary 落地 round_summaries 表；刷新后由 loadRoundSummaries 回放，
  * 解决「刷新后总结卡丢失」。
+ * @returns 是否落库成功（#244）
  */
 export async function saveRoundSummary(
   sessionId: string,
   messageId: string,
   summary: unknown,
-): Promise<void> {
-  if (!sessionId || !messageId || summary == null) return;
+  opts?: { terminal?: boolean },
+): Promise<boolean> {
+  if (!sessionId || !messageId || summary == null) return false;
+  const body = { sessionId, messageId, summary };
+  const key = flushKey("summary", messageId);
+  if (opts?.terminal) {
+    cancelInflightFlush("summary", messageId);
+    return postWithRetry("/api/stats/round-summary", body, "总结");
+  }
+  cancelInflightFlush("summary", messageId);
+  const ctrl = new AbortController();
+  inflightFlushes.set(key, ctrl);
   try {
-    await fetch(`/api/stats/round-summary`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-      body: JSON.stringify({ sessionId, messageId, summary }),
+    return await postWithRetry("/api/stats/round-summary", body, "总结", {
+      signal: ctrl.signal,
+      shouldRetry: () => inflightFlushes.get(key) === ctrl,
     });
-  } catch {
-    /* 落库失败不致命 */
+  } finally {
+    if (inflightFlushes.get(key) === ctrl) inflightFlushes.delete(key);
   }
 }
 

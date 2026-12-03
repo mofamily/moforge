@@ -23,17 +23,26 @@ import type { ChatAttachment } from "../types/chat";
 import type { ProjectFile } from "../types/project";
 import type { ToolResult, TaskSummary } from "@ai-tool/core";
 import { pushServerLog } from "../composables/logStore";
-import { pushTrace, saveRoundSummary } from "../composables/traceStore";
+import { pushTrace, saveActivity, saveRoundSummary } from "../composables/traceStore";
 
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 /** #95：当前在途（streaming）助手消息 id；用于「后台失联」时精准收敛该消息，避免 UI 永久「正在思考…」 */
 let currentStreamingAssistantId: string | null = null;
+/** #275（三轮审查 P1）：WS 代次计数器。每次新建连接 +1，onEvent 闭包捕获自己的代次；
+ *  旧 WS 残留的迟到事件因代次过期被丢弃，杜绝其串扰新轮次状态机。 */
+let wsEpoch = 0;
 /** #95：失联看门狗定时器句柄 */
 let livenessTimer: ReturnType<typeof setInterval> | null = null;
 /** #95：连续命中「后端已不在运行」的轮询次数（需达阈值才收敛，防启动竞态/瞬断误判） */
 let livenessMissCount = 0;
+/** #260（二次审查 P1-3）：连续 queryFailed 次数。仅用于「状态未知」提示，绝不据此收敛/杀任务——
+ *  queryFailed 只代表状态查询失败，不代表 agent 停止（#247）；杀任务必须由 WS close 等确定信号驱动。 */
+let livenessQueryFailStreak = 0;
+const LIVENESS_QUERYFAIL_MAX = 10; // 10 × 3s = 30s 持续失败 → 一次性提示，不收敛
+/** #260-修正（三轮审查 P0）：一次性提示标记，避免每 3s 刷屏；后端恢复后清零。 */
+let livenessQueryFailWarned = false;
 /** 是否就绪（可作为初始态展示） */
 const sharedIsReady = ref(true);
 /** 是否有 Agent 任务正在运行 */
@@ -191,7 +200,12 @@ let queueDrainWatcherRegistered = false;
 // #99：轮末 LLM 总结上限放宽到 90s（见 server SUMMARY_MAX_WAIT_MS），本兜底须高于该值，
 // 确保 done 始终先于前端兜底定时器到达（保持 #55 时序），避免长总结期间状态被过早翻成「就绪」。
 const TASK_DONE_FALLBACK_MS = 120000;
-let taskDoneFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * #249（扫描 P1-3）：由单例改为按 assistantId 索引的 Map。
+ * 单例下两会话交替会互相 clear 掉对方兜底，isRunning 可能永久卡 true；
+ * Map 下每条在途 assistant 消息各自持有兜底，只在自己的终态/清理点清除。
+ */
+const taskDoneFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
  * 合成「简单模式」本轮结果汇总（设计文档 Issue C）。
@@ -349,6 +363,61 @@ function buildSimpleSummary(assistantId: string): TaskSummary | null {
  * @param msg 单条 WS 事件
  * @param messageId 本轮 assistant 消息 id（执行流按此归类）
  */
+/**
+ * #243：执行流增量落库（节流）。
+ *
+ * 原设计只在 done/error/task_done 等终态由 finalizeStream 一次性 POST 落库（activity.ts），
+ * 前端若卡住、刷新、断连错过终态，该轮执行流就永久丢失：刷新后 load() 回放为空，
+ * ChatPanelV3 回退 MessageBubbleV2 → 正文全展示、工具卡堆末尾（用户 11-28 截图现象）。
+ * 这里在实时事件到达时按固定间隔把当前段序列快照落库；终态 finalizeStream 仍全量覆盖，
+ * 两者对同一 messageId 是幂等覆盖，不会互相污染。
+ */
+const ACTIVITY_FLUSH_MS = 5000;
+let activityFlushTimer: ReturnType<typeof setTimeout> | null = null;
+// #244（扫描 P2-3）：由单例改为 Map——单例下高频事件/交错轮次会让后一个 messageId 覆盖前一个，
+// 导致被覆盖的轮次这 5 秒窗口内完全没有增量落库。
+const activityFlushTargets = new Map<string, { sessionId: string; messageId: string }>();
+
+/** 立即冲刷全部挂起的增量落库（开新一轮前调用，防止上一轮未落库段被新 id 覆盖） */
+function flushActivityNow(): void {
+  if (activityFlushTimer) {
+    clearTimeout(activityFlushTimer);
+    activityFlushTimer = null;
+  }
+  if (!activityFlushTargets.size) return;
+  const targets = [...activityFlushTargets.values()];
+  activityFlushTargets.clear();
+  try {
+    const actStore = useActivityStore();
+    for (const target of targets) {
+      // 该轮已到终态 → finalizeStream 已用收敛后的段全量落库，跳过旧快照避免反向覆盖
+      if (actStore.terminalOutcome[target.messageId]) continue;
+      const segs = actStore.get(target.messageId);
+      if (!segs.length) continue;
+      // #244（扫描 P0-2）：saveActivity 现在返回布尔，失败留 console.warn 便于定位；
+      // 不阻断主流程，终态 finalizeStream 仍会再试一次。
+      void saveActivity(target.sessionId, target.messageId, segs).then((ok) => {
+        if (!ok) console.warn(`[useAgent] 执行流增量落库失败 message=${target.messageId}（终态将重试）`);
+      });
+    }
+  } catch {
+    /* 增量落库失败不阻断主流程；终态 finalizeStream 仍会再试一次 */
+  }
+}
+
+function scheduleActivityFlush(sessionId: string, messageId: string): void {
+  if (!sessionId || !messageId) return;
+  activityFlushTargets.set(messageId, { sessionId, messageId });
+  if (activityFlushTimer) return;
+  activityFlushTimer = setTimeout(flushActivityNow, ACTIVITY_FLUSH_MS);
+}
+
+/** 会向执行流写入/更新段、值得触发增量落库的事件类型（纯状态类不触发） */
+const ACTIVITY_FLUSH_TYPES = new Set([
+  "thinking", "text", "tool_start", "tool_end", "task_step", "task_plan",
+  "file_changed", "interrupt",
+]);
+
 function recordSegments(msg: WSMessage, messageId: string) {
   const act = useActivityStore();
   switch (msg.type) {
@@ -616,6 +685,114 @@ export function useAgent() {
   const activityStore = useActivityStore();
   const notificationsStore = useNotificationsStore();
 
+  /**
+   * #249（扫描 P1-3）：清除 task_done 兜底定时器。
+   * 不传 assistantId = 清全部（新一轮/切会话/取消等全局收尾点）；传 id = 只清该在途轮，
+   * 避免两会话交替时互相清掉对方兜底。
+   */
+  function clearTaskDoneFallback(assistantId?: string) {
+    if (assistantId) {
+      const t = taskDoneFallbackTimers.get(assistantId);
+      if (t) clearTimeout(t);
+      taskDoneFallbackTimers.delete(assistantId);
+      return;
+    }
+    for (const t of taskDoneFallbackTimers.values()) clearTimeout(t);
+    taskDoneFallbackTimers.clear();
+  }
+
+  /** task_done/task_simple 之后、done 之前挂兜底；到期按「后端已结束但完成事件丢失」收敛。 */
+  function armTaskDoneFallback(sessionId: string, assistantId: string) {
+    clearTaskDoneFallback(assistantId);
+    const timer = setTimeout(() => {
+      taskDoneFallbackTimers.delete(assistantId);
+      if (currentStreamingAssistantId !== assistantId) return;
+      // quiet 收敛：后端权威状态已无在途运行，仅事件丢失；不误报「连接中断」。
+      convergeDeadRun(sessionId, "完成事件超时未达，已按后端权威状态恢复界面。", { quiet: true });
+      // 兜底收敛也要保住本轮总结：优先用已到达的 LLM 总结，否则按执行流本地合成并落库。
+      const existing = taskStore.roundSummaries.get(assistantId);
+      const sum = existing && !(existing as any).pending && !isContentFreeSummary(existing)
+        ? existing
+        : buildSimpleSummary(assistantId);
+      if (sum) {
+        taskStore.setRoundSummary(assistantId, sum);
+        void saveRoundSummary(sessionId, assistantId, sum, { terminal: true }).then((ok) => {
+          if (!ok) console.warn(`[useAgent] 兜底总结落库失败 message=${assistantId}`);
+        });
+      }
+      projectStore.loadFileTree();
+      projectStore.bumpChangesVersion();
+    }, TASK_DONE_FALLBACK_MS);
+    taskDoneFallbackTimers.set(assistantId, timer);
+  }
+
+  /**
+   * #250（扫描 P1-1）：done/error/task_pause 的公共收尾。
+   * sendMessage 与 resumeWS 曾各写一遍，长期出现「resume 缺 timeline/activeTool/confirm 清理、
+   * error 忘停计时器、cancelled 任务 120 秒后才复位」等不对称问题；统一走这里从结构上消除分叉。
+   */
+  function finalizeRunTerminal(
+    sessionId: string,
+    assistantId: string,
+    outcome: "done" | "error" | "pause",
+    opts: {
+      cancelled?: boolean;
+      closeWS?: boolean;
+      systemMessage?: string;
+      refreshProject?: boolean;
+      notify?: boolean;
+    } = {},
+  ) {
+    clearTaskDoneFallback(assistantId);
+    // #262（二次审查 P2-2）：pause 也是非成功终态——失败步骤（含 step_failed 缺省的授权暂停）
+    // 必须标 error，否则 activity.ts 把 running/awaiting 工具段收敛成 done，错误步骤显示成「成功」。
+    activityStore.finalizeStream(assistantId, outcome === "done" ? "done" : "error", sessionId);
+    chatStore.updateMessage(assistantId, { streaming: false });
+    timelineStore.setMessageStreaming(assistantId, false);
+    chatStore.setStreaming(false);
+    isRunning.value = false;
+    currentStreamingAssistantId = null;
+    stopElapsedTimer();
+    activeToolName.value = "";
+    activeToolStatus.value = "";
+    chatStore.setPendingConfirmation(null);
+    if (opts.closeWS !== false) {
+      currentWS?.close();
+      currentWS = null;
+    }
+    if (opts.notify !== false) {
+      void notificationsStore.recordRunResult(
+        outcome === "error"
+          ? { runKey: assistantId, sessionId, level: "error", title: "任务失败", body: opts.systemMessage || "任务执行失败" }
+          : opts.cancelled
+            ? { runKey: assistantId, sessionId, level: "warn", title: "任务已取消", body: "本轮任务被用户取消。" }
+            : { runKey: assistantId, sessionId, level: "success", title: "任务完成", body: "本轮任务已完成，点击查看结果。" },
+      );
+    }
+    if (opts.systemMessage) chatStore.addMessage({ role: "system", content: opts.systemMessage });
+    if (opts.refreshProject) {
+      projectStore.loadFileTree();
+      projectStore.bumpChangesVersion();
+    }
+  }
+
+  /** done 终态的本轮总结兜底：已有真实总结则落库，否则按执行流合成后落库（send/resume 共用）。 */
+  function persistDoneRoundSummary(sessionId: string, assistantId: string) {
+    const existing = taskStore.roundSummaries.get(assistantId);
+    const hasReal = !!existing && !(existing as any).pending && !isContentFreeSummary(existing);
+    if (!hasReal) {
+      const simple = buildSimpleSummary(assistantId);
+      if (simple) taskStore.setRoundSummary(assistantId, simple);
+      else taskStore.clearRoundSummary(assistantId);
+    }
+    const sum = taskStore.roundSummaries.get(assistantId);
+    if (sum && !(sum as any).pending && !isContentFreeSummary(sum)) {
+      void saveRoundSummary(sessionId, assistantId, sum, { terminal: true }).then((ok) => {
+        if (!ok) console.warn(`[useAgent] done 总结落库失败 message=${assistantId}`);
+      });
+    }
+  }
+
   /** 启动运行时长计时器（每 100ms 累加 0.1s） */
   function startElapsedTimer() {
     elapsed.value = 0;
@@ -731,7 +908,11 @@ export function useAgent() {
    */
   async function sendMessage(content: string, images?: ChatInputImage[], extra?: string) {
     // P1-2：新一轮开始前清除上一轮遗留的 task_done 兜底定时器，避免误杀本轮
-    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+    clearTaskDoneFallback();
+    // #252（扫描 P1-4）：sharedManualStop 由 watcher 在 isRunning 真正翻转时复位；
+    // 若点停止时任务刚巧已结束（isRunning 已是 false），watcher 不会再触发，
+    // 残留 true 会吞掉下一轮的队列排空——新一轮开始必须显式清零。
+    sharedManualStop.value = false;
     // #24 运行中守卫：此前静默 return / 弹警告直接阻断输入。改为「入队」——
     // 用户可在 Agent 执行中继续补充信息或批量发消息，当前回合结束按 FIFO 自动补发。
     if (isRunning.value) {
@@ -817,6 +998,8 @@ export function useAgent() {
       timelineStore.upsertMessage(userMessage);
     }
     chatStore.setStreaming(true);
+    // #243：开新一轮前先冲刷上一轮挂起的增量落库，避免未落库段随新 id 覆盖丢失
+    flushActivityNow();
     isRunning.value = true;
     startElapsedTimer();
     activeToolName.value = "";
@@ -863,12 +1046,24 @@ export function useAgent() {
     // 本轮回填执行流前清空（新 id 通常为空，这里兜底防残留/复用）
     activityStore.clearStream(assistantId);
 
+    // #275（三轮审查 P1）：新建 WS 前先关旧 WS。取消/带计划 error 的终态分支
+    // 故意 closeWS:false 保留旧 WS（等服务端总结后补发 done），若用户在其后立刻发新消息，
+    // 旧 WS 的迟到 done 会命中新轮次状态机、关掉新 WS 并清空在途 id——新任务被摧毁。
+    // 这里主动断掉旧连接（其事件监听器随 close 移除），新轮次只认自己的 WS。
+    if (currentWS) { currentWS.close(); currentWS = null; }
+    // #275（三轮审查 P1）：代次 +1——本闭包只处理本代 WS 的事件。
+    const myEpoch = ++wsEpoch;
     currentWS = createChatWS(sessionId);
     // #95：启动失联看门狗（运行中周期性确认后端仍在跑，崩了就收敛）
     startLivenessWatch();
 
     currentWS.onEvent((msg: WSMessage) => {
+      // #275：服务端 done/error 是会话级事件、不带 messageId，无法按 id 过滤；
+      // 改用代次隔离——旧 WS 的迟到事件（含 done）在此被丢弃，不触碰新轮状态。
+      if (myEpoch !== wsEpoch) return;
       recordSegments(msg, assistantId);
+      // #243：实时增量落库，避免错过终态导致整轮执行流丢失
+      if (ACTIVITY_FLUSH_TYPES.has(msg.type)) scheduleActivityFlush(sessionId, assistantId);
       switch (msg.type) {
         case "connected":
           // WebSocket ready - no action needed, wsReady promise resolves
@@ -1043,27 +1238,12 @@ export function useAgent() {
           break;
         case "error":
           {
-            // #55：error 也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
-            if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
             const friendlyMsg = friendlyErrorMessage(msg.message || msg.content || "未知错误");
             error.value = friendlyMsg;
-            // #220：失败终态系统通知（记录历史 + 按设置弹 OS 弹窗）
-            void notificationsStore.recordRunResult({ runKey: assistantId, sessionId, level: "error", title: "任务失败", body: friendlyMsg });
-            // Issue B：错误终态也要收敛执行流里的 running 段，否则「正在思考」旋转残留
-            activityStore.finalizeStream(assistantId, "error", sessionId);
-            chatStore.addMessage({
-              role: "system",
-              content: friendlyMsg,
+            finalizeRunTerminal(sessionId, assistantId, "error", {
+              systemMessage: friendlyMsg,
+              closeWS: !taskStore.plan?.planId,
             });
-            chatStore.updateMessage(assistantId, { streaming: false });
-          timelineStore.setMessageStreaming(assistantId, false);
-            chatStore.setStreaming(false);
-            isRunning.value = false;
-            currentStreamingAssistantId = null;
-            if (!taskStore.plan?.planId) {
-              currentWS?.close();
-              currentWS = null;
-            }
           }
           break;
         case "task_plan":
@@ -1224,34 +1404,19 @@ export function useAgent() {
           }
           break;
         case "task_pause":
-          // #55：暂停也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
-          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
-          // #57：清掉 StatusBar 的「Agent 出错」残留（超时自动拒绝非模型错误）
-          error.value = null;
-          activityStore.finalizeStream(assistantId, "error", sessionId);
-          taskStore.setPause(msg.reason || "step_failed", msg.message || "");
-          // 暂停原因直接在对话区呈现，避免用户只从右侧面板黄色横幅感知异常
           {
+            error.value = null;
+            taskStore.setPause(msg.reason || "step_failed", msg.message || "");
             const pauseReason = msg.message || "任务执行已暂停";
-            // #57：HITL 超时（等待响应超时/user_declined）不是模型错误，用专属文案，
-            // 避免被 friendlyErrorMessage 兜底误报成「模型调用失败: 等待响应超时」
             const isHitlTimeout =
               pauseReason.includes("等待响应超时") || (msg as any).reason === "user_declined";
-            chatStore.addMessage({
-              role: "system",
-              content: isHitlTimeout
+            finalizeRunTerminal(sessionId, assistantId, "pause", {
+              notify: false,
+              systemMessage: isHitlTimeout
                 ? "⚠️ 任务暂停：等待你的授权/响应超时，已按拒绝处理并跳过后续步骤。重新发送消息即可继续。"
                 : `⚠️ 任务暂停：${friendlyErrorMessage(pauseReason)}`,
             });
           }
-          // 暂停时停止 streaming，让 UI 恢复可交互
-          chatStore.updateMessage(assistantId, { streaming: false });
-          timelineStore.setMessageStreaming(assistantId, false);
-          chatStore.setStreaming(false);
-          isRunning.value = false;
-          stopElapsedTimer();
-          currentWS?.close();
-          currentWS = null;
           break;
         case "task_done":
           // G4 结构化总结：仅当为结构化 TaskSummary 对象时存入 store（字符串兼容旧端，仅聊天区 SUMMARY 文本生效）
@@ -1264,7 +1429,7 @@ export function useAgent() {
             if (composed) {
               taskStore.setRoundSummary(assistantId, composed);
               // #25：本轮总结落库，刷新后回放（存合并后的报告，保证回放一致）
-              saveRoundSummary(sessionId, assistantId, composed);
+              saveRoundSummary(sessionId, assistantId, composed, { terminal: true });
             }
           }
           activityStore.finalizeStream(assistantId, "done", sessionId);
@@ -1286,16 +1451,16 @@ export function useAgent() {
             // 隐藏问题 2：仅清掉「本回合」的逐轮汇总，不波及其他轮次（clear() 已不再动 roundSummaries）
             taskStore.clearRoundSummary(assistantId);
             taskStore.clear();
-            // 计划被取消时不关闭 WS，允许用户继续对话
-            isRunning.value = false; // 取消无轮末总结等待，立即收尾（server 随后的 done(cancelled) 幂等）
-            currentStreamingAssistantId = null;
+            // 取消无轮末总结等待，立即收尾；不关 WS（用户可继续对话），通知交给随后的 done(cancelled)
+            finalizeRunTerminal(sessionId, assistantId, "done", {
+              cancelled: true,
+              closeWS: false,
+              notify: false,
+              refreshProject: true,
+            });
           } else {
             // #55 兜底：server 端异常始终不发 done 时强制收尾，避免 isRunning 卡 true 阻塞队列与输入
-            if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
-            taskDoneFallbackTimer = setTimeout(() => {
-              taskDoneFallbackTimer = null;
-              if (isRunning.value) isRunning.value = false;
-            }, TASK_DONE_FALLBACK_MS);
+            armTaskDoneFallback(sessionId, assistantId);
           }
           projectStore.loadFileTree();
           // §18.7 N2：任务结束后刷新「变更记录」面板
@@ -1313,11 +1478,7 @@ export function useAgent() {
           // #24 修复：简单任务无 task_done，task_simple 之后到 done 之间仍有收尾窗口（本轮总结/落库）。
           // 若 done 因 WS 断连/后端崩溃迟到或丢失，isRunning 会卡 true 阻塞队列与输入。与 task_done 同理挂兜底定时器：
           // 超时（TASK_DONE_FALLBACK_MS）后若 done 仍未到，强制置 isRunning=false（done 一到即被清除）。
-          if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
-          taskDoneFallbackTimer = setTimeout(() => {
-            taskDoneFallbackTimer = null;
-            if (isRunning.value) isRunning.value = false;
-          }, TASK_DONE_FALLBACK_MS);
+          armTaskDoneFallback(sessionId, assistantId);
           // 【重要｜本轮对话总结时序修复】task_simple 由后端在**轮末总结生成之前**发出，
           // 随后还有一次最长 8s 的大模型 summarizeRound 调用 + round_summary 事件，最后才是 done。
           // 故此处**不得**把 isRunning 置 false：否则总结生成期间前端误判「空闲」，用户在总结阶段
@@ -1384,7 +1545,7 @@ export function useAgent() {
               if (composed) {
                 taskStore.setRoundSummary(msg.messageId, composed);
                 // #25：本轮总结落库，刷新后回放
-                saveRoundSummary(sessionId, msg.messageId, composed);
+                saveRoundSummary(sessionId, msg.messageId, composed, { terminal: true });
               } else {
                 // #19 修复：纯问答轮 composed 为 null（无过程不产卡）→ 清除可能残留的 pending 骨架占位，
                 // 否则「生成中」骨架会永远挂在对话区（round_summary pending 占位永不清除）。
@@ -1398,50 +1559,12 @@ export function useAgent() {
           sharedTrustGrants.value = Array.isArray(msg.grants) ? msg.grants : [];
           break;
         case "done":
-          // #55：正常/补发的 done 已到，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
-          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
-          activityStore.finalizeStream(assistantId, "done", sessionId);
-          // Issue C：简单模式无 task_done，这里合成「本轮处理结果汇总」写入逐轮容器
-          {
-            const existing = taskStore.roundSummaries.get(assistantId);
-            // #19 修复：仅当不存在「有效（非 pending 占位）」总结时才尝试合成；
-            // 若仅有 pending 骨架占位（round_summary 始终未回填真实总结），则视为无卡并清除占位，避免「生成中」永驻。
-            const hasReal = !!existing && !(existing as any).pending && !isContentFreeSummary(existing);
-            if (!hasReal) {
-              const simple = buildSimpleSummary(assistantId);
-              if (simple) taskStore.setRoundSummary(assistantId, simple);
-              else taskStore.clearRoundSummary(assistantId);
-            }
-          }
-          // #25：本轮总结落库（同源 SQLite），刷新后由 activity.load 回放，避免总结卡丢失
-          {
-            const sum = taskStore.roundSummaries.get(assistantId);
-            if (sum && !(sum as any).pending && !isContentFreeSummary(sum)) saveRoundSummary(sessionId, assistantId, sum);
-          }
-          chatStore.updateMessage(assistantId, { streaming: false });
-          timelineStore.setMessageStreaming(assistantId, false);
-          chatStore.setStreaming(false);
-          isRunning.value = false;
-          // #220：终态系统通知（成功/取消分级）——记录历史 + 按设置弹 OS 弹窗（桌面/Web 通用）
-          void notificationsStore.recordRunResult(
-            msg.cancelled
-              ? { runKey: assistantId, sessionId, level: "warn", title: "任务已取消", body: "本轮任务被用户取消。" }
-              : { runKey: assistantId, sessionId, level: "success", title: "任务完成", body: "本轮任务已完成，点击查看结果。" },
-          );
-          currentStreamingAssistantId = null;
-          stopElapsedTimer();
-          activeToolName.value = "";
-          activeToolStatus.value = "";
-          chatStore.setPendingConfirmation(null);
-          // H1（§18.6.1）：取消导致的结束需明确告知用户，避免与「正常完成」混淆
-          if (msg.cancelled) {
-            chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
-          }
-          projectStore.loadFileTree();
-          // §18.7 N2：任务结束后刷新「变更记录」面板
-          projectStore.bumpChangesVersion();
-          currentWS?.close();
-          currentWS = null;
+          persistDoneRoundSummary(sessionId, assistantId);
+          finalizeRunTerminal(sessionId, assistantId, "done", {
+            cancelled: !!msg.cancelled,
+            systemMessage: msg.cancelled ? "⚠️ 任务已被用户取消。" : undefined,
+            refreshProject: true,
+          });
           break;
         case "close":
           // #95：WebSocket 意外关闭兜底收敛。
@@ -1519,19 +1642,72 @@ export function useAgent() {
     }
   }
 
+  /**
+   * 通知后端终止指定会话的任务。#246（扫描 P0-3/P0-6）抽出为独立函数：
+   * 此前 cancelSession 的 fetch 不检查 res.ok + catch{} 吞错，失败后后端仍在 wait 模式
+   * 永久挂起，前端却显示「就绪」——这是「小原因导致整体不可用」的典型。
+   * @returns 后端是否确认收到取消；失败时调用方必须保留运行态并提示用户。
+   */
+  async function notifyBackendCancel(targetSessionId?: string): Promise<boolean> {
+    if (!targetSessionId) return false;
+    try {
+      const res = await fetch("/api/chat/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ sessionId: targetSessionId }),
+      });
+      if (!res.ok) {
+        console.warn(`[useAgent] 后端取消请求被拒 HTTP ${res.status} session=${targetSessionId}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.warn(`[useAgent] 后端取消请求失败 session=${targetSessionId}`, err);
+      return false;
+    }
+  }
+
   /** 取消指定（或当前）会话的任务：通知后端并关闭 WS，重置运行态 */
   async function cancelSession(sessionId?: string) {
     // P1-2：取消时清理遗留的 task_done 兜底定时器
-    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+    clearTaskDoneFallback();
     const targetSessionId = sessionId || sessionStore.activeSessionId || undefined;
-    if (targetSessionId) {
-      try {
-        await fetch("/api/chat/cancel", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-          body: JSON.stringify({ sessionId: targetSessionId }),
-        });
-      } catch { /* ignore */ }
+    // #261（二次审查 P2-5）：无 sessionId（切会话/会话被清的时序缝隙）时，没有可通知的后端任务，
+    // 不能误报「取消请求未能送达」后放弃清理——否则 WS 与 isRunning 全保留、界面卡死。
+    // 直接走本地清理出口（跳过后端通知，仍复位全部本地态）。
+    if (!targetSessionId) {
+      console.warn("[useAgent] cancelSession 无 sessionId，仅执行本地清理");
+      const orphanAid = currentStreamingAssistantId;
+      if (orphanAid) activityStore.finalizeStream(orphanAid, "done", undefined);
+      if (currentWS) { currentWS.sendCancel(); currentWS.close(); currentWS = null; }
+      error.value = null;
+      isRunning.value = false;
+      stopElapsedTimer();
+      activeToolName.value = "";
+      activeToolStatus.value = "";
+      timelineStore.setMessageStreaming(orphanAid || "", false);
+      chatStore.setStreaming(false);
+      chatStore.setPendingConfirmation(null);
+      currentStreamingAssistantId = null;
+      return;
+    }
+    const backendOk = await notifyBackendCancel(targetSessionId);
+    if (!backendOk) {
+      // #246（扫描 P0-3）：后端没确认取消就绝不能假装已取消——否则 HITL wait 会永久挂起、
+      // 后续消息被服务端在途守卫排队永不执行。保留运行态并提示用户重试。
+      error.value = "取消请求未能送达后台，任务可能仍在执行。请点击「停止任务」重试，或等待其自然结束。";
+      ElMessage.warning(error.value);
+      return;
+    }
+    // #261（二次审查 P2-1）：成功取消也走执行流终态收敛 + 取消通知，与 task_done(cancelled) 口径一致。
+    // 此前取消路径直接清 id、不 finalizeStream，最后 ≤5s 的增量段丢失且「任务已取消」不进通知历史。
+    const cancelledAid = currentStreamingAssistantId;
+    if (cancelledAid) {
+      activityStore.finalizeStream(cancelledAid, "done", targetSessionId);
+      void notificationsStore.recordRunResult({
+        runKey: cancelledAid, sessionId: targetSessionId, level: "warn",
+        title: "任务已取消", body: "本轮任务被用户取消。",
+      });
     }
     if (currentWS) {
       currentWS.sendCancel();
@@ -1543,8 +1719,12 @@ export function useAgent() {
     stopElapsedTimer();
     activeToolName.value = "";
     activeToolStatus.value = "";
+    timelineStore.setMessageStreaming(cancelledAid || "", false);
     chatStore.setStreaming(false);
     chatStore.setPendingConfirmation(null);
+    // #246：后端已取消，彻底清除在途助手 id，避免紧接着的 close 事件触发假收敛
+    // （chat.ts 现已对主动关闭不发 close，这里双保险）
+    currentStreamingAssistantId = null;
   }
 
   /** 取消当前正在进行的请求（等价于 cancelSession 无参调用） */
@@ -1736,6 +1916,8 @@ export function useAgent() {
 
   /** 清理 WebSocket 与运行态（切换会话前调用，避免事件串台） */
   function cleanupWS() {
+    // #275：切会话/清理时递增代次，令旧 WS 残留事件 instantly 失效。
+    wsEpoch++;
     if (currentWS) {
       currentWS.close();
       currentWS = null;
@@ -1747,7 +1929,7 @@ export function useAgent() {
     currentStreamingAssistantId = null;
     stopLivenessWatch();
     // P1-2：清理遗留的 task_done 兜底定时器
-    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+    clearTaskDoneFallback();
     activeToolName.value = "";
     activeToolStatus.value = "";
     chatStore.setStreaming(false);
@@ -1832,6 +2014,15 @@ export function useAgent() {
     activeToolName.value = "";
     activeToolStatus.value = "";
     chatStore.setPendingConfirmation(null);
+    // #246（扫描 P0-6）：真断连收敛时，前端单方面宣告结束会让后端 Agent 继续跑（耗 token、
+    // 执行工具），若正挂在 HITL wait 更是永久占用实例——前后端状态机永久分叉。
+    // 这里在关闭本地 WS 后异步通知后端 cancel（不 await，收敛保持同步；通知失败仅日志，
+    // 后端自身有僵尸阈值/超时兜底）。quiet=后端权威回报已结束，无需再通知。
+    if (!opts?.quiet && sid) {
+      void notifyBackendCancel(sid).then((ok) => {
+        if (!ok) console.warn(`[useAgent] 断连收敛未能通知后端取消 session=${sid}（后端有僵尸兜底，将持续观察）`);
+      });
+    }
     if (currentWS) { currentWS.close(); currentWS = null; }
     if (aid) {
       if (opts?.quiet) {
@@ -1870,12 +2061,33 @@ export function useAgent() {
   function startLivenessWatch() {
     stopLivenessWatch();
     livenessMissCount = 0;
+    livenessQueryFailStreak = 0;
+    livenessQueryFailWarned = false;
     livenessTimer = setInterval(async () => {
       if (!currentStreamingAssistantId) { stopLivenessWatch(); return; }
       const sid = sessionStore.activeSessionId;
       if (!sid) return;
       try {
         const snap = await chatApi.getTaskState(sid);
+        // #247（扫描 P0-7）：查询失败时 isRunning/hasPendingInterrupt 是不可信降级值，
+        // 绝不能让「查不到」累计成 miss——否则运行中任务会被假 done 收敛并污染历史执行流。
+        if (snap.queryFailed) {
+          // #247：单次查询失败绝不累计成 miss（防误杀运行中任务）。
+          livenessMissCount = 0;
+          // #260-修正（三轮审查 P0）：持续失败只做「一次性状态未知提示」，绝不收敛。
+          // 原实现调用 convergeDeadRun(quiet:false)——它会 notifyBackendCancel 真杀掉运行中的任务、
+          // 标 error 终态、弹红色错误，与 #247「查询失败≠已结束」直接冲突。这里改为：
+          // 保留运行态、不杀任务、不停看门狗（后端恢复后 queryFailed=false 自动回到正常判定），
+          // 仅通过日志 + 一次性 server_log 提示用户「状态未知」，把决定权交还用户。
+          if (++livenessQueryFailStreak >= LIVENESS_QUERYFAIL_MAX && !livenessQueryFailWarned) {
+            livenessQueryFailWarned = true;
+            console.warn(`[useAgent] 失联看门狗：会话 ${sid} 连续 ${LIVENESS_QUERYFAIL_MAX} 次查询失败，任务状态未知（不收敛、不杀任务）`);
+            pushServerLog("warn", `已连续 ${LIVENESS_QUERYFAIL_MAX} 次无法确认后台任务状态，任务可能仍在运行。请检查服务状态或手动刷新页面查看。`, new Date().toISOString());
+          }
+          return;
+        }
+        livenessQueryFailStreak = 0;
+        livenessQueryFailWarned = false;
         // HITL 暂停/等待确认：视为存活，重置 miss，不收敛（#97 加固）。
         if (snap.hasPendingInterrupt) { livenessMissCount = 0; return; }
         if (snap.isRunning === false && currentStreamingAssistantId) {
@@ -1905,7 +2117,7 @@ export function useAgent() {
    */
   async function resumeWS(sessionId: string) {
     // P1-2/P2-9/P2-10：重建 WS 前清空上一会话遗留的兜底定时器、后台子任务卡片与无界集合
-    if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
+    clearTaskDoneFallback();
     sharedSubagentTasks.value = {};
     summaryStarted.clear();
     if (currentWS) return; // 已有连接，不重复建
@@ -1920,6 +2132,9 @@ export function useAgent() {
     resumeGraceUntil = Date.now() + 15_000;
 
     const { createChatWS } = await import("../api/chat");
+    // #275（三轮审查 P1）：resume 同样走代次隔离——旧 WS（如取消时保留的那条）的迟到
+    // done 不得串扰本次续接的状态机。
+    const myEpoch = ++wsEpoch;
     currentWS = createChatWS(sessionId);
     // #95：运行中会话续接后同样启动失联看门狗
     startLivenessWatch();
@@ -1930,7 +2145,11 @@ export function useAgent() {
       "context_hint", "context_usage", "cost_update",
     ]);
     currentWS.onEvent((msg: WSMessage) => {
+      // #275：代次隔离（同 sendMessage）——只处理本代连接事件，旧 WS 迟到事件一律丢弃。
+      if (myEpoch !== wsEpoch) return;
       recordSegments(msg, assistantId);
+      // #243：resume 续接同样增量落库（复用同一个 assistantId）
+      if (ACTIVITY_FLUSH_TYPES.has(msg.type)) scheduleActivityFlush(sessionId, assistantId);
       // #94（修正）：resume 续接时的「运行态」点亮是**次要**安全网。
       // 权威初始态已由 session.ts 在切回/刷新时按后端 snapshot.isRunning 直接设定（真运行→运行中，已完成→就绪）。
       // 本处仅在「会话因挂起中断/计划挂起被打开、随后用户批准后后台真正启动新一轮运行」时，
@@ -1942,6 +2161,25 @@ export function useAgent() {
         chatStore.updateMessage(assistantId, { streaming: true });
       }
       switch (msg.type) {
+        // #250（扫描 P1-1）：resume 此前缺这三个 case——重连提示不更新，
+        // 运行中补充消息收到 ok=false 时被静默丢弃而非转队列。
+        case "connected":
+          sharedReconnecting.value = false;
+          sharedReconnectAttempt.value = 0;
+          break;
+        case "reconnecting":
+          sharedReconnecting.value = true;
+          sharedReconnectAttempt.value = (msg.attempt as number) || 0;
+          break;
+        case "inject_ack":
+          if (msg.ok === false && msg.content) {
+            const sid = sessionStore.activeSessionId;
+            if (sid) {
+              queueStore.enqueue(sid, msg.content);
+              ElMessage.warning("Agent 已结束，补充已转入发送队列");
+            }
+          }
+          break;
         case "queue_state":
           // §3.1：服务端队列状态广播（策略/深度），resume 续接路径同样接收。
           if (msg.queuePolicy) queueStore.setServerPolicy(sessionId, msg.queuePolicy);
@@ -2045,80 +2283,55 @@ export function useAgent() {
             if (composed) {
               taskStore.setRoundSummary(assistantId, composed);
               // #25：本轮总结落库，刷新后回放（存合并后的报告，保证回放一致）
-              saveRoundSummary(sessionId, assistantId, composed);
+              saveRoundSummary(sessionId, assistantId, composed, { terminal: true });
             }
           }
           taskStore.setDone();
+          // #250（扫描 P1-1）：resume 路径此前缺 cancelled 子分支，取消后界面会假运行 120 秒。
+          // 与 sendMessage 主路径同口径：清本轮总结、立即收尾、不关 WS、通知交给 done(cancelled)。
+          if (msg.status === "cancelled") {
+            taskStore.clearRoundSummary(assistantId);
+            taskStore.clear();
+            finalizeRunTerminal(sessionId, assistantId, "done", {
+              cancelled: true,
+              closeWS: false,
+              notify: false,
+              refreshProject: true,
+            });
+            break;
+          }
           activityStore.finalizeStream(assistantId, "done", sessionId);
           chatStore.updateMessage(assistantId, { streaming: false });
           chatStore.setStreaming(false);
           stopElapsedTimer();
           // 【#55 时序修复】与 sendMessage 主路径同理：轮末总结（最长 8s）在 task_done 之后由
           // server 补发的 done 收尾；此处提前置 false/关 WS 会排空队列并丢 round_summary 完成体。
-          if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
-          taskDoneFallbackTimer = setTimeout(() => {
-            taskDoneFallbackTimer = null;
-            if (isRunning.value) isRunning.value = false;
-          }, TASK_DONE_FALLBACK_MS);
+          armTaskDoneFallback(sessionId, assistantId);
           projectStore.loadFileTree();
           projectStore.bumpChangesVersion();
           break;
         case "done":
-          // #55：正常/补发的 done 已到，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
-          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
-          activityStore.finalizeStream(assistantId, "done", sessionId);
-          // Issue C：简单模式无 task_done，这里合成「本轮处理结果汇总」写入逐轮容器
-          {
-            const existing = taskStore.roundSummaries.get(assistantId);
-            // #19 修复：仅当不存在「有效（非 pending 占位）」总结时才尝试合成；
-            // 若仅有 pending 骨架占位（round_summary 始终未回填真实总结），则视为无卡并清除占位，避免「生成中」永驻。
-            const hasReal = !!existing && !(existing as any).pending && !isContentFreeSummary(existing);
-            if (!hasReal) {
-              const simple = buildSimpleSummary(assistantId);
-              if (simple) taskStore.setRoundSummary(assistantId, simple);
-              else taskStore.clearRoundSummary(assistantId);
-            }
-          }
-          // #25：本轮总结落库（同源 SQLite），刷新后由 activity.load 回放，避免总结卡丢失
-          {
-            const sum = taskStore.roundSummaries.get(assistantId);
-            if (sum && !(sum as any).pending && !isContentFreeSummary(sum)) saveRoundSummary(sessionId, assistantId, sum);
-          }
-          chatStore.updateMessage(assistantId, { streaming: false });
-          chatStore.setStreaming(false);
-          isRunning.value = false;
-          // #220：终态系统通知（成功/取消分级）——记录历史 + 按设置弹 OS 弹窗（桌面/Web 通用）
-          void notificationsStore.recordRunResult(
-            msg.cancelled
-              ? { runKey: assistantId, sessionId, level: "warn", title: "任务已取消", body: "本轮任务被用户取消。" }
-              : { runKey: assistantId, sessionId, level: "success", title: "任务完成", body: "本轮任务已完成，点击查看结果。" },
-          );
-          currentStreamingAssistantId = null;
-          stopElapsedTimer();
-          if (msg.cancelled) chatStore.addMessage({ role: "system", content: "⚠️ 任务已被用户取消。" });
-          projectStore.loadFileTree();
-          projectStore.bumpChangesVersion();
-          currentWS?.close();
-          currentWS = null;
+          persistDoneRoundSummary(sessionId, assistantId);
+          finalizeRunTerminal(sessionId, assistantId, "done", {
+            cancelled: !!msg.cancelled,
+            systemMessage: msg.cancelled ? "⚠️ 任务已被用户取消。" : undefined,
+            refreshProject: true,
+          });
           break;
         case "error":
-          // #55：error 也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
-          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
-          error.value = msg.content || msg.message || "发生错误";
-          // #220：失败终态系统通知（记录历史 + 按设置弹 OS 弹窗）
-          void notificationsStore.recordRunResult({ runKey: assistantId, sessionId, level: "error", title: "任务失败", body: error.value || "发生错误" });
-          activityStore.finalizeStream(assistantId, "error", sessionId);
-          chatStore.updateMessage(assistantId, { streaming: false });
-          chatStore.setStreaming(false);
-          isRunning.value = false;
-          currentStreamingAssistantId = null;
-          stopElapsedTimer();
-          currentWS?.close();
-          currentWS = null;
+          {
+            const friendlyMsg = friendlyErrorMessage(msg.message || msg.content || "未知错误");
+            error.value = friendlyMsg;
+            finalizeRunTerminal(sessionId, assistantId, "error", {
+              systemMessage: friendlyMsg,
+              closeWS: !taskStore.plan?.planId,
+            });
+          }
           break;
         case "close":
           // #95：与 sendMessage 路径一致，去掉 isRunning 守卫，按在途消息判定收敛
           sharedReconnecting.value = false;
+          sharedReconnectAttempt.value = 0;
           if (currentStreamingAssistantId) {
             convergeDeadRun(sessionId, "⚠️ 与后台的连接已断开，当前任务已结束（未收到完成信号）。");
           }
@@ -2173,7 +2386,7 @@ export function useAgent() {
               if (composed) {
                 taskStore.setRoundSummary(msg.messageId, composed);
                 // #25：本轮总结落库，刷新后回放
-                saveRoundSummary(sessionId, msg.messageId, composed);
+                saveRoundSummary(sessionId, msg.messageId, composed, { terminal: true });
               } else {
                 // #19 修复：纯问答轮 composed 为 null（无过程不产卡）→ 清除可能残留的 pending 骨架占位，
                 // 否则「生成中」骨架会永远挂在对话区（round_summary pending 占位永不清除）。
@@ -2235,31 +2448,19 @@ export function useAgent() {
           });
           break;
         case "task_pause":
-          // #55：暂停也是终态，取消 task_done 兜底定时器（防止误杀随后开启的新一轮）
-          if (taskDoneFallbackTimer) { clearTimeout(taskDoneFallbackTimer); taskDoneFallbackTimer = null; }
-          // #57：清掉 StatusBar 的「Agent 出错」残留（超时自动拒绝非模型错误）
-          error.value = null;
-          activityStore.finalizeStream(assistantId, "error", sessionId);
-          taskStore.setPause(msg.reason || "step_failed", msg.message || "");
           {
+            error.value = null;
+            taskStore.setPause(msg.reason || "step_failed", msg.message || "");
             const pauseReason = msg.message || "任务执行已暂停";
-            // #57：HITL 超时（等待响应超时/user_declined）不是模型错误，用专属文案
             const isHitlTimeout =
               pauseReason.includes("等待响应超时") || (msg as any).reason === "user_declined";
-            chatStore.addMessage({
-              role: "system",
-              content: isHitlTimeout
+            finalizeRunTerminal(sessionId, assistantId, "pause", {
+              notify: false,
+              systemMessage: isHitlTimeout
                 ? "⚠️ 任务暂停：等待你的授权/响应超时，已按拒绝处理并跳过后续步骤。重新发送消息即可继续。"
                 : `⚠️ 任务暂停：${friendlyErrorMessage(pauseReason)}`,
             });
           }
-          chatStore.updateMessage(assistantId, { streaming: false });
-          timelineStore.setMessageStreaming(assistantId, false);
-          chatStore.setStreaming(false);
-          isRunning.value = false;
-          stopElapsedTimer();
-          currentWS?.close();
-          currentWS = null;
           break;
         case "task_simple":
           // P2-1 简单任务信号：无 Plan，标记已完成态（resume 续接路径与主路径一致）
@@ -2271,11 +2472,7 @@ export function useAgent() {
           activeToolName.value = "";
           activeToolStatus.value = "";
           // #24 修复：简单任务无 task_done，task_simple 之后到 done 之间仍有收尾窗口。挂兜底定时器防止 isRunning 卡死。
-          if (taskDoneFallbackTimer) clearTimeout(taskDoneFallbackTimer);
-          taskDoneFallbackTimer = setTimeout(() => {
-            taskDoneFallbackTimer = null;
-            if (isRunning.value) isRunning.value = false;
-          }, TASK_DONE_FALLBACK_MS);
+          armTaskDoneFallback(sessionId, assistantId);
           break;
         case "trust_list":
           // 信任管理面板数据回传（§4.8.2）（resume 续接路径与主路径一致）
@@ -2359,7 +2556,13 @@ export function useAgent() {
       }
     });
     // #94：运行态已由上方「首个活动事件」按需点亮，此处不再无条件置 true（避免已完成会话打开即闪「运行中」）
-    await withTimeout(currentWS.whenReady(), 15000, "WebSocket 连接");
+    // #250（扫描 P1-1）：此前无 catch —— 握手超时会产生未处理 Promise rejection，且界面停在假运行态。
+    try {
+      await withTimeout(currentWS.whenReady(), 15000, "WebSocket 连接");
+    } catch (err) {
+      console.warn(`[useAgent] resumeWS WebSocket 握手失败 session=${sessionId}`, err);
+      convergeDeadRun(sessionId, "⚠️ 续接连接握手超时，已恢复界面状态并通知后台停止任务。");
+    }
   }
 
   /**

@@ -78,6 +78,12 @@ export interface TaskStateSnapshot {
   hasPendingInterrupt?: boolean;
   /** §L7：后台 agent 是否处于主运行循环进行中（thinking/acting，含挂起中断态）；用于「无 plan、无挂起中断的纯运行态」切回时重建 WS 订阅实时刷新 UI */
   isRunning?: boolean;
+  /**
+   * #247（扫描 P0-7/P1-2）：本次 /task-state 查询是否发生过异常。
+   * true 时 isRunning/hasPendingInterrupt/plan 均为不可信降级值，前端看门狗必须跳过本轮判定，
+   * 后端也不得据此写回 plan=cancelled。
+   */
+  queryFailed?: boolean;
   /** 简单任务标记：无 Plan 但已在本会话完成过一次助手回复（H5，§18.6.5） */
   simpleTaskDone?: boolean;
   /** §3.1 队列可见性：当前会话服务端排队中的消息条数（queue_state 同源） */

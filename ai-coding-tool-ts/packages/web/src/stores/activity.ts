@@ -163,7 +163,9 @@ export const useActivityStore = defineStore("activity", () => {
     if (seg.status === "running" && !seg.startedAt) seg.startedAt = Date.now();
     const list = ensure(messageId);
     const idx = list.findIndex((s) => s.kind === "tool" && s.id === seg.id);
-    if (idx >= 0) list[idx] = seg;
+    // #273（三轮审查 P2）：同 id 覆盖必须保留段对象引用——AgentActivity 的 WeakMap 稳定 key
+    // 绑在对象引用上，直接 list[idx]=seg 会让 key 漂移、工具组 gid 变化、折叠态丢失。
+    if (idx >= 0) Object.assign(list[idx], seg);
     else list.push(seg);
   }
 
@@ -202,7 +204,9 @@ export const useActivityStore = defineStore("activity", () => {
     demoteText(messageId);
     const list = ensure(messageId);
     const idx = list.findIndex((s) => s.kind === "ask" && s.id === seg.id);
-    if (idx >= 0) list[idx] = seg;
+    // #273（三轮审查 P2）：同 id 覆盖必须保留段对象引用——AgentActivity 的 WeakMap 稳定 key
+    // 绑在对象引用上，直接 list[idx]=seg 会让 key 漂移、工具组 gid 变化、折叠态丢失。
+    if (idx >= 0) Object.assign(list[idx], seg);
     else list.push(seg);
   }
 
@@ -238,7 +242,9 @@ export const useActivityStore = defineStore("activity", () => {
     if (!list.length) {
       streams.value[messageId] = [];
       if (sessionId) {
-        void saveActivity(sessionId, messageId, []);
+        void saveActivity(sessionId, messageId, [], { terminal: true }).then((ok) => {
+          if (!ok) console.warn(`[activity] 空流终态落库失败 message=${messageId}`);
+        });
       }
       return;
     }
@@ -266,7 +272,9 @@ export const useActivityStore = defineStore("activity", () => {
     // 能力 B-2：轮次终态收敛即落库（替代原 localStorage 方案）。
     // 刷新后由 load(sessionId) 从服务端回放，彻底解决「刷新丢执行过程」且符合桌面包隐私本地化目标。
     if (sessionId) {
-      void saveActivity(sessionId, messageId, final);
+      void saveActivity(sessionId, messageId, final, { terminal: true }).then((ok) => {
+        if (!ok) console.warn(`[activity] 终态落库失败 message=${messageId}`);
+      });
     }
   }
 

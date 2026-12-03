@@ -142,7 +142,9 @@ export const useSessionStore = defineStore("session", () => {
         // 真在后台运行的会话（snapshot.isRunning）切回/刷新即显示「Agent 运行中」；
         // 已完成会话保持「就绪」，不再闪转圈（用户反馈：切换会话应按后端真实运行态展示，
         // 而非惰性等待首个活动事件才点亮）。
-        agent.setRunning(!!snapshot.isRunning);
+        // #259（二次审查 P1-2）：queryFailed 时 isRunning/hasPendingInterrupt 是不可信降级值，
+        // 不能据 false 判定「空闲」。保守起见按「可能在跑」点亮运行态，让 resumeWS + 看门狗接管。
+        agent.setRunning(snapshot.queryFailed ? true : !!snapshot.isRunning);
         // #上下文持久化：回放该会话最近一次上下文占用快照（修「切回会话显示 0 / 窗口上限」）
         if (snapshot.lastContextUsage) agent.hydrateContextUsage(snapshot.lastContextUsage);
         // §3.1：同步服务端队列策略到队列 store（切会话时初始化策略选择器）
@@ -189,7 +191,9 @@ export const useSessionStore = defineStore("session", () => {
           !!snapshot.plan &&
           (snapshot.plan.status === "running" || snapshot.plan.status === "pending");
         if (planRunning) startResumePolling(id);
-        if (planRunning || snapshot.hasPendingInterrupt || snapshot.isRunning) {
+        // #259：查询失败时无条件重建 WS（保守判定可能有挂起中断/在途运行），
+        // 绝不能因三个降级的 false 就跳过 resumeWS → 界面假空闲、后台 agent 无人接管。
+        if (snapshot.queryFailed || planRunning || snapshot.hasPendingInterrupt || snapshot.isRunning) {
           // 问题7/§4.7/§S1/§L7：重建 WS 连接订阅后续流式事件与挂起中断补发
           try {
             await agent.resumeWS(id);

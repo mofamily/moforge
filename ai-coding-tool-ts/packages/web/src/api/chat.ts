@@ -97,6 +97,13 @@ export function createChatWS(sessionId: string): {
   let reconnectAttempts = 0;
   const MAX_RECONNECT = 5;
   const RECONNECT_DELAY = 1500;
+  // #265（二次审查 P2-4）：抖动连接（连上几秒即断）每次 connected 都清零 → 重试预算永不耗尽，
+  // 界面长期停在 reconnecting。改为「稳定连接才清零」+ 指数退避 + 总退避时长上限。
+  const STABLE_CONNECT_MS = 5000;        // 连上后存活超过 5s 才算真正恢复
+  const MAX_RECONNECT_DELAY = 15000;     // 单次退避封顶 15s
+  const MAX_TOTAL_RECONNECT_MS = 60000;  // 累计退避超过 60s 判失败
+  let reconnectTotalMs = 0;
+  let stableTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
@@ -107,6 +114,11 @@ export function createChatWS(sessionId: string): {
       resolveReady = resolve;
       rejectReady = reject;
     });
+    // #257（二次审查 P1）：每次重连都会 makeReady() 生成新一代 Promise，
+    // 上层只 await 过第一代（withTimeout 挂了 catch）；最后一代在重连耗尽时被 reject，
+    // 没有任何消费者 → 浏览器 Unhandled Promise Rejection（Electron 下可致命）。
+    // 这里挂一个 no-op catch 吸收「无人消费的 reject」，不改变外部 await 的行为。
+    void wsReady.catch(() => undefined);
   }
 
 /**
@@ -129,6 +141,14 @@ export function createChatWS(sessionId: string): {
         return;
       }
       if (msg.type === "connected") {
+        // #252 + #265：只有「稳定存活 STABLE_CONNECT_MS」才清零预算。
+        // 抖动连接在该定时器触发前就 close → close 处理器取消定时器、预算保留，最终能判失败。
+        if (stableTimer) clearTimeout(stableTimer);
+        stableTimer = setTimeout(() => {
+          reconnectAttempts = 0;
+          reconnectTotalMs = 0;
+          stableTimer = null;
+        }, STABLE_CONNECT_MS);
         resolveReady();
       }
       handlers.forEach((h) => h(msg));
@@ -144,17 +164,28 @@ export function createChatWS(sessionId: string): {
 
     socket.addEventListener("close", () => {
       if (closedByUser) {
-        // 用户主动关闭：不再重连，通知上层兜底清理
-        handlers.forEach((h) => h({ type: "close" } as WSMessage));
+        // #245（扫描 P0-5）：主动关闭**不发 close 事件**。
+        // 旧实现无论 done/task_pause/cancel 后的主动 close，都广播 {type:"close"}，
+        // 上层 useAgent 的 close 分支据此调 convergeDeadRun → 把「已暂停/已完成」覆盖成
+        // 「连接已断开 + 任务结束」的红色错误（用户看到正常暂停却冒出断连报错）。
+        // 主动关闭的终态分支（done/pause/cancel/error）已各自完成全部收敛，无需再广播；
+        // 真正需要兜底收敛的是「意外断连」——仍走下方重连/close 路径。
         return;
       }
-      // 意外断开：尝试自动重连（#113）
-      if (reconnectAttempts < MAX_RECONNECT) {
+      // 意外断开：抖动连接未达稳定阈值，取消其「清零预算」定时器（#265）。
+      if (stableTimer) { clearTimeout(stableTimer); stableTimer = null; }
+      // 指数退避 + 总时长上限：既能快速恢复偶发瞬断，又能对持续抖动/不可达收敛。
+      const delay = Math.min(RECONNECT_DELAY * 2 ** reconnectAttempts, MAX_RECONNECT_DELAY);
+      if (reconnectAttempts < MAX_RECONNECT && reconnectTotalMs + delay <= MAX_TOTAL_RECONNECT_MS) {
         reconnectAttempts++;
+        reconnectTotalMs += delay;
         handlers.forEach((h) =>
           h({ type: "reconnecting", attempt: reconnectAttempts } as WSMessage),
         );
-        reconnectTimer = setTimeout(connect, RECONNECT_DELAY);
+        // #272（三轮审查 P2）：调度前先清旧 timer——陈旧 socket 的延迟 close 事件若在新 socket
+        // connected 之后才到，会二次调度 connect 并覆盖句柄，导致旧 timer 无法被 close() 清理。
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        reconnectTimer = setTimeout(connect, delay);
       } else {
         rejectReady(new Error("WebSocket 连接已断开，重连失败"));
         handlers.forEach((h) => h({ type: "close" } as WSMessage));
@@ -207,6 +238,7 @@ export function createChatWS(sessionId: string): {
  */
   function close() {
     closedByUser = true;
+    if (stableTimer) { clearTimeout(stableTimer); stableTimer = null; }
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;

@@ -5,6 +5,8 @@ declare global {
   interface Window {
     mofangDesktop?: {
       isDesktop: boolean;
+      /** #242：首屏挂载完成，通知主进程显示窗口（消除冷启动空白窗）。 */
+      appReady(): void;
       /** 原生目录选择对话框，取消返回 null。 */
       pickDirectory(): Promise<string | null>;
       /** #220：弹 OS 系统通知；onlyWhenBackground 的焦点判定在主进程，点击通知导航到 sessionId。 */
@@ -13,6 +15,12 @@ declare global {
       onNavigateSession(cb: (sessionId: string) => void): void;
       /** 应用版本号。 */
       getAppVersion(): Promise<string>;
+      /** 桌面三态主题当前状态；effective 是系统/显式选择最终映射。 */
+      getThemeState(): Promise<{ source: "dark" | "light" | "system"; effective: "dark" | "light" }>;
+      /** 将 dark/light/system 选择同步到主进程 nativeTheme。 */
+      setTheme(source: "dark" | "light" | "system"): Promise<{ source: "dark" | "light" | "system"; effective: "dark" | "light" }>;
+      /** 主进程主题变化（含系统偏好变化）；返回取消订阅函数。 */
+      onThemeChanged(cb: (state: { source: "dark" | "light" | "system"; effective: "dark" | "light" }) => void): () => void;
       /** 桌宠：读取开关状态（设置页）。 */
       petGetState(): Promise<{ enabled: boolean; visible: boolean }>;
       /** 桌宠：总开关（开启按 visible 决定是否立即出现；关闭即销毁窗口）。 */

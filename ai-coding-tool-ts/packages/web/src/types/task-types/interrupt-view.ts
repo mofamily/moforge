@@ -48,7 +48,7 @@ export interface InterruptView {
    */
   allowRemember?: boolean;
   /** 批量问卷（F1）：多题向导，仅 kind="batch" 时存在 */
-  questions?: Array<{ qid: string; kind: "choice" | "input"; question: string; options?: { id: string; label: string }[]; allowCustom?: boolean; supplement?: boolean; placeholder?: string }>;
+  questions?: Array<{ qid: string; kind: "choice" | "input"; question: string; multiple?: boolean; options?: { id: string; label: string }[]; allowCustom?: boolean; supplement?: boolean; placeholder?: string }>;
   /** 批量题数 */
   total?: number;
 }
