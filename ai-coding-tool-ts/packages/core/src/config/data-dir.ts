@@ -24,8 +24,12 @@ export const LEGACY_DATA_DIR_NAME = ".ai-coding-tool";
  * 空壳会被误判为「新目录已启用」而劫持数据目录（config.json/sessions.db 仍在旧目录）
  * → 重启后配置/历史看似全丢。现以「是否持有 config.json / sessions.db」判定新目录是否启用。
  */
-export function resolveDataDir(): string {
-  const home = os.homedir();
+export function resolveDataDir(
+  home: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const override = env.MOFANG_DATA_DIR?.trim();
+  if (override) return path.resolve(override);
   const next = path.join(home, DATA_DIR_NAME);
   const legacy = path.join(home, LEGACY_DATA_DIR_NAME);
   const holdsData = (dir: string): boolean => {
