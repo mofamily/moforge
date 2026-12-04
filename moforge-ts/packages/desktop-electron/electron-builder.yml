@@ -1,0 +1,30 @@
+# 创建时间：2026-11-10 01:46:55 · #216 electron-builder 配置：NSIS x64，staging 目录打包
+# asar:false —— 原生模块多（better-sqlite3/tree-sitter/@zvec/zvec），避免 .node 与数据文件路径问题
+appId: com.moforge.desktop
+productName: 墨坊
+directories:
+  app: .stage
+  output: release
+files:
+  - "**/*"
+asar: false
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: resources/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 墨坊
+  artifactName: "墨坊-Setup-${version}.${ext}"
+# 发布地址预留：仅用于构建时生成 latest.yml 与内嵌 app-update.yml；
+# 运行期实际检查地址由 ~/.moforge/desktop-update.json 的 feedUrl 决定（当前留空=跳过）。
+# 正式发版时把 url 换成真实托管目录（需上传 latest.yml + 安装包 + .blockmap）。
+publish:
+  provider: generic
+  url: "https://updates.example.com/moforge/"

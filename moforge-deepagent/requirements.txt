@@ -1,0 +1,18 @@
+# moforge-deepagent — Python (LangChain deepagents) backend
+# 依赖安装（由你本地执行，AI 不会替你跑 install）：
+#   python -m venv .venv && .venv\Scripts\activate   (Windows)
+#   pip install -r requirements.txt
+#
+# 说明：deepagents 仍在快速迭代，版本号以 PyPI 实际为准。
+# 安装后请用 `pip show deepagents` 确认版本，并对照
+# https://docs.langchain.com/oss/python/deepagents/overview 核对 API。
+
+deepagents>=0.1.0
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-openai>=0.2.0
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.6.0
+pydantic-settings>=2.2.0
+python-dotenv>=1.0.0

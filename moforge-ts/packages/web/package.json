@@ -1,0 +1,47 @@
+{
+  "name": "@moforge/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "npm run build:core",
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:client": "vite --port 1421 --host 0.0.0.0",
+    "dev:server": "tsx server/src/index.ts",
+    "build": "npm run build:core && npm run build:client && npm run build:server",
+    "build:client": "vite build",
+    "build:server": "cd server && npx tsc",
+    "test:family": "node --import ./server/test/kernel-loader.mjs --test \"server/test/*.test.mjs\"",
+    "build:core": "pnpm --filter @moforge/core run build",
+    "preview": "vite preview",
+    "start": "node server/dist/index.js"
+  },
+  "dependencies": {
+    "@moforge/core": "workspace:*",
+    "@mofamily/kernel": "file:../../../../../../../../15_mofamily/mokernel",
+    "@element-plus/icons-vue": "^2.3.1",
+    "cors": "^2.8.5",
+    "element-plus": "^2.7.8",
+    "express": "^4.18.2",
+    "monaco-editor": "^0.52.0",
+    "pinia": "^2.1.7",
+    "vue": "^3.4.0",
+    "ws": "^8.16.0",
+    "docx-preview": "^0.3.0",
+    "x-data-spreadsheet": "^1.1.9",
+    "markdown-it": "^15.0.2",
+    "github-markdown-css": "^5.9.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/ws": "^8.5.10",
+    "@vitejs/plugin-vue": "^5.0.0",
+    "concurrently": "^9.0.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.0",
+    "unplugin-auto-import": "^0.18.2",
+    "unplugin-vue-components": "^0.27.4",
+    "vite": "^5.4.0"
+  }
+}

@@ -1,0 +1,13 @@
+server:
+    port: 3002
+
+spring:
+    application:
+        name: moforge-web
+    web:
+        resources:
+            static-locations: classpath:/static/
+
+logging:
+    level:
+        com.moforge: DEBUG

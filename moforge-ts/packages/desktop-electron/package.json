@@ -1,0 +1,49 @@
+{
+  "name": "@moforge/desktop-electron",
+  "version": "0.1.0",
+  "private": true,
+  "description": "墨坊 - Electron 桌面应用（element 套复用 web V3，naive 套预留）",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "predev": "pnpm run build:core && pnpm run build:main",
+    "dev": "concurrently -k -n server,element,electron -c blue,green,yellow \"pnpm run dev:server\" \"pnpm run dev:element\" \"pnpm run dev:electron\"",
+    "dev:server": "cross-env PORT=3101 pnpm --filter @moforge/web run dev:server",
+    "dev:element": "vite --config element/vite.config.ts",
+    "dev:electron": "node scripts/dev-electron.mjs",
+    "build:core": "pnpm --filter @moforge/core run build",
+    "build:server": "pnpm --filter @moforge/web run build:server",
+    "build:element": "vite build --config element/vite.config.ts",
+    "build:main": "tsc -p tsconfig.electron.json && node -e \"require('fs').writeFileSync('dist-electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2))\"",
+    "test:theme": "node --test \"test/*.test.mjs\"",
+    "build": "pnpm run build:core && pnpm run build:server && pnpm run build:element && pnpm run build:main",
+    "start": "electron .",
+    "dist": "pnpm run build && node scripts/stage.mjs && electron-builder --config electron-builder.yml"
+  },
+  "dependencies": {
+    "@moforge/core": "workspace:*",
+    "@element-plus/icons-vue": "^2.3.1",
+    "dayjs": "^1.11.13",
+    "docx-preview": "^0.3.0",
+    "electron-updater": "^6.3.0",
+    "element-plus": "^2.7.8",
+    "github-markdown-css": "^5.9.0",
+    "markdown-it": "^15.0.2",
+    "monaco-editor": "^0.52.0",
+    "pinia": "^2.1.7",
+    "vue": "^3.4.0",
+    "x-data-spreadsheet": "^1.1.9"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^3.6.0",
+    "@types/node": "^22.0.0",
+    "@vitejs/plugin-vue": "^5.0.0",
+    "concurrently": "^9.0.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.5.0",
+    "unplugin-auto-import": "^0.18.2",
+    "unplugin-vue-components": "^0.27.4",
+    "vite": "^5.4.0"
+  }
+}

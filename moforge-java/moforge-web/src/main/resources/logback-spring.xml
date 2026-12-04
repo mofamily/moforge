@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml" />
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml" />
+
+    <!-- 运行日志面板：把 com.moforge 的日志经 WebSocket 推送到前端 LogPanel -->
+    <appender name="WS_LOG" class="com.moforge.web.log.WebSocketLogAppender">
+        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+            <level>DEBUG</level>
+        </filter>
+    </appender>
+
+    <root level="DEBUG">
+        <appender-ref ref="CONSOLE" />
+    </root>
+
+    <!-- 仅 com.moforge 包日志进入运行日志面板（避免 Spring/Tomcat 噪音淹没 agent 执行日志）；
+         additivity=true 保证同时照常输出到控制台 -->
+    <logger name="com.moforge" level="DEBUG" additivity="true">
+        <appender-ref ref="WS_LOG" />
+    </logger>
+</configuration>

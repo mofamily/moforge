@@ -1,4 +1,4 @@
-# AI Coding Tool (AI 编程助手)
+# 墨坊 MoForge (AI 编程助手)
 
 一个类 Claude Code 的 AI 编程助手工具，支持 CLI 终端交互，最终目标封装为 Windows .exe 桌面应用。
 
@@ -43,8 +43,8 @@
 
 | 实现 | 语言 | CLI框架 | 桌面框架 | 目录 |
 |------|------|---------|----------|------|
-| 方案 A | TypeScript + Vue 3 | Ink (React TUI) | Tauri 2.x | `ai-coding-tool-ts/` |
-| 方案 B | Java 17 | JLine3 + Picocli | JavaFX | `ai-coding-tool-java/` |
+| 方案 A | TypeScript + Vue 3 | Ink (React TUI) | Tauri 2.x | `moforge-ts/` |
+| 方案 B | Java 17 | JLine3 + Picocli | JavaFX | `moforge-java/` |
 
 ## 目录结构
 
@@ -53,7 +53,7 @@
 ├── README.md                     # 项目说明（本文件）
 ├── 设计文档/                      # 需求与技术设计文档
 │   ├── design-conventions.md     # 设计文档编写规范
-│   └── ai-coding-tool/           # 本期功能设计
+│   └── moforge/           # 本期功能设计
 │       ├── requirements.md       # 需求文档（EARS 规范）
 │       └── design.md             # 技术设计文档
 ├── 学习文档/                      # 技术学习资料
@@ -74,7 +74,7 @@
 ├── .monkeycode/                  # AI 平台元数据
 │   ├── MEMORY.md                 # 用户指令记忆
 │   └── specs/                    # 历史需求规格
-├── ai-coding-tool-ts/            # TypeScript 实现
+├── moforge-ts/            # TypeScript 实现
 │   ├── packages/
 │   │   ├── core/                 # Agent 核心引擎
 │   │   │   ├── src/
@@ -98,16 +98,16 @@
 │   │       ├── server/           # Express + WebSocket 服务端
 │   │       └── src/              # Vue 3 前端 (10 组件, 复用 desktop)
 │   └── start.sh                  # 启动脚本
-└── ai-coding-tool-java/          # Java 实现
-    ├── ai-tool-core/             # Agent 核心引擎 (AgentLoop/Tools/LLM/Security/Session/MCP)
-    ├── ai-tool-cli/              # CLI 终端界面 (JLine3 + Picocli)
-    ├── ai-tool-desktop/          # JavaFX 桌面应用 (AgentService→AgentLoopImpl 已接通)
+└── moforge-java/          # Java 实现
+    ├── moforge-core/             # Agent 核心引擎 (AgentLoop/Tools/LLM/Security/Session/MCP)
+    ├── moforge-cli/              # CLI 终端界面 (JLine3 + Picocli)
+    ├── moforge-desktop/          # JavaFX 桌面应用 (AgentService→AgentLoopImpl 已接通)
     │   └── src/main/java/com/aitool/desktop/
-    │       ├── AIToolDesktopApp.java
+    │       ├── MoForgeDesktopApp.java
     │       ├── MainWindow.java
     │       ├── component/        # UI 组件 (ChatPanel/CodeBlock/SidebarPanel 等)
     │       └── service/          # AgentService 桥接层
-    ├── ai-tool-web/              # Spring Boot 浏览器版 (后端空壳, Agent 待接通)
+    ├── moforge-web/              # Spring Boot 浏览器版 (后端空壳, Agent 待接通)
     └── start.sh                  # 启动脚本
 ```
 
@@ -154,7 +154,7 @@ ollama list
 
 ```bash
 # 安装依赖
-cd ai-coding-tool-ts
+cd moforge-ts
 npm install
 
 # 方式一：使用云端 API Key
@@ -172,7 +172,7 @@ npx tsx packages/cli/src/index.ts chat -p ollama -m qwen2.5:7b -k ollama
 ### 启动桌面应用 (Web 预览)
 
 ```bash
-cd ai-coding-tool-ts
+cd moforge-ts
 
 # 构建核心模块
 npm run build:core
@@ -191,7 +191,7 @@ npm run build:desktop
 
 ```bash
 # 编译项目
-cd ai-coding-tool-java
+cd moforge-java
 mvn compile
 
 # 方式一：使用云端 API Key
@@ -202,7 +202,7 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxx
 ./start.sh -p ollama -m qwen2.5:7b
 
 # 或直接使用 Maven
-mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.args="-p deepseek"
+mvn exec:java -pl moforge-cli -Dexec.mainClass=com.moforge.cli.MoForgeCLI -Dexec.args="-p deepseek"
 ```
 
 ### 对话命令
@@ -220,7 +220,7 @@ mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.a
 工具支持在配置文件中预定义多个模型（云端或本地），运行时通过命令切换：
 
 ```json
-// ~/.ai-coding-tool/config.json
+// ~/.moforge/config.json
 {
   "activeProvider": "ollama-qwen",
   "providers": {
@@ -257,8 +257,8 @@ mvn exec:java -pl ai-tool-cli -Dexec.mainClass=com.aitool.cli.AIToolCLI -Dexec.a
 
 ## 文档
 
-- **需求文档**：[设计文档/ai-coding-tool/requirements.md](设计文档/ai-coding-tool/requirements.md)
-- **技术设计**：[设计文档/ai-coding-tool/design.md](设计文档/ai-coding-tool/design.md)
+- **需求文档**：[设计文档/moforge/requirements.md](设计文档/moforge/requirements.md)
+- **技术设计**：[设计文档/moforge/design.md](设计文档/moforge/design.md)
 - **设计规范**：[设计文档/design-conventions.md](设计文档/design-conventions.md)
 - **学习指南**：[学习文档/learning-guide.md](学习文档/learning-guide.md)
 - **功能汇总**：[开发汇总/功能汇总.md](开发汇总/功能汇总.md)

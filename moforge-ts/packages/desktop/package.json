@@ -1,0 +1,34 @@
+{
+  "name": "@moforge/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "墨坊 - Tauri 桌面应用 (Vue 3)",
+  "type": "module",
+  "scripts": {
+    "predev": "pnpm run build:core",
+    "dev": "concurrently \"pnpm run dev:server\" \"vite\"",
+    "dev:server": "pnpm --filter @moforge/web run dev:server",
+    "build:core": "pnpm --filter @moforge/core run build",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@moforge/core": "workspace:*",
+    "pinia": "^2.1.7",
+    "vue": "^3.4.0",
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/plugin-fs": "^2.0.0",
+    "@tauri-apps/plugin-shell": "^2.0.0",
+    "@tauri-apps/plugin-notification": "^2.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "@vitejs/plugin-vue": "^5.0.0",
+    "concurrently": "^8.2.2",
+    "typescript": "^5.5.0",
+    "vite": "^5.4.0",
+    "vue-tsc": "^2.0.0"
+  }
+}

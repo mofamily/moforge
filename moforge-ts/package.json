@@ -1,0 +1,40 @@
+{
+  "name": "moforge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "墨坊 - TypeScript 实现（本地 AI 编程工坊，后续封装 Tauri 桌面应用）",
+  "scripts": {
+    "dev": "pnpm --filter @moforge/cli run dev",
+    "dev:desktop": "pnpm --filter @moforge/desktop run dev",
+    "dev:desktop-electron": "pnpm --filter @moforge/desktop-electron run dev",
+    "dev:web": "pnpm --filter @moforge/web run dev",
+    "dev:web:doc": "concurrently -n web,docs -c blue,green \"pnpm --filter @moforge/web run dev\" \"cd ../docs && pnpm exec vitepress dev --port 5173\"",
+    "dev:docs": "cd ../docs && pnpm exec vitepress dev --port 5173",
+    "dev:web:server": "cd packages/web/server && npx tsx src/index.ts",
+    "build": "pnpm --filter @moforge/core run build && pnpm --filter @moforge/cli run build",
+    "build:all": "pnpm --filter @moforge/core run build && pnpm --filter @moforge/cli run build && pnpm --filter @moforge/desktop run build && pnpm --filter @moforge/web run build",
+    "build:core": "pnpm --filter @moforge/core run build",
+    "build:desktop": "pnpm --filter @moforge/core run build && pnpm --filter @moforge/desktop run build",
+    "build:desktop-electron": "pnpm --filter @moforge/desktop-electron run build",
+    "dist:desktop": "pnpm --filter @moforge/desktop-electron run dist",
+    "build:web": "pnpm --filter @moforge/core run build && pnpm --filter @moforge/web run build",
+    "test": "pnpm --filter @moforge/core run test",
+    "format": "prettier --write \"packages/**/*.{ts,tsx,vue,js,json}\"",
+    "format:check": "prettier --check \"packages/**/*.{ts,tsx,vue,js,json}\"",
+    "lint": "eslint \"packages/**/*.{ts,tsx,vue}\"",
+    "lint:fix": "eslint \"packages/**/*.{ts,tsx,vue}\" --fix"
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3",
+    "eslint": "^9.9.0",
+    "@eslint/js": "^9.9.0",
+    "typescript-eslint": "^8.0.0",
+    "eslint-plugin-vue": "^9.28.0",
+    "vue-eslint-parser": "^9.4.3",
+    "typescript": "^5.5.0",
+    "concurrently": "^9.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
