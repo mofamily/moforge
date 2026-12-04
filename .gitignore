@@ -4,16 +4,16 @@
 .gradle/
 .idea/
 
-ai-coding-tool-ts/packages/web/vite.config.mjs.timestamp-*.mjs
+moforge-ts/packages/web/vite.config.mjs.timestamp-*.mjs
 
 # ===== WorkBuddy 输出缓存 =====
 .workbuddy/outputs/
 
 # ===== 子目录误建的 WorkBuddy 数据（早期 cwd 判断错误的历史遗留）=====
-ai-coding-tool-ts/.workbuddy/
+moforge-ts/.workbuddy/
 
 # ===== Agent 运行时任务工作区（本地生成，不入库）=====
-ai-coding-tool-ts/workspace/
+moforge-ts/workspace/
 
 # ===== 一次性改造脚本与产物（临时文件，不入库）=====
 _backup_*/
