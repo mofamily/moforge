@@ -5,13 +5,17 @@
            不属于全局设置；此前在此展示造成「设置里能改工作目录」的误解。 -->
 
       <SettingRow title="本地存储路径" desc="包含配置、消息历史、Agent 任务快照与变更日志，不上云">
-        <input class="path-input" value="~/.moforge" readonly />
+        <input class="path-input" :value="dataDir || '读取中…'" readonly />
       </SettingRow>
+      <SettingRow title="更换数据目录" desc="选择新位置后备份并复制全部数据，重启成功后才清理原目录">
+        <button class="change-btn" :disabled="!dataDir || envOverride" @click="handleChangeDir">选择新目录…</button>
+      </SettingRow>
+      <div v-if="envOverride" class="path-warn">当前由环境变量 MOFORGE_DATA_DIR 接管，更换目录前请先取消该环境变量。</div>
     </SettingCard>
 
     <SettingCard
       title="数据库明细"
-      desc="只读查看 ~/.moforge/sessions.db 的表与行数；删除会话前后刷新即可确认对应数据确实已清除"
+      desc="只读查看当前数据目录下 sessions.db 的表与行数；删除会话前后刷新即可确认对应数据确实已清除"
     >
       <DbViewer />
     </SettingCard>
@@ -21,17 +25,103 @@
         <button class="danger-btn" @click="handleClearLocalStorage">清空缓存</button>
       </SettingRow>
     </SettingCard>
+
+    <DataDirMigrationDialog
+      :state="migration.state"
+      @retry="migration.retry(lastParams)"
+      @rollback="migration.rollback"
+      @cancel="migration.reset"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
+import { onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useProjectStore } from "../stores/project";
+import { useDataDirMigration, type MigrationParams } from "../composables/useDataDirMigration";
+import DataDirMigrationDialog from "./DataDirMigrationDialog.vue";
 import SettingCard from "./SettingCard.vue";
 import SettingRow from "./SettingRow.vue";
 import DbViewer from "./DbViewer.vue";
 
 const projectStore = useProjectStore();
+const dataDir = ref("");
+const envOverride = ref(false);
+const lastParams = ref<MigrationParams | null>(null);
+const migration = useDataDirMigration();
+
+onMounted(async () => {
+  try {
+    const res = await fetch("/api/setup/status");
+    if (!res.ok) return;
+    const data = (await res.json()) as { dataDir?: string; envOverride?: boolean };
+    dataDir.value = data.dataDir || "";
+    envOverride.value = data.envOverride === true;
+  } catch {
+    /* 状态读取失败时保留空值，按钮保持禁用 */
+  }
+});
+
+const DESKTOP_STEP_LABELS = [
+  "",
+  "第 1/5 步：正在备份原目录…",
+  "第 2/5 步：正在复制数据到新目录…",
+  "第 3/5 步：正在更新配置…",
+  "第 4/5 步：正在重启软件…",
+  "第 5/5 步：重启后清理原目录…",
+];
+
+async function handleChangeDir(): Promise<void> {
+  try {
+    // 桌面端：主进程先停后端再搬库，避免 Windows 下SQLite 句柄占用（v3 §14.4）
+    const bridge = window.moforgeDesktop;
+    const picked = bridge?.isDesktop
+      ? await bridge.pickDirectory()
+      : ((await (await fetch("/api/system/pick-directory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        })).json()) as { path: string | null }).path;
+    if (!picked) return;
+    await ElMessageBox.confirm(
+      `将把 ${dataDir.value} 的全部数据迁移到：\n${picked}\n\n迁移前自动备份，复制完成后切配置并重启；只有重启成功后才会清理原目录。`,
+      "更换数据目录",
+      { confirmButtonText: "开始迁移", cancelButtonText: "取消", type: "warning" },
+    );
+
+    if (bridge?.isDesktop) {
+      const s = migration.state;
+      s.locked = true;
+      s.status = "running";
+      s.error = "";
+      s.step = 0;
+      const off = bridge.onMigrationProgress((step) => {
+        s.step = step;
+        s.label = DESKTOP_STEP_LABELS[step] || "";
+      });
+      try {
+        const result = await bridge.migrateDataDir({ sourcePath: dataDir.value, root: picked, perUser: true });
+        if (!result.ok) throw new Error(result.error || "迁移失败");
+        s.step = 5;
+        s.label = DESKTOP_STEP_LABELS[5];
+        s.status = "done";
+      } catch (error) {
+        s.status = "error";
+        s.error = String(error);
+      } finally {
+        off();
+      }
+      return;
+    }
+
+    lastParams.value = { sourcePath: dataDir.value, mode: "custom", root: picked, perUser: true };
+    await migration.start(lastParams.value);
+  } catch (error) {
+    if (error === "cancel" || (error instanceof Error && error.message === "cancel")) return;
+    ElMessage.error(`发起迁移失败：${String(error)}`);
+  }
+}
 
 async function handleClearLocalStorage() {
   try {
@@ -66,6 +156,10 @@ async function handleClearLocalStorage() {
   font-family: var(--font-mono, monospace);
   outline: none;
 }
+
+.change-btn { height: 34px; padding: 0 16px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-primary); cursor: pointer; font-size: 13px; }
+.change-btn:disabled { opacity: .5; cursor: not-allowed; }
+.path-warn { margin-top: 8px; color: var(--danger); font-size: 12px; line-height: 1.6; }
 
 .danger-btn {
   height: 34px;

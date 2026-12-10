@@ -9,12 +9,19 @@ declare global {
       appReady(): void;
       /** 原生目录选择对话框，取消返回 null。 */
       pickDirectory(): Promise<string | null>;
+      /** v3：数据目录迁移（主进程执行，前端只显示进度）。 */
+      migrateDataDir(params: { sourcePath: string; root: string; perUser: boolean }): Promise<{ ok: boolean; error?: string }>;
+      /** 迁移步骤 1~4；返回取消订阅函数。 */
+      onMigrationProgress(cb: (step: number) => void): () => void;
       /** #220：弹 OS 系统通知；onlyWhenBackground 的焦点判定在主进程，点击通知导航到 sessionId。 */
       notify(payload: { title: string; body: string; sessionId: string; onlyWhenBackground: boolean }): void;
       /** #220：注册「点击 OS 通知」回调（主进程经 IPC 通知前端导航到对应会话）。 */
       onNavigateSession(cb: (sessionId: string) => void): void;
       /** 应用版本号。 */
       getAppVersion(): Promise<string>;
+      /** #283 关窗行为：默认缩托盘；false = 点 × 真正退出整个软件。 */
+      getCloseBehavior(): Promise<{ closeToTray: boolean }>;
+      setCloseBehavior(closeToTray: boolean): Promise<{ closeToTray: boolean }>;
       /** 桌面三态主题当前状态；effective 是系统/显式选择最终映射。 */
       getThemeState(): Promise<{ source: "dark" | "light" | "system"; effective: "dark" | "light" }>;
       /** 将 dark/light/system 选择同步到主进程 nativeTheme。 */

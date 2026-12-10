@@ -335,6 +335,8 @@ export function loadConfig(): typeof defaultConfig {
   }
   const merged: typeof defaultConfig = { ...defaultConfig, ...stored };
   merged.providers = mergeProviders(defaultConfig.providers, stored.providers);
+  // #289 修正：旧版曾把受信任目录做成全局 config.trustedDirs，已改为工作空间级 DB 存储，清理残留字段。
+  delete (merged as any).trustedDirs;
   // #51：activeProvider 悬空（指向不存在或已被归位替换的 id）时回退第一个 Provider，
   // 避免前端 fetchModels(activeProvider) 直接 404
   if (!merged.providers.some((p: any) => p && p.id === merged.activeProvider)) {
@@ -542,6 +544,7 @@ configRouter.put("/", (req, res) => {
   // #51/#99：落盘前重跑内置合并（含 unknown-* 归位）；base=磁盘真实密钥作为掩码回退基线，
   // 即使前端把脱敏掩码原样回传，也不会覆盖磁盘上已持久化的真实 key。
   merged.providers = mergeProviders(defaultConfig.providers, merged.providers, disk.providers);
+  delete (merged as any).trustedDirs;
   // D-14（墨桥手册，2026-11-28 家族审查实锤）：墨桥等外部工具按家族约定写入
   // mobridge* 前缀的 provider（家族命名空间）。前端内存快照若早于外部写入——
   // 「普通保存」的请求体里就没有它们，整体回写会把外部条目抹掉（用户实锤：

@@ -26,19 +26,21 @@ interface ReadyMessage {
  * 开发/本地生产态用系统 node fork（Node ABI，无需 rebuild）。
  */
 export function startServer(opts: StartOptions): Promise<ServerHandle> {
+  // v3：统一走薄入口，由它读 bootstrap / 继承已注入的 MOFORGE_DATA_DIR 后再加载主服务。
   const entry = opts.packaged
-    ? path.join(opts.appPath, "server", "index.js")
-    : path.resolve(__dirname, "..", "..", "web", "server", "dist", "index.js");
+    ? path.join(opts.appPath, "server", "bootstrap-entry.js")
+    : path.resolve(__dirname, "..", "..", "web", "server", "dist", "bootstrap-entry.js");
   const env = {
     ...process.env,
     PORT: "0",
     HOST: "127.0.0.1",
     MOFORGE_STATIC_DIR: opts.staticDir,
     AI_TOOL_STATIC_DIR: opts.staticDir, // 旧名兼容：防旧 server dist 未重建时收不到静态目录
-    // 自定义数据目录是隔离运行；不得让它覆盖家人的真实 registry 分片。
-    MOFORGE_REGISTRY: (process.env.MOFORGE_DATA_DIR ?? process.env.MOFANG_DATA_DIR)
-      ? "0"
-      : (process.env.MOFORGE_REGISTRY ?? process.env.MOFANG_REGISTRY ?? "1"),
+    // v3 §6：自定义数据目录是正常场景，不再据此关闭 registry；
+    // 隔离测试必须显式设 MOFORGE_ISOLATED=1 才会关闭，避免污染家人分片。
+    MOFORGE_REGISTRY: process.env.MOFORGE_REGISTRY
+      ?? process.env.MOFANG_REGISTRY
+      ?? (process.env.MOFORGE_ISOLATED === "1" ? "0" : "1"),
   };
 
   return new Promise<ServerHandle>((resolve, reject) => {

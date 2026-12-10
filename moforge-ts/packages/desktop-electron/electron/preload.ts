@@ -7,6 +7,15 @@ contextBridge.exposeInMainWorld("moforgeDesktop", {
   appReady: (): void => ipcRenderer.send("desktop:app-ready"),
   /** 原生目录选择对话框，取消返回 null。 */
   pickDirectory: (): Promise<string | null> => ipcRenderer.invoke("desktop:pick-directory"),
+  /** v3 §14.4：数据目录迁移（主进程执行，前端只显示进度）。 */
+  migrateDataDir: (params: { sourcePath: string; root: string; perUser: boolean }): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke("desktop:migrate-data-dir", params),
+  /** 迁移步骤 1~4 由主进程推送；第 5 步由 app.relaunch 完成。 */
+  onMigrationProgress: (cb: (step: number) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, step: number): void => cb(step);
+    ipcRenderer.on("desktop:migration-progress", listener);
+    return () => ipcRenderer.removeListener("desktop:migration-progress", listener);
+  },
   /** #220 系统通知：标题/正文/会话 id/是否仅后台，主进程按前台状态决定是否弹 OS 通知。 */
   notify: (payload: { title: string; body: string; sessionId: string; onlyWhenBackground: boolean }): void =>
     ipcRenderer.send("desktop:notify", payload),
@@ -16,6 +25,10 @@ contextBridge.exposeInMainWorld("moforgeDesktop", {
   },
   /** 应用版本号。 */
   getAppVersion: (): Promise<string> => ipcRenderer.invoke("desktop:get-app-version"),
+  /** #283 关窗行为：读取/设置「点 × 缩托盘」（默认 true）；false = 真正退出。 */
+  getCloseBehavior: (): Promise<{ closeToTray: boolean }> => ipcRenderer.invoke("desktop:get-close-behavior"),
+  setCloseBehavior: (closeToTray: boolean): Promise<{ closeToTray: boolean }> =>
+    ipcRenderer.invoke("desktop:set-close-behavior", { closeToTray }),
   /** 三态主题：main 统一控制 nativeTheme，并回传当前生效的 dark/light。 */
   getThemeState: (): Promise<{ source: "dark" | "light" | "system"; effective: "dark" | "light" }> =>
     ipcRenderer.invoke("desktop:theme-get-state"),

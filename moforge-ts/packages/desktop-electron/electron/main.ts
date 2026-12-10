@@ -5,6 +5,8 @@ import path from "node:path";
 import { startServer, type ServerHandle } from "./server-host";
 import { initUpdater, checkForUpdatesInteractive } from "./updater";
 import { loadWindowState, saveWindowState, type WindowState } from "./window-state";
+import { loadWindowBehavior, saveWindowBehavior, type WindowBehavior } from "./window-behavior";
+import { ensureDataDirConfigured, migrateDataDirDesktop, type DesktopMigrationParams } from "./data-dir-config";
 import {
   desktopThemeState,
   loadPersistedTheme,
@@ -157,6 +159,16 @@ function createWindow(): void {
     ).backgroundColor,
     title: "墨坊 MoForge",
     icon: iconPath(),
+    // 标题栏并入应用第一行（对齐墨桥）：隐藏系统标题栏，原生最小化/最大化/关闭
+    // 画在右上角，网页顶部区域（StatusBar / sidebar-brand）延伸到该行。
+    // height 与渲染层顶栏高度对齐；颜色随主题由 applyWindowTheme 同步。
+    titleBarStyle: "hidden",
+    titleBarOverlay: (() => {
+      // 显式映射：Electron 认 color/symbolColor，主题函数返回的是 titleBarOverlayColor，
+      // 直接展开会丢掉 color 导致初始 overlay 用系统默认色（深色主题下闪白条）。
+      const c = windowThemeColors(nativeTheme.shouldUseDarkColors ? "dark" : "light");
+      return { color: c.titleBarOverlayColor, symbolColor: c.symbolColor, height: 40 };
+    })(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -179,13 +191,19 @@ function createWindow(): void {
   ipcMain.once("desktop:app-ready", showOnce);
   setTimeout(showOnce, 3000);
 
-  // 关闭默认缩托盘（agent 后台继续运行），托盘「退出」才真正结束。
+  // #283 关窗行为可配置（~/.moforge/window-behavior.json）：
+  //  closeToTray=true（默认，沿用历史）——缩托盘、agent 后台继续跑，托盘「退出」才真正结束；
+  //  closeToTray=false——点 × 直接真正退出整个软件（桌宠同进程一并清理），符合「关闭就该结束」。
   win.on("close", (e) => {
     if (!win) return;
     saveWindowState(win);
-    if (!isQuitting) {
+    if (isQuitting) return; // 真正的退出路径（before-quit 已置位），放行关闭
+    if (loadWindowBehavior().closeToTray) {
       e.preventDefault();
       win.hide();
+    } else {
+      isQuitting = true;
+      app.quit(); // 触发 before-quit 清理子进程 + 看门狗；本次 close 不再 preventDefault，自然关闭
     }
   });
 
@@ -217,7 +235,18 @@ function applyWindowTheme(): void {
   if (!win || win.isDestroyed()) return;
   const colors = windowThemeColors(currentThemeState().effective);
   win.setBackgroundColor(colors.backgroundColor);
-  // 墨坊用系统默认标题栏（创建时未启用 titleBarOverlay），调 setTitleBarOverlay 会抛错，故只同步背景色。
+  // 标题栏已并入应用首行（titleBarOverlay）：主题切换时同步原生按钮区配色，
+  // 否则深色/浅色切换后按钮区仍是旧色块。Windows 下 setTitleBarOverlay 可用；
+  // 个别平台/版本不支持时静默降级，不影响主题本身。
+  try {
+    win.setTitleBarOverlay({
+      color: colors.titleBarOverlayColor,
+      symbolColor: colors.symbolColor,
+      height: 40,
+    });
+  } catch {
+    /* 平台不支持 overlay 时忽略，窗口背景色已同步 */
+  }
 }
 
 function broadcastTheme(): void {
@@ -288,6 +317,24 @@ function registerIpc(): void {
     });
     return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0];
   });
+  // v3 §14.4：桌面端迁移由主进程执行；必须先停后端，否则 sessions.db 仍被持有。
+  ipcMain.handle("desktop:migrate-data-dir", async (_e, params: DesktopMigrationParams) => {
+    if (server) {
+      server.kill();
+      server = null;
+      // 给子进程一点时间释放 SQLite 句柄（Windows 上必须等真正退出）
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    const result = migrateDataDirDesktop(params, (step) => {
+      win?.webContents.send("desktop:migration-progress", step);
+    });
+    if (result.ok) {
+      isQuitting = true;
+      app.relaunch();
+      setTimeout(() => app.exit(0), 300);
+    }
+    return result;
+  });
   // #220 系统通知：按「仅后台」设置决定前台是否打扰；点击拉起窗口并导航到对应会话
   ipcMain.on("desktop:notify", (_e, payload: { title: string; body: string; sessionId: string; onlyWhenBackground: boolean }) => {
     if (!win) return;
@@ -300,6 +347,15 @@ function registerIpc(): void {
     n.show();
   });
   ipcMain.handle("desktop:get-app-version", () => app.getVersion());
+  // #283 关窗行为：默认缩托盘，设置页可改成「点 × 真正退出」。
+  ipcMain.handle("desktop:get-close-behavior", () => loadWindowBehavior());
+  ipcMain.handle("desktop:set-close-behavior", (_e, behavior: unknown) => {
+    // 入参一律视为不可信：只认显式布尔，缺省/异常回退 true（缩托盘，安全侧）。
+    const raw = behavior as { closeToTray?: unknown } | null | undefined;
+    const next: WindowBehavior = { closeToTray: typeof raw?.closeToTray === "boolean" ? raw.closeToTray : true };
+    saveWindowBehavior(next);
+    return next;
+  });
   ipcMain.handle("desktop:theme-get-state", () => currentThemeState());
   ipcMain.handle("desktop:theme-set", (_event, source: unknown) => {
     const normalized = normalizeThemeSource(source);
@@ -344,6 +400,17 @@ async function bootstrap(): Promise<void> {
   // 首屏前恢复用户三态选择；运行中由 nativeTheme.updated 同步窗口/托盘/渲染层。
   setNativeTheme(loadPersistedTheme(app.getPath("home")));
   nativeTheme.on("updated", onNativeThemeUpdated);
+  // v3 §14.1/§14.4：必须在 createWindow 与 fork 后端之前完成；DEV_URL 分支也覆盖。
+  // 后端子进程继承 process.env，core 的 DATA_DIR 在 import 时固化，晚一步就不生效。
+  try {
+    const dataDir = ensureDataDirConfigured();
+    console.log(`[moforge] 数据目录：${dataDir}`);
+  } catch (err) {
+    dialog.showErrorBox("墨坊启动失败", `数据目录配置失败：${String(err)}`);
+    isQuitting = true;
+    app.quit();
+    return;
+  }
   createWindow();
   createTray();
   registerIpc();

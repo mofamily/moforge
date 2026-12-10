@@ -14,8 +14,60 @@
  */
 
 import { Command } from 'commander';
-import { startChatLoop } from './chat-loop';
-import { type LLMProviderName, brandEnv, configStore } from '@moforge/core';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
+import type { LLMProviderName } from '@moforge/core';
+
+/**
+ * v3 §5.2：CLI 必须在加载 core 之前确定数据目录。
+ * core 的 DATA_DIR 是 import 时求值的模块常量，静态 import 会让引导失效。
+ */
+async function ensureCliDataDir(): Promise<void> {
+  if ((process.env.MOFORGE_DATA_DIR ?? process.env.MOFANG_DATA_DIR)?.trim()) return;
+  const bootstrapFile = path.resolve(__dirname, '..', '..', 'web', 'moforge.data-dir.json');
+  let value: { version: 1; mode: 'home' | 'install' | 'custom'; root?: string; perUser: boolean; createdAt: string } | null = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(bootstrapFile, 'utf8'));
+    if (raw?.version === 1 && ['home', 'install', 'custom'].includes(raw.mode)) value = raw;
+  } catch { /* 未配置 */ }
+
+  if (!value) {
+    const rl = readline.createInterface({ input, output });
+    const answer = (await rl.question('选择数据目录 [1] 用户目录(默认) / [2] 安装目录 runData / [3] 自定义绝对路径：')).trim();
+    rl.close();
+    if (answer === '2') {
+      value = { version: 1, mode: 'install', root: path.join(path.resolve(__dirname, '..', '..', '..'), 'runData'), perUser: true, createdAt: new Date().toISOString() };
+    } else if (answer === '3') {
+      const root = (await (async () => {
+        const r2 = readline.createInterface({ input, output });
+        const p = (await r2.question('请输入绝对路径：')).trim();
+        r2.close();
+        return p;
+      })());
+      if (!path.isAbsolute(root)) throw new Error('必须是绝对路径');
+      value = { version: 1, mode: 'custom', root, perUser: true, createdAt: new Date().toISOString() };
+    } else {
+      value = { version: 1, mode: 'home', perUser: false, createdAt: new Date().toISOString() };
+    }
+    fs.mkdirSync(path.dirname(bootstrapFile), { recursive: true });
+    fs.writeFileSync(bootstrapFile, JSON.stringify(value, null, 2) + '\n', 'utf8');
+  }
+
+  if (value.mode === 'home') {
+    const home = os.homedir();
+    const candidates = ['.moforge', '.mofang', '.ai-coding-tool'].map((n) => path.join(home, n));
+    const hasData = (d: string) => {
+      try { return fs.existsSync(path.join(d, 'config.json')) || fs.existsSync(path.join(d, 'sessions.db')); } catch { return false; }
+    };
+    process.env.MOFORGE_DATA_DIR = candidates.find(hasData) || candidates.find((d) => fs.existsSync(d)) || path.join(home, '.moforge');
+  } else {
+    const root = path.resolve(String(value.root || ''));
+    process.env.MOFORGE_DATA_DIR = value.perUser ? path.join(root, process.env.USERNAME || process.env.USER || 'default') : root;
+  }
+}
 
 const program = new Command();
 
@@ -33,7 +85,11 @@ program
   .option('-b, --base-url <url>', '自定义 API 端点（覆盖预设 baseURL）')
   .option('--rag', '启用 RAG 语义代码搜索和会话记忆')
   .action(async (options) => {
-    // 优先级：命令行参数 > 环境变量 > 配置文件 (~/.moforge/config.json)
+    await ensureCliDataDir();
+    // v3：core 必须在此处才加载（此时 MOFORGE_DATA_DIR 已注入），静态 import 会让引导失效。
+    const { startChatLoop } = await import('./chat-loop');
+    const { brandEnv, configStore } = await import('@moforge/core');
+    // 优先级：命令行参数 > 环境变量 > 配置文件 (数据目录/config.json)
     let providerName = (options.provider || null) as LLMProviderName | null;
     let apiKey = options.key || brandEnv("API_KEY") || null;
     let model = options.model || null;

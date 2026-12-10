@@ -5,16 +5,17 @@
   "type": "module",
   "scripts": {
     "predev": "npm run build:core",
-    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev": "concurrently \"npm run dev:server:managed\" \"npm run dev:client\"",
     "dev:client": "vite --port 1421 --host 0.0.0.0",
     "dev:server": "tsx server/src/index.ts",
+    "dev:server:managed": "node ../../scripts/web-server-launcher.mjs",
     "build": "npm run build:core && npm run build:client && npm run build:server",
     "build:client": "vite build",
     "build:server": "cd server && npx tsc",
     "test:family": "node --import ./server/test/kernel-loader.mjs --test \"server/test/*.test.mjs\"",
     "build:core": "pnpm --filter @moforge/core run build",
     "preview": "vite preview",
-    "start": "node server/dist/index.js"
+    "start": "node server/dist/bootstrap-entry.js"
   },
   "dependencies": {
     "@moforge/core": "workspace:*",

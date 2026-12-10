@@ -57,3 +57,9 @@
 .el-form-item__label {
   color: var(--text-secondary);
 }
+
+/* 数据目录强制弹窗 / 迁移遮罩 z-index 高达 9998/10000，普通 ElMessage 默认层级约 2000，
+ * 会被遮罩压住并被 backdrop-filter 糊掉。引导与迁移相关消息统一用 customClass 抬到遮罩之上。 */
+.moforge-guide-message.el-message {
+  z-index: 10001 !important;
+}
