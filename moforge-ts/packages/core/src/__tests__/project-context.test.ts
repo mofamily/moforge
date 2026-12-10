@@ -97,12 +97,13 @@ describe("ProjectContextManager - loadMofangrc", () => {
 });
 
 describe("ProjectContextManager - listRuleFiles", () => {
-  it("列出当前实现的 4 个规则文件名（含新旧两套品牌名）", async () => {
+  it("列出当前实现的 5 个规则文件名（含新旧两套品牌名）", async () => {
     const dir = makeTmpProject();
     try {
       const files = await new ProjectContextManager(dir).listRuleFiles();
       expect(files.map((f) => f.fileName)).toEqual([
         ".moforgerc",
+        ".mofangrc",
         ".cursorrules",
         ".aitoolrc",
         ".aitoolrules",

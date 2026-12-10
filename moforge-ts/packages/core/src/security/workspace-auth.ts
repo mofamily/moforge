@@ -5,9 +5,13 @@
  * 若要访问工作目录之外的目录，需经用户授权（HITL/interrupt 批准）；一旦批准，将该目录记入
  * 会话级 allowlist，后续同目录访问直接放行。
  *
- * 为兼顾「不破坏既有 HITL 流」的硬约束，本模块提供两种放行通道，二者并存：
+ * 为兼顾「不破坏既有 HITL 流」的硬约束，本模块提供三种放行通道，三者并存：
  *   1) env：MOFORGE_ALLOWED_DIRS（旧 AI_TOOL_ALLOWED_DIRS 兼容；冒号分隔的绝对目录，Windows 亦可）静态放行的额外目录；
- *   2) 运行时：approve(dir) 在用户经 HITL 批准后将目录加入会话 allowlist。
+ *   2) 工作空间：#289 受信任目录（sessions.db 的 workspace_trusted_dirs，按 projectPath 隔离），
+ *      同一工作空间下多个会话共享，跨重启生效；
+ *   3) 运行时：approve(dir) 在用户经 HITL 批准后将目录加入会话 allowlist。
+ *
+ * 三者只放宽「路径边界」这一维：凭据保护、危险命令、dangerous 工具门仍在各自上层独立判定。
  *
  * 越权访问一律 throw，并把「请求的绝对路径」写入错误信息，便于上层向用户展示并走授权流程。
  * 注：与既有 gateToolExecution/interrupt 流的深度集成风险较高，本实现采用「严格绑定工作区
@@ -15,6 +19,8 @@
  */
 import * as path from "path";
 import { brandEnv } from "../config/env";
+import { getSessionManager } from "../session/session-manager";
+import { isPathWithinDir } from "./trusted-dirs";
 
 /** 会话级 allowlist：approve() 写入，按 sessionId 隔离（per-session 记忆，避免跨会话越权共享）。 */
 const SESSION_ALLOWED_DIRS = new Map<string, Set<string>>();
@@ -36,15 +42,28 @@ function readEnvAllowedDirs(): string[] {
 export class WorkspaceAuthorizer {
   private readonly root: string;
   private readonly sessionId: string;
+  /** #289：当前工作空间的持久化受信任目录（按 projectPath 隔离，构造时读取一次）。 */
+  private readonly trustedDirs: string[];
 
 /**
  * 构造工作区授权器。
  * @param workspaceRoot 选中的工作目录根（规范化为绝对路径，作为授权边界基准）
  * @param sessionId 会话 ID，用于隔离运行时授权目录（避免跨会话越权共享）
+ * @param trustedDirs 可选注入：测试/特殊场景显式传入；正常运行时从该工作空间的 DB 配置读取
  */
-  constructor(workspaceRoot: string, sessionId: string) {
+  constructor(workspaceRoot: string, sessionId: string, trustedDirs?: string[]) {
     this.root = path.resolve(workspaceRoot);
     this.sessionId = sessionId;
+    if (Array.isArray(trustedDirs)) {
+      this.trustedDirs = trustedDirs;
+    } else {
+      try {
+        this.trustedDirs = getSessionManager().getWorkspaceTrustedDirs(this.root);
+      } catch {
+        // 权限判定失败要保守：读不到配置就当作没有受信任目录，绝不放大权限。
+        this.trustedDirs = [];
+      }
+    }
   }
 
   /** 判断绝对路径是否落在工作根目录或任一授权目录内（含 env 与运行时 approve 目录）。 */
@@ -53,6 +72,10 @@ export class WorkspaceAuthorizer {
     if (this.inside(p, this.root)) return true;
     for (const d of readEnvAllowedDirs()) {
       if (this.inside(p, d)) return true;
+    }
+    // #289：当前工作空间配置的受信任目录，跨会话生效；只在路径边界维度放行。
+    for (const d of this.trustedDirs) {
+      if (isPathWithinDir(p, d)) return true;
     }
     const allowed = SESSION_ALLOWED_DIRS.get(this.sessionId);
     if (allowed) {

@@ -5,6 +5,7 @@
  */
 import { Router } from "express";
 import { mkdirSync, existsSync } from "fs";
+import { isAbsolute } from "path";
 import { agentService } from "../services/agent-service.js";
 import { getSessionManager } from "@moforge/core";
 import { setWorkspaceForSession, deleteWorkspaceForSession } from "./project.js";
@@ -25,6 +26,36 @@ const sessionManager = getSessionManager();
 /** GET / — 列出所有工作区（会话）元信息。 */
 sessionRouter.get("/", (_req, res) => {
   res.json(sessionManager.listWorkspaces());
+});
+
+/**
+ * #288：列出全部会话（不再按 project_path 去重）。
+ * 一个工作区对应多个会话是正常形态；工作区去重仅用于 /workspaces 的「打开目录」入口，
+ * 侧边栏会话列表必须能逐条看到并切换到同目录下的历史会话。
+ */
+sessionRouter.get("/all", (_req, res) => {
+  res.json(sessionManager.listSessions());
+});
+
+/**
+ * #289：工作空间级受信任目录。按 projectPath（不是 sessionId）隔离，
+ * 同一工作空间下多个会话共享；只影响路径边界，不绕过凭据/危险命令/工具权限门。
+ */
+sessionRouter.get("/trusted-dirs", (req, res) => {
+  const workspacePath = String(req.query.path || "").trim();
+  if (!workspacePath) return res.status(400).json({ error: "path is required" });
+  if (!isAbsolute(workspacePath)) return res.status(400).json({ error: "path must be absolute" });
+  res.json(sessionManager.getWorkspaceTrustedDirs(workspacePath));
+});
+
+sessionRouter.put("/trusted-dirs", (req, res) => {
+  const body = (req.body || {}) as { path?: unknown; dirs?: unknown };
+  const workspacePath = String(body.path || "").trim();
+  if (!workspacePath) return res.status(400).json({ error: "path is required" });
+  if (!isAbsolute(workspacePath)) return res.status(400).json({ error: "path must be absolute" });
+  const clean = sessionManager.setWorkspaceTrustedDirs(workspacePath, body.dirs);
+  logger.info("session", `更新工作空间受信任目录 ${workspacePath}（${clean.length} 条）`);
+  res.json(clean);
 });
 
 /** POST / — 新建会话：生成 ID、绑定项目路径、生成任务子目录、登记工作区映射并回显元信息。 */

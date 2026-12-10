@@ -18,7 +18,7 @@ import { homedir, platform } from "os";
 import { execFileSync, spawn } from "child_process";
 
 
-import { getSessionManager, configStore } from "@moforge/core";
+import { getSessionManager, configStore, dataPath } from "@moforge/core";
 
 
 import { logger } from "../logger.js";
@@ -281,6 +281,7 @@ export function setWorkspaceForSession(sessionId: string, rootPath: string, name
 
 
   workspaceMap.set(sessionId, { rootPath, name, type });
+  registerWorkspace(rootPath, name);
 
 
 }
@@ -291,13 +292,68 @@ export function setWorkspaceForSession(sessionId: string, rootPath: string, name
 
 /** 删除某会话的工作区登记。 */
 
-
 export function deleteWorkspaceForSession(sessionId: string) {
 
-
+  // #1209-1：只清「会话 → 工作区」运行时映射；工作区本身是独立实体，持久登记保留。
   workspaceMap.delete(sessionId);
 
+}
 
+/** #1209-1 工作空间持久登记：与会话生命周期解耦，删完会话仍可在此目录新建会话。 */
+interface WorkspaceRegistryEntry {
+  path: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function workspaceRegistryFile(): string {
+  return dataPath("workspaces.json");
+}
+
+function loadWorkspaceRegistry(): WorkspaceRegistryEntry[] {
+  try {
+    const raw = readFileSync(workspaceRegistryFile(), "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveWorkspaceRegistry(list: WorkspaceRegistryEntry[]): void {
+  const file = workspaceRegistryFile();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(list, null, 2), "utf8");
+}
+
+/** 幂等登记工作空间（目录不存在时只登记、不创建磁盘目录）。 */
+export function registerWorkspace(rootPath: string, name?: string): void {
+  if (!rootPath) return;
+  const list = loadWorkspaceRegistry();
+  const idx = list.findIndex((w) => w.path === rootPath);
+  const now = new Date().toISOString();
+  if (idx >= 0) {
+    if (name) list[idx].name = name;
+    list[idx].updatedAt = now;
+  } else {
+    list.push({ path: rootPath, name: name || basename(rootPath) || rootPath, createdAt: now, updatedAt: now });
+  }
+  saveWorkspaceRegistry(list);
+}
+
+export function listRegisteredWorkspaces(): WorkspaceRegistryEntry[] {
+  // #1209-1：历史工作空间回填——老会话只有 conversations.project_path，没有 workspaces.json。
+  // 用户删完会话后，这些目录必须仍出现在工作空间清单里；registerWorkspace 按 path 幂等去重。
+  try {
+    for (const meta of sessionManager.listSessions()) {
+      const root = meta.projectPath?.trim();
+      if (root) registerWorkspace(root, basename(root) || root);
+    }
+  } catch (err) {
+    logger.warn("project", "历史工作空间回填失败", err instanceof Error ? err.message : String(err));
+  }
+  return loadWorkspaceRegistry();
 }
 
 
@@ -509,6 +565,16 @@ function resolveWithinRoot(basePath: string, filePath: string | undefined): stri
 
 /** GET /info?workspaceId= — 返回工作区根路径/名称/类型。 */
 
+
+/** #1209-1：工作空间清单（独立实体，不随会话删除消失）。 */
+projectRouter.get("/workspaces", (_req, res) => {
+  try {
+    res.json({ workspaces: listRegisteredWorkspaces() });
+  } catch (err) {
+    logger.error("project", "读取工作空间登记失败", err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
 
 projectRouter.get("/info", (req, res) => {
 

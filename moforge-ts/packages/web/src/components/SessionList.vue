@@ -30,6 +30,12 @@
           <span class="sl-group-count">{{ row.group.sessions.length }}</span>
           <button
             v-if="row.group.path"
+            class="sl-group-trust"
+            title="管理此工作空间的受信任目录"
+            @click.stop="openTrustedDirs(row.group)"
+          ><el-icon><Lock /></el-icon></button>
+          <button
+            v-if="row.group.path"
             class="sl-group-add"
             title="在此目录新建会话"
             @click.stop="createInGroup(row.group)"
@@ -79,13 +85,14 @@
             <div class="sl-item-time">{{ formatRelativeTime(row.session.updatedAt) }}</div>
           </div>
 
-          <!-- 操作区：仅当鼠标移到「⋯」位置时才展开操作菜单（不再整行悬停即展开） -->
-          <div class="sl-actions" @mouseenter="openMenu(row.session.id)" @mouseleave="closeMenu">
+          <!-- 操作区：#281 改为纯点击展开——hover 在 Electron 原生标题栏 drag 层下会失效，
+               导致桌面端「点了没反应」。点击在 web/桌面行为一致，背景遮罩负责关闭。 -->
+          <div class="sl-actions">
             <button
               class="sl-more-btn"
               :class="{ 'is-open': menuOpenId === row.session.id }"
               title="更多操作"
-              @click.stop
+              @click.stop="toggleMenu(row.session.id)"
             >⋯</button>
 
             <!-- 下拉操作菜单 -->
@@ -120,18 +127,21 @@
         {{ searchText ? "无匹配的会话" : "暂无会话" }}
       </div>
     </div>
+
+    <WorkspaceTrustedDirs v-model:visible="trustVisible" :workspace-path="trustPath" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, nextTick } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Search, FolderOpened, Edit, Delete, ArrowDown, Folder, Plus } from "@element-plus/icons-vue";
+import { Search, FolderOpened, Edit, Delete, ArrowDown, Folder, Plus, Lock } from "@element-plus/icons-vue";
 import { useSessionStore } from "../stores/session";
 import { useTaskStore } from "../stores/task";
 import { useSettingsStore } from "../stores/settings";
 import { sessionApi } from "../api/session";
 import type { SessionInfo, SessionDeletePreview } from "../api/session";
+import WorkspaceTrustedDirs from "./WorkspaceTrustedDirs.vue";
 
 /**
  * 会话列表 — 渲染会话侧边栏：列表项点击切换会话、双击/菜单重命名、菜单删除（带确认）、
@@ -144,6 +154,14 @@ import type { SessionInfo, SessionDeletePreview } from "../api/session";
 const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
 const settingsStore = useSettingsStore();
+
+/** #289：工作空间级受信任目录管理弹窗（按分组的 projectPath 归属）。 */
+const trustVisible = ref(false);
+const trustPath = ref("");
+function openTrustedDirs(group: SessionGroup) {
+  trustPath.value = group.path;
+  trustVisible.value = true;
+}
 
 /**
  * 取任务隔离子目录（层2）的末级目录名用于展示。
@@ -279,10 +297,21 @@ async function createInGroup(group: SessionGroup): Promise<void> {
 const menuOpenId = ref<string | null>(null);
 const confirmDeleteId = ref<string | null>(null);
 
-/** 悬停「⋯」操作区时展开操作菜单（不再整行悬停即展开；鼠标移出操作区后由 closeMenu 关闭） */
+/** 展开「⋯」操作菜单（#281：由 click 触发；关闭统一交给背景遮罩 closeAll） */
 function openMenu(id: string) {
   menuOpenId.value = id;
   confirmDeleteId.value = null;
+}
+
+/**
+ * #281：点击「⋯」切换菜单——Electron 原生标题栏（titleBarOverlay + drag）下，
+ * 纯 mouseenter 悬停展开会被窗口拖拽层干扰而失效（web 端正常、桌面端点了没反应）。
+ * 已彻底改为纯 click 触发：.sl-actions 上的 mouseenter/mouseleave 均已移除，
+ * 关闭统一交给 .sl-menu-backdrop 的 closeAll，不依赖 hover 边界。
+ */
+function toggleMenu(id: string) {
+  if (menuOpenId.value === id) closeMenu();
+  else openMenu(id);
 }
 
 function closeMenu() {
@@ -448,6 +477,23 @@ function formatRelativeTime(iso?: string): string {
   font-size: 11px;
   opacity: 0.7;
 }
+.sl-group-trust {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.sl-group-trust:hover {
+  background: var(--bg-input);
+  color: var(--accent);
+}
+
 .sl-group-add {
   display: inline-flex;
   align-items: center;

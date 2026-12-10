@@ -252,19 +252,25 @@ export const useSessionStore = defineStore("session", () => {
     }
   }
 
-  /** 删除会话，若删除的是当前激活会话则回退到列表首项 */
+  /**
+   * 删除会话，若删除的是当前激活会话则回退到列表首项。
+   * #281：删当前会话必须先清空对话区——否则首项 loadMessages 是异步的，
+   * 空窗期对话区仍显示已删会话的旧消息；若无首项（删到空列表）则旧消息永久残留。
+   */
   async function deleteSession(id: string) {
     await sessionApi.delete(id);
+    const wasActive = activeSessionId.value === id;
     sessions.value = sessions.value.filter((s) => s.id !== id);
-    if (activeSessionId.value === id) {
-      activeSessionId.value = sessions.value[0]?.id ?? null;
-      if (activeSessionId.value) {
-        try {
-          const { useChatStore } = await import("../stores/chat");
-          useChatStore().loadMessages(activeSessionId.value);
-        } catch {
-          // ignore
-        }
+    if (wasActive) {
+      const nextId = sessions.value[0]?.id ?? null;
+      try {
+        const { useChatStore } = await import("../stores/chat");
+        const chatStore = useChatStore();
+        chatStore.clearMessages(); // 先清空，杜绝旧会话消息残留/闪烁
+        activeSessionId.value = nextId;
+        if (nextId) await chatStore.loadMessages(nextId);
+      } catch {
+        activeSessionId.value = nextId;
       }
     }
   }
@@ -274,6 +280,15 @@ export const useSessionStore = defineStore("session", () => {
     const updated = await sessionApi.update(id, { name });
     const idx = sessions.value.findIndex((s) => s.id === id);
     if (idx !== -1) sessions.value[idx] = updated;
+  }
+
+  /** #1209-2：按 id 从后端刷新单条会话元信息（消息数/更新时间），避免侧栏长期显示 0 条。 */
+  async function refreshSessionMeta(id: string) {
+    try {
+      const meta = await sessionApi.get(id);
+      const idx = sessions.value.findIndex((s) => s.id === id);
+      if (idx >= 0) sessions.value[idx] = meta;
+    } catch { /* 单条刷新失败不影响主流程 */ }
   }
 
   /** 让指定会话的消息计数 +1（发送/接收消息后调用，用于侧边栏展示） */
@@ -293,5 +308,6 @@ export const useSessionStore = defineStore("session", () => {
     deleteSession,
     updateSessionName,
     incrementMessageCount,
+    refreshSessionMeta,
   };
 });

@@ -23,6 +23,7 @@ import { randomUUID } from "crypto";
 import type { Message, TraceEntry, TraceRoundHeader, SessionTokenStat, TotalTokenStat } from "../types";
 import type { UserProfileEntry } from "../rag/rag-types";
 import { dataPath } from "../config/data-dir";
+import { normalizeTrustedDirs } from "../security/trusted-dirs";
 
 const DB_PATH = dataPath("sessions.db");
 
@@ -181,6 +182,7 @@ export class SessionManager {
    * - task_plans / task_steps / task_tool_calls：任务规划三级结构，分别存计划、步骤、逐步工具调用。
    * - task_interrupts：HITL 中断交互日志（审计/回放），与 task_steps 快查列互补。
    * - trust_grants：授权缓存（按「工具名+风险类」精确键查，不入向量库）。
+ * - workspace_trusted_dirs：#289 工作空间级受信任目录（按 projectPath 隔离，同工作空间多会话共享）。
    * - agent_events：原始事件流（思考流重放 §10.4 层2）。
    * - good_thoughts：用户标记的好思考（长期记忆 §6.8）。
    * 旧库迁移用 try-catch 包裹 ALTER（SQLite 不支持 ADD COLUMN IF NOT EXISTS），列已存在则静默忽略。
@@ -386,6 +388,14 @@ export class SessionManager {
         granted_at TEXT NOT NULL,
         expires_at TEXT,
         UNIQUE(tool_name, risk_class)
+      );
+
+      -- #289 工作空间级受信任目录：工作空间本身不删会话，故不挂 conversations 外键；
+      -- workspace_path 用 normalizeProjectPath 归一后作为主键，保证同目录多会话共享一份配置。
+      CREATE TABLE IF NOT EXISTS workspace_trusted_dirs (
+        workspace_path TEXT PRIMARY KEY,
+        dirs TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL
       );
 
       -- 原始 Agent 事件流（§10.4 层2 重放）：存逐事件原始流，供「思考流重放」还原
@@ -597,6 +607,17 @@ export class SessionManager {
         INSERT INTO model_meta (model_id, context_window, source, updated_at)
           SELECT model_id, context_window, source, updated_at FROM model_meta_legacy_20;
         DROP TABLE model_meta_legacy_20;
+      `);
+    });
+
+    // #289：工作空间级受信任目录表（旧库补建，新库基础 DDL 已直接建好）。
+    migrateRaw(22, () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS workspace_trusted_dirs (
+          workspace_path TEXT PRIMARY KEY,
+          dirs TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL
+        );
       `);
     });
 
@@ -1894,6 +1915,44 @@ export class SessionManager {
       grantedAt: row.granted_at,
       expiresAt: row.expires_at ?? null,
     }));
+  }
+
+  /**
+   * #289：读取某工作空间的受信任目录。按 projectPath 归一，同工作空间多会话共享。
+   */
+  getWorkspaceTrustedDirs(workspacePath: string): string[] {
+    const key = normalizeProjectPath(workspacePath || "");
+    if (!key) return [];
+    try {
+      const row = this.db
+        .prepare("SELECT dirs FROM workspace_trusted_dirs WHERE workspace_path = ?")
+        .get(key) as { dirs?: string } | undefined;
+      if (!row?.dirs) return [];
+      return normalizeTrustedDirs(JSON.parse(row.dirs));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * #289：覆盖某工作空间的受信任目录。只收绝对路径并去重；空数组即删除该工作空间配置。
+   */
+  setWorkspaceTrustedDirs(workspacePath: string, dirs: unknown): string[] {
+    const key = normalizeProjectPath(workspacePath || "");
+    if (!key) return [];
+    const clean = normalizeTrustedDirs(dirs);
+    if (!clean.length) {
+      this.db.prepare("DELETE FROM workspace_trusted_dirs WHERE workspace_path = ?").run(key);
+      return clean;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO workspace_trusted_dirs (workspace_path, dirs, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(workspace_path) DO UPDATE SET dirs = excluded.dirs, updated_at = excluded.updated_at`,
+      )
+      .run(key, JSON.stringify(clean), new Date().toISOString());
+    return clean;
   }
 
   /**

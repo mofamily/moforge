@@ -35,8 +35,14 @@ export interface SessionInfo {
  * 会话（工作区）相关接口：列表、创建、查询、更新、删除。
  */
 export const sessionApi = {
-  /** 获取全部会话列表 */
-  list: () => api.get<SessionInfo[]>("/workspaces"),
+  /** #288：获取全部会话（同目录多个会话均列出，不再被工作区去重隐藏） */
+  list: () => api.get<SessionInfo[]>("/workspaces/all"),
+  /** #289：读取某工作空间的受信任目录（按 projectPath 隔离，跨会话共享） */
+  getTrustedDirs: (projectPath: string) =>
+    api.get<string[]>(`/workspaces/trusted-dirs?path=${encodeURIComponent(projectPath)}`),
+  /** #289：覆盖某工作空间的受信任目录（只收绝对路径，空数组即清空） */
+  setTrustedDirs: (projectPath: string, dirs: string[]) =>
+    api.put<string[]>("/workspaces/trusted-dirs", { path: projectPath, dirs }),
   /** 创建新会话，可指定名称、项目路径与模型；workspaceDir 缺省由后端按 项目根+时间+slug 懒生成 */
   create: (data: { name: string; projectPath?: string; model?: string; workspaceDir?: string }) =>
     api.post<SessionInfo>("/workspaces", data),
