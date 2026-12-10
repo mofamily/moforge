@@ -17,9 +17,25 @@ export interface AutonomyLogger {
 /** 轮末自评（REQ-D1）：模型在心跳轮回复末尾以注释形式输出，解析失败按 none 处理 */
 export type TickVerdictValue = "high" | "low" | "none";
 
+/**
+ * 目标评估（M4，REQ-G2）：模型在自评 JSON 里可选输出 goal 字段，汇报某个[活跃目标]的进展。
+ * 只接受当前活跃清单里的 id（tick-lane 校验，防幻觉改写其他目标）；字段畸形整体丢弃，不影响 verdict 本身。
+ */
+export interface TickGoalAssessment {
+  id: string;
+  /** 一句话进展（追加进 goals.progress_log，带时间戳） */
+  progress: string;
+  /** 目标已达成 → 状态收口为 done */
+  done: boolean;
+  /** 建议的下轮复查推迟分钟数（1-1440）；null = 不排期，按默认心跳节奏 */
+  nextCheckMinutes: number | null;
+}
+
 export interface TickVerdict {
   value: TickVerdictValue;
   reason: string;
+  /** 目标评估（M4 可选字段；缺失/畸形 = 无目标更新） */
+  goal?: TickGoalAssessment;
 }
 
 /** 心跳轮执行结果（内存态；持久化形态见 TickRunRecord） */
@@ -54,7 +70,7 @@ export interface TickRunRecord {
   status: string;
 }
 
-/** goals 行（M4 启用，M1 先建表） */
+/** goals 行（M4 启用：目标生命周期 = 创建 → 心跳核查回写进展/排期 → done/failed 收口） */
 export interface GoalRecord {
   id: string;
   statement: string;

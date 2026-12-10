@@ -3,10 +3,15 @@
  * （development-plan.md §8 测试策略；vitest 仅覆盖 core）
  */
 import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { computeNextWake } from "../runtime/autonomy/scheduler";
 import { AutonomyBudget, dateKeyOf, isQuietHours } from "../runtime/autonomy/budget";
 import { parseTickVerdict } from "../runtime/autonomy/tick-lane";
 import { defaultAutonomyConfig, mergeAutonomyConfig } from "../runtime/autonomy/config";
+import { AutonomyStore } from "../runtime/autonomy/store";
+import type { GoalRecord } from "../types/autonomy.types";
 
 describe("computeNextWake（调度决策）", () => {
   const base = { queueDepth: 0, baseTickIntervalMs: 20 * 60_000, nextReminderAtMs: null };
@@ -68,7 +73,7 @@ describe("AutonomyBudget（REQ-F3/F4）", () => {
 describe("parseTickVerdict（REQ-D1：缺失/畸形一律 none）", () => {
   it("正常解析", () => {
     const v = parseTickVerdict("做了点事<!--tick-verdict {\"value\":\"high\",\"reason\":\"整理了记忆\"}-->");
-    expect(v).toEqual({ value: "high", reason: "整理了记忆" });
+    expect(v).toEqual({ value: "high", reason: "整理了记忆", goal: undefined });
   });
 
   it("无标记 → none", () => {
@@ -81,6 +86,80 @@ describe("parseTickVerdict（REQ-D1：缺失/畸形一律 none）", () => {
 
   it("非法 value 归一为 none", () => {
     expect(parseTickVerdict('<!--tick-verdict {"value":"huge","reason":"x"}-->').value).toBe("none");
+  });
+
+  it("goal 评估合法 → 带回（M4）", () => {
+    const v = parseTickVerdict('<!--tick-verdict {"value":"high","reason":"核查","goal":{"id":"goal_a","progress":"读完了","done":false,"nextCheckMinutes":30}}-->');
+    expect(v.goal).toEqual({ id: "goal_a", progress: "读完了", done: false, nextCheckMinutes: 30 });
+  });
+
+  it("goal id 缺失 / 非对象 → 整体丢弃，verdict 不受影响（M4）", () => {
+    const noId = parseTickVerdict('<!--tick-verdict {"value":"low","reason":"x","goal":{"progress":"y"}}-->');
+    expect(noId.value).toBe("low");
+    expect(noId.goal).toBeUndefined();
+    const junk = parseTickVerdict('<!--tick-verdict {"value":"low","reason":"x","goal":"goal_a"}-->');
+    expect(junk.value).toBe("low");
+    expect(junk.goal).toBeUndefined();
+  });
+
+  it("goal nextCheckMinutes 越界钳制为 null、done 仅认 true（M4）", () => {
+    const v = parseTickVerdict('<!--tick-verdict {"value":"none","reason":"x","goal":{"id":"g","done":1,"nextCheckMinutes":99999}}-->');
+    expect(v.goal).toEqual({ id: "g", progress: "", done: false, nextCheckMinutes: null });
+  });
+});
+
+describe("AutonomyStore goals（M4 生命周期：创建 → 回写 → 收口）", () => {
+  const dbFile = join(mkdtempSync(join(tmpdir(), "moforge-autonomy-")), "autonomy.db");
+
+  function goal(id: string, statement = "跟进某个目标"): GoalRecord {
+    const now = new Date().toISOString();
+    return {
+      id, statement, origin: "user", successCriteria: "有可见产出", status: "active",
+      nextCheckAt: null, progressLog: "", createdAt: now, updatedAt: now,
+    };
+  }
+
+  it("创建 → 活跃清单带 id（回写寻址）→ 进展/排期回写 → done 收口", () => {
+    const store = new AutonomyStore(dbFile);
+    try {
+      store.insertGoal(goal("goal_a"));
+      store.insertGoal(goal("goal_b", "另一个目标"));
+      expect(store.activeGoalsForTick().map((g) => g.id)).toEqual(["goal_a", "goal_b"]);
+
+      // 进展 + 排期回写（tick 场景）
+      expect(store.updateGoal("goal_a", {
+        progressAppend: "\n[2026-12-08 12:00:00] 读完文档",
+        nextCheckAt: new Date("2026-12-08T13:00:00").toISOString(),
+      })).toBe(true);
+      expect(store.listGoals("active")[0].progressLog).toContain("读完文档");
+      expect(store.earliestNextCheckAtMs()).toBe(new Date("2026-12-08T13:00:00").getTime());
+
+      // done 收口：不再参与排期与活跃清单
+      store.updateGoal("goal_a", { status: "done" });
+      expect(store.activeGoalsForTick().map((g) => g.id)).toEqual(["goal_b"]);
+      expect(store.earliestNextCheckAtMs()).toBeNull();
+
+      // 不存在的 id → false；缺省 patch 不动任何字段
+      expect(store.updateGoal("ghost", { status: "done" })).toBe(false);
+      const before = store.listGoals().find((g) => g.id === "goal_b");
+      store.updateGoal("goal_b", {});
+      expect(store.listGoals().find((g) => g.id === "goal_b")?.statement).toBe(before?.statement);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("earliestNextCheckAtMs 只看 active 且排期的目标", () => {
+    const store = new AutonomyStore(join(mkdtempSync(join(tmpdir(), "moforge-autonomy-")), "autonomy.db"));
+    try {
+      expect(store.earliestNextCheckAtMs()).toBeNull();
+      store.insertGoal({ ...goal("goal_c"), nextCheckAt: new Date("2026-12-08T14:00:00").toISOString() });
+      store.insertGoal({ ...goal("goal_d"), nextCheckAt: new Date("2026-12-08T09:00:00").toISOString(), status: "paused" });
+      // paused 的更早排期不参与（只取 active）
+      expect(store.earliestNextCheckAtMs()).toBe(new Date("2026-12-08T14:00:00").getTime());
+    } finally {
+      store.close();
+    }
   });
 });
 

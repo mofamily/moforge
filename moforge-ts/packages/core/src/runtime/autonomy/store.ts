@@ -283,7 +283,7 @@ export class AutonomyStore {
     return info.changes;
   }
 
-  // ---------- goals（M4 启用，M1 先提供存储能力） ----------
+  // ---------- goals（M4 启用：创建 → 心跳核查回写 → 收口） ----------
 
   insertGoal(rec: GoalRecord): void {
     this.db
@@ -311,22 +311,43 @@ export class AutonomyStore {
     return rows.map(mapGoalRow);
   }
 
-  updateGoalStatus(id: string, status: GoalRecord["status"], progressAppend = ""): void {
+  /**
+   * 目标更新（M4 单一入口）：状态切换 / 进展追加 / 复查排期。
+   * patch 里缺省的字段不动（nextCheckAt: null = 不改，不表示清空）；
+   * 目标不存在返回 false（tick 回写与 admin 操作据此区分命中与否）。
+   */
+  updateGoal(id: string, patch: { status?: GoalRecord["status"]; progressAppend?: string; nextCheckAt?: string | null }): boolean {
     const nowIso = new Date().toISOString();
-    this.db
+    const progressAppend = patch.progressAppend ?? "";
+    const info = this.db
       .prepare(
-        `UPDATE goals SET status = ?, updated_at = ?,
-           progress_log = CASE WHEN ? = '' THEN progress_log ELSE progress_log || ? END
+        `UPDATE goals SET
+           status        = COALESCE(?, status),
+           next_check_at = COALESCE(?, next_check_at),
+           updated_at    = ?,
+           progress_log  = CASE WHEN ? = '' THEN progress_log ELSE progress_log || ? END
          WHERE id = ?`,
       )
-      .run(status, nowIso, progressAppend, progressAppend, id);
+      .run(patch.status ?? null, patch.nextCheckAt ?? null, nowIso, progressAppend, progressAppend, id);
+    return info.changes > 0;
   }
 
-  activeGoalStatements(limit = 10): string[] {
+  /** 活跃目标（M4 心跳注入 + 回写寻址）：带 id——模型按 id 汇报进展，回写按 id 命中，防幻觉改写 */
+  activeGoalsForTick(limit = 10): Array<{ id: string; statement: string; progressLog: string }> {
     const rows = this.db
-      .prepare(`SELECT statement, progress_log FROM goals WHERE status = 'active' ORDER BY created_at LIMIT ?`)
+      .prepare(`SELECT id, statement, progress_log FROM goals WHERE status = 'active' ORDER BY created_at LIMIT ?`)
       .all(limit) as any[];
-    return rows.map((r) => `${r.statement}${r.progress_log ? `（进展：${r.progress_log}）` : ""}`);
+    return rows.map((r) => ({ id: r.id, statement: r.statement, progressLog: r.progress_log ?? "" }));
+  }
+
+  /** 最早的目标复查时刻（M4 调度接入 REQ-A7）：active 且排了 next_check_at 的最小值；无排期返回 null */
+  earliestNextCheckAtMs(): number | null {
+    const row = this.db
+      .prepare(`SELECT MIN(next_check_at) AS next FROM goals WHERE status = 'active' AND next_check_at IS NOT NULL`)
+      .get() as { next: string | null };
+    if (!row?.next) return null;
+    const ms = new Date(row.next).getTime();
+    return Number.isFinite(ms) ? ms : null;
   }
 
   // ---------- sensors / sensor_events（M3 启用，M1 先建表） ----------

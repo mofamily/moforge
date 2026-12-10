@@ -28,6 +28,18 @@ export { buildPreferenceExtractPrompt } from "./prompts/agent-prompt";
 export { buildImageDescribePrompt, IMAGE_DESCRIPTION_FALLBACK } from "./prompts/image-prompt";
 export { ConfigPersistence, configStore } from "./config/config-persistence";
 export { DATA_DIR, DATA_DIR_NAME, dataPath, resolveDataDir } from "./config/data-dir";
+export {
+  type DataDirBootstrap,
+  type DataDirMode,
+  type LegacyDataDirInfo,
+  discoverLegacyDataDirs,
+  hasData as hasDataDir,
+  normalizeBootstrap,
+  readBootstrap,
+  resolveEffectiveDataDir,
+  resolveLegacyHomeDir,
+  writeBootstrap,
+} from "./config/data-dir-config";
 export { brandEnv } from "./config/env";
 export { ProjectContextManager, type MofangrcConfig } from "./context/project-context";
 export { ToolRegistry } from "./tools/tool-registry";
@@ -141,6 +153,6 @@ export { listSkills, getSkill, renderSkillPrompt } from "./skills/skill-registry
 export type { SkillEntry } from "./skills/skill-registry";
 
 // ---- 自主运行（autonomy，docs/design/autonomy/；非侵入新增模块的公开出口，仅增量导出）----
-export { startAutonomy, autonomyDbExists, computeNextWake } from "./runtime/autonomy/index";
-export type { AutonomyHandle, AutonomyDeps, AutonomyLogger } from "./runtime/autonomy/index";
+export { startAutonomy, autonomyDbExists, computeNextWake, AutonomyStore } from "./runtime/autonomy/index";
+export type { AutonomyHandle, AutonomyDeps, AutonomyLogger, GoalRecord } from "./runtime/autonomy/index";
 export { AUTONOMY_SESSION_ID, LOG_SCOPE, TICK_TOOL_WHITELIST } from "./runtime/autonomy/constants";

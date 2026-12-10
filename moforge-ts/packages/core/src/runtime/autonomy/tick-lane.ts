@@ -9,7 +9,7 @@ import type { Message } from "../../types/llm/message";
 import type { ChatChunk } from "../../types/llm/chat-chunk";
 import type { ToolCall } from "../../types/llm/tool-call";
 import type { LLMProvider } from "../../types/llm";
-import type { AutonomyDeps, TickTurnResult, TickVerdict } from "../../types/autonomy.types";
+import type { AutonomyDeps, TickGoalAssessment, TickTurnResult, TickVerdict } from "../../types/autonomy.types";
 import {
   AUTONOMY_SESSION_ID,
   LOG_SCOPE,
@@ -17,7 +17,7 @@ import {
   TICK_VERDICT_MARKER_PREFIX,
   TICK_VERDICT_MARKER_SUFFIX,
 } from "./constants";
-import { selectTickModel } from "./model-routing";
+import { listTickModels } from "./model-routing";
 import {
   buildBoundaryCard,
   buildCapabilityCard,
@@ -41,7 +41,7 @@ export interface TickRunOptions {
   freeProviderPrefix: string;
 }
 
-/** 解析轮末自评注释（REQ-D1）：缺失/畸形一律 none，绝不抛错 */
+/** 解析轮末自评注释（REQ-D1）：缺失/畸形一律 none，绝不抛错；goal 评估字段畸形整体丢弃 */
 export function parseTickVerdict(text: string): TickVerdict {
   const idx = text.lastIndexOf(TICK_VERDICT_MARKER_PREFIX);
   if (idx < 0) return { value: "none", reason: "未输出自评标记" };
@@ -51,12 +51,28 @@ export function parseTickVerdict(text: string): TickVerdict {
     const parsed = JSON.parse(text.slice(idx + TICK_VERDICT_MARKER_PREFIX.length, end)) as {
       value?: string;
       reason?: string;
+      goal?: unknown;
     };
     const value = parsed.value === "high" || parsed.value === "low" ? parsed.value : "none";
-    return { value, reason: String(parsed.reason ?? "").slice(0, 200) };
+    return { value, reason: String(parsed.reason ?? "").slice(0, 200), goal: sanitizeGoalAssessment(parsed.goal) };
   } catch {
     return { value: "none", reason: "自评 JSON 解析失败" };
   }
+}
+
+/** 清洗目标评估字段（M4）：id 必填、progress 截断、nextCheckMinutes 钳制 1-1440；非法整体丢弃 */
+function sanitizeGoalAssessment(raw: unknown): TickGoalAssessment | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const g = raw as { id?: unknown; progress?: unknown; done?: unknown; nextCheckMinutes?: unknown };
+  const id = typeof g.id === "string" ? g.id.trim().slice(0, 64) : "";
+  if (!id) return undefined;
+  const nextRaw = Number(g.nextCheckMinutes);
+  return {
+    id,
+    progress: typeof g.progress === "string" ? g.progress.trim().slice(0, 300) : "",
+    done: g.done === true,
+    nextCheckMinutes: Number.isFinite(nextRaw) && nextRaw >= 1 && nextRaw <= 1440 ? Math.floor(nextRaw) : null,
+  };
 }
 
 /** 剥离自评标记后的对外文本（note 落库用） */
@@ -137,36 +153,76 @@ export class TickLane {
       ...fields,
     });
 
-    const selection = await selectTickModel(options.freeProviderPrefix, deps.logger);
-    if (!selection) {
-      const skipped = finish("skipped", { text: "配置中无可用 provider" });
-      this.persist(skipped, startedAt);
-      return skipped;
+    const toolNames = deps.toolRegistry.listNames();
+
+    // 候选链逐个尝试（M4 加固）：上游 401/网络失败换下一个 provider，单通道挂掉不再让整轮 error。
+    // 每次候选都重建 messages（runReActLoop 会向数组追加 tool 消息，复用会污染下一候选上下文）；
+    // watchdog 已中止（signal.aborted）不重试——超时属于整体轮预算，换通道也一样来不及。
+    let abortedNow = false;
+    let lastError: { status: "error" | "watchdog"; message: string } | null = null;
+    for (const selection of await listTickModels(options.freeProviderPrefix, deps.logger)) {
+      if (signal.aborted) {
+        abortedNow = true;
+        break;
+      }
+      try {
+        const messages = await this.buildMessages(toolNames);
+        const loop = await this.runReActLoop(selection, messages, options.maxTickTurns, signal, toolNames);
+        const verdict = parseTickVerdict(loop.text);
+        this.applyGoalAssessment(verdict.goal);
+        const ok = finish("ok", {
+          providerId: selection.providerId,
+          model: selection.model,
+          turns: loop.turns,
+          toolCalls: loop.toolCallsCount,
+          text: stripVerdictMarker(loop.text),
+          verdict,
+        });
+        this.persist(ok, startedAt, loop.promptTokens, loop.completionTokens);
+        return ok;
+      } catch (err) {
+        const message = String((err as Error)?.message ?? err);
+        lastError = { status: signal.aborted ? "watchdog" : "error", message };
+        deps.logger.warn(LOG_SCOPE, `心跳候选 ${selection.providerId}（${selection.model}）失败，尝试下一个`, err);
+      }
     }
 
-    const toolNames = deps.toolRegistry.listNames();
-    const messages = await this.buildMessages(toolNames);
+    const failed = finish(abortedNow || signal.aborted ? "watchdog" : "error", {
+      error: lastError?.message ?? "候选链为空或已中止",
+    });
+    this.persist(failed, startedAt);
+    deps.logger.warn(LOG_SCOPE, `心跳轮未正常完成（status=${failed.status}）`, lastError?.message);
+    return failed;
+  }
 
+  /**
+   * 目标评估回写（M4，REQ-G2）：只命中当前活跃清单里的 id（防幻觉改写其他目标）；
+   * done → 状态收口为 done；progress → 追加时间戳行进 progress_log；未 done 且给了
+   * nextCheckMinutes → 排 next_check_at（调度器据它精确唤醒，REQ-A7）。
+   * 回写失败不影响心跳轮结论（REQ-A6 精神：失败是信息，不是终止）。
+   */
+  private applyGoalAssessment(assessment?: TickGoalAssessment): void {
+    if (!assessment) return;
     try {
-      const loop = await this.runReActLoop(selection, messages, options.maxTickTurns, signal, toolNames);
-      const verdict = parseTickVerdict(loop.text);
-      const ok = finish("ok", {
-        providerId: selection.providerId,
-        model: selection.model,
-        turns: loop.turns,
-        toolCalls: loop.toolCallsCount,
-        text: stripVerdictMarker(loop.text),
-        verdict,
-      });
-      this.persist(ok, startedAt, loop.promptTokens, loop.completionTokens);
-      return ok;
+      const goals = this.host.store.activeGoalsForTick(50);
+      if (!goals.some((g) => g.id === assessment.id)) {
+        this.host.deps.logger.warn(LOG_SCOPE, `目标评估的 id 不在活跃清单（${assessment.id}），已忽略`);
+        return;
+      }
+      const now = new Date();
+      const patch: { status?: "done"; progressAppend?: string; nextCheckAt?: string | null } = {};
+      if (assessment.done) patch.status = "done";
+      if (assessment.progress) patch.progressAppend = `\n[${now.toLocaleString("sv-SE")}] ${assessment.progress}`;
+      if (!assessment.done && assessment.nextCheckMinutes !== null) {
+        patch.nextCheckAt = new Date(now.getTime() + assessment.nextCheckMinutes * 60_000).toISOString();
+      }
+      if (Object.keys(patch).length === 0) return;
+      const hit = this.host.store.updateGoal(assessment.id, patch);
+      if (hit) {
+        this.host.deps.logger.info(LOG_SCOPE, `目标 ${assessment.id} 已回写（${assessment.done ? "收口 done" : "进展/排期"}）`);
+      }
     } catch (err) {
-      const failed = finish(signal.aborted ? "watchdog" : "error", {
-        error: String((err as Error)?.message ?? err),
-      });
-      this.persist(failed, startedAt);
-      deps.logger.warn(LOG_SCOPE, `心跳轮未正常完成（status=${failed.status}）`, err);
-      return failed;
+      this.host.deps.logger.warn(LOG_SCOPE, "目标评估回写失败（不影响心跳轮）", err);
     }
   }
 
@@ -181,7 +237,11 @@ export class TickLane {
       content: buildTickUserContent({
         tickLine: `${TICK_INPUT_PREFIX}${new Date().toLocaleString("sv-SE")}`,
         recentNotes: store.recentTickNotes(3),
-        activeGoals: store.activeGoalStatements(),
+        // 活跃目标带 id（M4）：模型按 id 回写进展，回写按 id 命中
+        activeGoals: store.activeGoalsForTick().map((g) => {
+          const progress = g.progressLog ? `（进展：${g.progressLog.slice(-200)}）` : "";
+          return `- (${g.id}) ${g.statement}${progress}`;
+        }),
         capabilityCard: buildCapabilityCard(toolNames),
         boundaryCard: buildBoundaryCard({
           quietHours: snap.quietHours,

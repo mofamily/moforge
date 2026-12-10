@@ -23,8 +23,10 @@ import { dataRouter } from "./routes/data.js";
 import { skillsRouter } from "./routes/skills.js";
 import { authMiddleware } from "./auth.js";
 import { setupWebSocket } from "./ws/chat-ws.js";
+import { setupRouter } from "./routes/setup.js";
 import { logger } from "./logger.js";
 import { mountFamilyRoutes } from "./family-routes.js";
+import { autonomyRouter } from "./services/autonomy-service.js";
 
 /** 前端构建产物（dist）目录，用于托管静态资源与兜底 HTML。#216：桌面端可用 MOFORGE_STATIC_DIR（旧 AI_TOOL_STATIC_DIR 兼容）覆盖（指向 element 构建产物）。 */
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -100,10 +102,26 @@ app.use("/api/system", systemRouter);
   app.use("/api/notifications", notificationRouter);
   app.use("/api/data", dataRouter);
   app.use("/api/skills", skillsRouter);
+  // 自主运行（M4）：必须在 express.static 与 SPA 兜底（app.get("*")）之前挂载，
+  // 否则 GET /api/autonomy/* 会被兜底接住返回 index.html（POST 不受影响，实测踩坑）
+  app.use("/api/autonomy", autonomyRouter());
 
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", version: "0.1.0" });
   });
+
+  // v3 §14.1：正常服务也要回答 setup 状态，否则前端守卫的 fetch 会被 SPA 兜底吞成 index.html。
+  app.get("/api/setup/status", (_req, res) => {
+    res.json({
+      needsSetup: false,
+      setupReason: "",
+      dataDir: process.env.MOFORGE_DATA_DIR || "",
+      // launcher/bootstrap 注入的 env 是正常托管，不算"用户手动覆盖"
+      envOverride: !process.env.MOFORGE_DATA_DIR_MANAGED
+        && Boolean(process.env.MOFORGE_DATA_DIR || process.env.MOFANG_DATA_DIR),
+    });
+  });
+  app.use("/api/setup", setupRouter);
 
   app.use(express.static(distPath));
 

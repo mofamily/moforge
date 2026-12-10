@@ -40,8 +40,9 @@ const { app, httpServer } = createApp({ familyToken });
 let familyRegistry: FamilyRegistry | undefined;
 let familyStartup: Promise<void> | undefined;
 
-// 自主运行（autonomy）：默认关闭；唯一接线点，详见 docs/design/autonomy/（design.md §2.1 非侵入接入）
-setupAutonomy({ app });
+// 自主运行（autonomy）：默认关闭；生命周期接线点（路由在 app.ts 经 autonomyRouter() 挂载，
+// 必须早于静态托管/SPA 兜底——否则 GET 被 index.html 兜底吞掉），详见 docs/design/autonomy/
+setupAutonomy();
 
 /**
  * #191：清理过期的原始事件流（agent_events 每个事件一行，无保留期会无限膨胀）。

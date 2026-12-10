@@ -74,6 +74,7 @@ import {
   Connection,
   Monitor,
   Cloudy,
+  Timer,
   MagicStick,
   InfoFilled,
   Grid,
@@ -93,6 +94,7 @@ import SettingsShortcutsTab from "./SettingsShortcutsTab.vue";
 import SettingsAboutTab from "./SettingsAboutTab.vue";
 import SettingsSemanticTab from "./SettingsSemanticTab.vue";
 import SettingsDesktopTab from "./SettingsDesktopTab.vue";
+import SettingsAutonomyTab from "./SettingsAutonomyTab.vue";
 
 /**
  * SettingsPanel —— 设置主壳（左侧分组导航 + 右侧动态内容）。
@@ -107,6 +109,7 @@ const tabs = [
   { id: 'appearance',  icon: markRaw(Brush),      label: '外观' },
   { id: 'shortcuts',   icon: markRaw(MagicStick), label: '快捷键' },
   { id: 'agent',       icon: markRaw(Connection), label: 'Agent' },
+  { id: 'autonomy',    icon: markRaw(Timer),      label: '自主运行' },
   { id: 'capability',  icon: markRaw(Grid),       label: '能力' },
   { id: 'permission',  icon: markRaw(Key),         label: '权限' },
   { id: 'memory',      icon: markRaw(Cloudy),     label: '记忆' },
@@ -123,13 +126,14 @@ const visibleTabs = isDesktop
 
 const groups = [
   { id: 'general', label: '通用', tabs: visibleTabs.filter((t) => ['model', 'appearance', 'shortcuts'].includes(t.id)) },
-  { id: 'agent',   label: 'Agent', tabs: visibleTabs.filter((t) => ['agent', 'capability', 'permission', 'memory', 'semantic'].includes(t.id)) },
+  { id: 'agent',   label: 'Agent', tabs: visibleTabs.filter((t) => ['agent', 'autonomy', 'capability', 'permission', 'memory', 'semantic'].includes(t.id)) },
   { id: 'system',  label: '系统', tabs: visibleTabs.filter((t) => ['desktop', 'data', 'about'].includes(t.id)) },
 ];
 
 const components: Record<string, any> = {
   model: markRaw(SettingsModelTab),
   agent: markRaw(SettingsAgentTab),
+  autonomy: markRaw(SettingsAutonomyTab),
   capability: markRaw(SettingsCapabilityTab),
   permission: markRaw(SettingsPermissionTab),
   appearance: markRaw(SettingsAppearanceTab),

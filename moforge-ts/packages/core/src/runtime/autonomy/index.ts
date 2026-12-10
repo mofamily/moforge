@@ -24,7 +24,9 @@ import { TickLane } from "./tick-lane";
 import { AutonomyStore } from "./store";
 
 export { computeNextWake };
+export { AutonomyStore } from "./store"; // M4：goals 管理面/家族调用需在模块未启用时直接读写 autonomy.db
 export type { AutonomyDeps, AutonomyLogger } from "../../types/autonomy.types";
+export type { GoalRecord } from "../../types/autonomy.types"; // M4：goals API 类型（服务层/面板共用）
 
 /** 运行句柄：服务层持有，用于急停/状态查询/历史读取/手动触发（admin 路由数据源） */
 export interface AutonomyHandle {
@@ -138,7 +140,8 @@ function schedulerState(store: AutonomyStore, cfg: AutonomyConfigValues, stopped
     enabled: store.loadConfig().enabled && !stopped,
     queueDepth: 0, // M1：无外部消息队列对接；wake 事件/消息队列接入在 M3/OQ-4
     baseTickIntervalMs: effectiveIntervalMs(store, cfg),
-    nextReminderAtMs: null, // M2 接入
+    // M4：目标复查排期接入精确唤醒（REQ-A7）——活跃目标的 next_check_at 早于心跳间隔时提前唤醒
+    nextReminderAtMs: store.earliestNextCheckAtMs(),
   };
 }
 
