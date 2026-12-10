@@ -97,7 +97,9 @@
           <input ref="attachInputRef" type="file" multiple style="display:none" @change="onAttachmentSelect" />
         </div>
         <div class="toolbar-right">
-          <ModelSelector v-if="models.length" :model-id="modelId" :models="models" @select="(v: string) => emit('update:modelId', v)" />
+          <!-- #282：去掉 v-if="models.length"——两级选择器要始终可见，否则切到尚无缓存的厂商时
+               选择器消失、用户无法切回。空模型态由 ModelSelector 内部 placeholder 处理。 -->
+          <ModelSelector :model-id="modelId" :models="models" :running="running" @select="(v: string) => emit('update:modelId', v)" />
           <!-- #52：上下文占用从顶栏移到模型选择器右侧——上下文跟随当前会话/模型，放输入区更贴切 -->
           <ContextUsageBar class="tic-ctxbar" />
           <!-- #24 运行中：指定发送（插队队首/必要时打断当前轮）。空闲时不显示（直接发即可）。 -->

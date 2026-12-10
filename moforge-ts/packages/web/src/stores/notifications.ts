@@ -1,6 +1,7 @@
 // 创建时间：2026-11-12 01:16:31 · #220 系统通知 store：历史持久化 + 终态记录 + OS 弹窗编排（记录与弹窗解耦）
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import { ElNotification } from "element-plus";
 import { notificationsApi, type NotificationItem, type NotificationLevel } from "../api/notifications";
 import { useSettingsStore } from "./settings";
 import { useSessionStore } from "./session";
@@ -48,6 +49,10 @@ export const useNotificationsStore = defineStore("notifications", () => {
     level: NotificationLevel;
     title: string;
     body?: string;
+    /** #1210 审查：HITL 授权等需人工介入的通知绕过成功/失败分级开关，只受总开关控制 */
+    bypassLevelGate?: boolean;
+    /** #1210：HITL 授权/提问「需要用户决策」——前台走页面内提示、后台走系统通知（区别于终态通知） */
+    onDemand?: boolean;
   }) {
     const settings = useSettingsStore().settings;
     // #253（扫描 P1-4）：总开关只控制 OS 弹窗，不控制「通知历史」落库。
@@ -77,20 +82,64 @@ export const useNotificationsStore = defineStore("notifications", () => {
 
     // 2) 弹窗门控：总开关 + 成功/失败分级开关；历史记录在步骤 1 已完成，不受这里影响。
     const gate = settings.notificationsEnabled &&
-      (opts.level === "success" ? settings.notifyOnSuccess : settings.notifyOnFailure);
+      (opts.bypassLevelGate || (opts.level === "success" ? settings.notifyOnSuccess : settings.notifyOnFailure));
     if (!gate) return;
-    popup(opts.title, body, opts.sessionId, settings.notifyOnlyWhenBackground ?? true);
+    popup(
+      opts.title,
+      body,
+      opts.sessionId,
+      opts.onDemand ? false : (settings.notifyOnlyWhenBackground ?? true),
+      !!opts.onDemand,
+    );
+  }
+
+  /** #1209-7：HITL 授权请求通知。runKey 用 interruptId 去重，同一张卡不重复弹。 */
+  async function recordApprovalRequest(opts: {
+    interruptId: string;
+    sessionId: string;
+    title: string;
+    body?: string;
+  }) {
+    return recordRunResult({
+      runKey: `hitl:${opts.interruptId}`,
+      sessionId: opts.sessionId,
+      level: "warn",
+      title: opts.title,
+      body: opts.body,
+      bypassLevelGate: true,
+      onDemand: true,
+    });
   }
 
   /** OS 弹窗：桌面走原生桥（焦点判定在主进程），Web 走浏览器 Notification（焦点判定在此）。 */
-  function popup(title: string, body: string, sessionId: string, onlyWhenBackground: boolean) {
+  function popup(
+    title: string,
+    body: string,
+    sessionId: string,
+    onlyWhenBackground: boolean,
+    onDemand = false,
+  ) {
+    // #1210：需要用户决策的通知（HITL 授权/提问）——
+    // 前台（用户正看着页面）：页面内 ElNotification 即可，不打扰到 OS 桌面；
+    // 后台（用户切到别的标签/应用）：必须走 OS 系统通知，否则用户在别处根本不知道墨坊在等他。
+    const focused = typeof document !== "undefined" && document.hasFocus();
+    if (onDemand && focused) {
+      ElNotification({
+        title,
+        message: body || "请在墨坊中查看并处理",
+        type: "warning",
+        duration: 0, // 需用户决策，不自动消失
+      });
+      return;
+    }
     const bridge = window.moforgeDesktop;
     if (bridge?.isDesktop) {
-      bridge.notify({ title, body, sessionId, onlyWhenBackground });
+      // onDemand + 后台：忽略 onlyWhenBackground，强制弹 OS 通知
+      bridge.notify({ title, body, sessionId, onlyWhenBackground: onDemand ? false : onlyWhenBackground });
       return;
     }
     if (typeof Notification === "undefined") return;
-    if (onlyWhenBackground && document.hasFocus()) return;
+    if (onlyWhenBackground && focused) return;
     if (Notification.permission !== "granted") return;
     try {
       const n = new Notification(title, { body });
@@ -181,6 +230,7 @@ export const useNotificationsStore = defineStore("notifications", () => {
     loaded,
     load,
     recordRunResult,
+    recordApprovalRequest,
     markRead,
     markAllRead,
     remove,

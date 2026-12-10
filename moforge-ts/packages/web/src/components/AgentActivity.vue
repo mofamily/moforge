@@ -3,19 +3,27 @@
     <!-- #185：过程区（可折叠）。工具/思考/文件/元信息/过程旁白都在这里，收起时只收这一区，
          正文（下方 answer）永不随之隐藏 —— 修复「有工具就产卡、卡把正文顶替掉」。 -->
     <div v-if="!processCollapsed" class="flow-process">
-    <!-- 聚合摘要：本轮共执行多少次工具、其中多少次失败（全局折叠开关，保留 #71 P1） -->
-    <button v-if="toolStats.total" class="flow-head" :class="{ collapsed: toolsCollapsed }" @click="toolsCollapsed = !toolsCollapsed">
-      <el-icon class="fh-caret" :class="{ open: !toolsCollapsed }"><ArrowRight /></el-icon>
+    <!-- 聚合摘要：本轮共执行多少次工具、其中多少次失败（#286 起纯展示，不再折叠工具组） -->
+    <!-- #286：顶部为纯汇总展示，不再控制工具调用显隐；工具调用组按发生位置作为独立步骤节点渲染 -->
+    <div v-if="toolStats.total" class="flow-head">
       <span>执行工具 {{ toolStats.total }} 次</span>
       <span v-if="toolStats.failed" class="fh-fail">，其中 {{ toolStats.failed }} 次失败</span>
-    </button>
+    </div>
 
     <template v-for="block in processBlocks" :key="block.kind === 'seg' ? 's' + block.key : block.gid">
       <!-- ============ 工具折叠组（#76 P1：按文本段为界切分，组内可整体折叠） ============ -->
       <template v-if="block.kind === 'group'">
-        <div v-if="!toolsCollapsed" class="tool-group">
+        <div class="tool-group">
           <button class="tg-head" :class="{ collapsed: groupCollapsed[block.gid] }" @click="toggleGroup(block.gid)">
             <el-icon class="tg-caret" :class="{ open: !groupCollapsed[block.gid] }"><ArrowRight /></el-icon>
+            <span class="meta-status" :class="'s-' + groupStatus(block.indices)">
+              <el-icon v-if="groupStatus(block.indices) === 'running'" class="is-loading"><Loading /></el-icon>
+              <el-icon v-else-if="groupStatus(block.indices) === 'error'"><CircleCloseFilled /></el-icon>
+              <el-icon v-else-if="groupStatus(block.indices) === 'awaiting'"><Clock /></el-icon>
+              <el-icon v-else-if="groupStatus(block.indices) === 'rejected'"><CircleClose /></el-icon>
+              <el-icon v-else><CircleCheckFilled /></el-icon>
+            </span>
+            <el-icon class="tg-ic"><Tools /></el-icon>
             <span class="tg-title">工具调用 {{ block.indices.length }} 次</span>
             <span v-if="groupFailed(block.indices)" class="tg-fail">，其中 {{ groupFailed(block.indices) }} 次失败</span>
           </button>
@@ -24,7 +32,6 @@
             <div
               v-for="k in block.indices"
               :key="'tool' + toolAt(k).id"
-              v-show="!toolsCollapsed"
               class="seg seg-tool"
               :class="{ 'is-running': toolAt(k).status === 'running' }"
             >
@@ -44,7 +51,8 @@
                   <span class="tool-target" :title="toolAt(k).target">{{ toolAt(k).target }}</span>
                   <el-icon class="caret-ic" :class="{ open: expanded['tool:' + toolAt(k).id] }"><ArrowRight /></el-icon>
                 </button>
-                <div v-if="toolSummary(toolAt(k))" class="tool-sub">{{ toolSummary(toolAt(k)) }}</div>
+                <!-- #1210：移除 tool-sub——上面 tool-row 已显示 label + target + status，
+                     下方再显示一遍「调用工具：env_check」属重复渲染（用户实测截图确认）。 -->
                 <div v-if="expanded['tool:' + toolAt(k).id]" class="tool-detail">
                   <div v-if="toolAt(k).input" class="kv">
                     <div class="kv-h">
@@ -86,12 +94,15 @@
         </div>
 
         <!-- 思考段（收起态仅保留标题行，展开才显示正文；按段独立折叠） -->
-        <div v-else-if="segAt(block.idx).kind === 'thinking'" class="seg seg-think">
+        <div v-else-if="segAt(block.idx).kind === 'thinking'" class="seg seg-think" :class="{ 'is-nested': block.nested }">
+          <span v-if="block.nested" class="think-branch" aria-hidden="true" />
           <span class="gutter"><i class="g-dot think" /></span>
           <div class="body">
             <button class="toggle" @click="toggle('think:' + block.key)">
               <el-icon class="caret-ic" :class="{ open: expanded['think:' + block.key] }"><ArrowRight /></el-icon>
               <span>深度思考</span>
+              <!-- #1210-2：删掉「上一次模型调用返回的推理(reasoning_content)…」这句开发者注释式说明，
+                   它不该出现在普通界面。层级由缩进 + 连接线 + 状态词表达即可。 -->
               <span class="think-state">{{ thinkStateText(block.idx) }}</span>
             </button>
             <div v-show="expanded['think:' + block.key]" class="think-body think-expanded-body scroll-body">{{ segThinkText(block.idx) }}</div>
@@ -99,20 +110,37 @@
         </div>
 
         <!-- 元信息段 -->
-        <div v-else-if="segAt(block.idx).kind === 'meta'" class="seg seg-meta" :class="`m-${segMeta(block.idx).tag}`">
+        <div v-else-if="segAt(block.idx).kind === 'meta'" class="seg seg-meta" :class="[`m-${segMeta(block.idx).tag}`, { 'is-cost-orphan': segMeta(block.idx).tag === 'cost' }]">
           <span class="gutter"><i class="g-dot" :class="metaDot(segMeta(block.idx))" /></span>
-          <div class="body meta-row">
-            <el-icon v-if="segMeta(block.idx).tag === 'context'" class="meta-ic"><Search /></el-icon>
-            <el-icon v-else-if="segMeta(block.idx).tag === 'plan'" class="meta-ic"><MapLocation /></el-icon>
-            <el-icon v-else class="meta-ic"><Promotion /></el-icon>
-            <span class="meta-label">{{ segMeta(block.idx).label }}</span>
-            <span v-if="segMeta(block.idx).target" class="meta-target">{{ segMeta(block.idx).target }}</span>
-            <span class="meta-status" :class="`s-${segMeta(block.idx).status || 'done'}`">
-              <el-icon v-if="segMeta(block.idx).status === 'running'" class="is-loading"><Loading /></el-icon>
-              <el-icon v-else-if="segMeta(block.idx).status === 'error'"><CircleCloseFilled /></el-icon>
-              <el-icon v-else-if="segMeta(block.idx).status === 'awaiting'"><Clock /></el-icon>
-              <el-icon v-else><CircleCheckFilled /></el-icon>
-            </span>
+          <div class="body">
+            <div class="meta-row">
+              <!-- #290：展开箭头与状态图标前置到行首，与「深度思考」等步骤在同一列点击 -->
+              <button v-if="segMeta(block.idx).detail" class="meta-detail-toggle" @click="toggle('meta:' + block.key)">
+                <el-icon class="caret-ic" :class="{ open: expanded['meta:' + block.key] }"><ArrowRight /></el-icon>
+              </button>
+              <span v-else class="meta-detail-placeholder" aria-hidden="true" />
+              <span class="meta-status" :class="`s-${segMeta(block.idx).status || 'done'}`">
+                <el-icon v-if="segMeta(block.idx).status === 'running'" class="is-loading"><Loading /></el-icon>
+                <el-icon v-else-if="segMeta(block.idx).status === 'error'"><CircleCloseFilled /></el-icon>
+                <el-icon v-else-if="segMeta(block.idx).status === 'awaiting'"><Clock /></el-icon>
+                <el-icon v-else><CircleCheckFilled /></el-icon>
+              </span>
+              <el-icon v-if="segMeta(block.idx).tag === 'context'" class="meta-ic"><Search /></el-icon>
+              <el-icon v-else-if="segMeta(block.idx).tag === 'plan'" class="meta-ic"><MapLocation /></el-icon>
+              <el-icon v-else class="meta-ic"><Promotion /></el-icon>
+              <span class="meta-label">{{ segMeta(block.idx).label }}</span>
+              <span v-if="segMeta(block.idx).target" class="meta-target">{{ segMeta(block.idx).target }}</span>
+            </div>
+            <div v-if="segMeta(block.idx).detail && expanded['meta:' + block.key]" class="meta-detail">{{ segMeta(block.idx).detail }}</div>
+            <div v-if="expanded['meta:' + block.key]" class="meta-detail-parts">
+              <div v-for="(part, pi) in metaParts(block.idx)" :key="pi" class="meta-detail-part">
+                <div class="kv-h">
+                  {{ part.title }}（{{ part.kind === 'json' ? 'JSON' : '文本' }}）
+                  <button class="kv-copy" @click.stop="copyText(part.content, part.title)">复制</button>
+                </div>
+                <pre class="kv-pre scroll-body">{{ part.content }}</pre>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -193,13 +221,13 @@
     <div v-if="answerText" class="seg seg-answer">
       <span class="gutter"><i class="g-dot text" /></span>
       <div class="body">
-        <button v-if="!answerExpanded" class="answer-fold" @click="answerExpanded = true">
+        <button v-if="!answerExpanded" class="answer-fold" @click="toggleAnswer(true)">
           <el-icon class="caret-ic"><ArrowRight /></el-icon>
           <span>本轮正文已收起 · 点击展开原文</span>
         </button>
         <template v-else>
           <div class="markdown-body answer-body" v-html="answerHtml" />
-          <button v-if="!streaming" class="answer-fold-back" @click="answerExpanded = false">收起正文</button>
+          <button v-if="!streaming" class="answer-fold-back" @click="toggleAnswer(false)">收起正文</button>
           <span v-if="answerStreaming" class="caret" />
         </template>
       </div>
@@ -210,7 +238,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
-  ArrowRight, Search, MapLocation, Promotion, EditPen, Loading, Clock, CircleCheckFilled, CircleCloseFilled, CircleClose, ChatDotRound,
+  ArrowRight, Search, MapLocation, Promotion, EditPen, Loading, Clock, CircleCheckFilled, CircleCloseFilled, CircleClose, ChatDotRound, Tools,
 } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { renderMarkdown } from "../utils/markdown";
@@ -222,13 +250,38 @@ const props = defineProps<{
   segments: ExecSeg[];
   /** 本轮是否仍在流式输出（用于显示思考脉冲/光标） */
   streaming?: boolean;
-  /** #185：过程区是否收起。只影响过程区；结论区（answer 通道）默认展开且仅手动收起（#222） */
+  /** #185：过程区是否收起。只影响过程区；结论区展开策略见 #1209-5 */
   processCollapsed?: boolean;
+  /** #1209-5：本轮是否已有「本轮执行」报告；有则正文默认收起 */
+  hasRoundSummary?: boolean;
 }>();
 
-// #222：结论区展开态。初值 true = 默认展开；只由用户点击切换，
-// 不再依赖「有总结卡 + 过程区收起 + 非流式」的轮末条件（#221 曾整套删除，按用户澄清恢复为手动控制）。
-const answerExpanded = ref(true);
+// #1209-5：用户新决策覆盖 #222——有「本轮执行」报告时正文默认收起（报告已是浓缩结论），
+// 无报告（纯问答/无工具轮）仍默认展开正文。用户点击后完全手动控制。
+const answerManuallyToggled = ref(false);
+const answerExpanded = ref(!(props as any).hasRoundSummary);
+watch(
+  () => props.hasRoundSummary,
+  (hasSummary, was) => {
+    // #1209-5：总结通常在正文流式结束后才到达，仅靠 streaming watch 会漏掉这次状态切换。
+    // 用户已手动展开/收起过时完全尊重用户选择。
+    if (hasSummary !== was && !answerManuallyToggled.value) answerExpanded.value = !hasSummary;
+  },
+);
+watch(
+  () => props.streaming,
+  (streaming) => {
+    // 新一轮流式开始才重置；结束后不再覆盖用户手动选择。
+    if (streaming) {
+      answerManuallyToggled.value = false;
+      answerExpanded.value = !props.hasRoundSummary;
+    }
+  },
+);
+function toggleAnswer(expanded: boolean) {
+  answerManuallyToggled.value = true;
+  answerExpanded.value = expanded;
+}
 
 /** 段展开状态（可折叠的都是工具/文件/思考，按稳定 key 记忆） */
 const expanded = reactive<Record<string, boolean>>({});
@@ -304,8 +357,7 @@ const toolStats = computed(() => {
   const tools = props.segments.filter((s): s is SegTool => s.kind === "tool");
   return { total: tools.length, failed: tools.filter((s) => s.status === "error").length };
 });
-/** #71 P1：工具调用整体折叠开关 */
-const toolsCollapsed = ref(false);
+/** #286：工具调用组按发生顺序独立渲染，顶部仅作汇总，不再全局折叠 */
 /** #71 P1：序号徽标——按 segments 顺序为工具段计序号 */
 function toolSeq(i: number): number {
   let n = 0;
@@ -439,6 +491,11 @@ function segThinkText(i: number): string {
   const s = props.segments[i];
   return s && s.kind === "thinking" ? (s as SegThinking).text : "";
 }
+// #1209-3：结构化详情（请求体 JSON / 模型输出文本）独立渲染。
+function metaParts(i: number): Array<{ title: string; kind: "json" | "text"; content: string }> {
+  const s = props.segments[i] as any;
+  return Array.isArray(s?.detailParts) ? s.detailParts : [];
+}
 function segMeta(i: number): Extract<ExecSeg, { kind: "meta" }> {
   return props.segments[i] as Extract<ExecSeg, { kind: "meta" }>;
 }
@@ -464,7 +521,7 @@ function shortPath(path: string): string {
  */
 type RenderBlock =
   // #266（二次审查 P2-2）：key 为段对象稳定标识（WeakMap 分配），finalizeStream 过滤段后 idx 位移不影响折叠态
-  | { kind: "seg"; idx: number; key: string }
+  | { kind: "seg"; idx: number; key: string; nested?: boolean }
   | { kind: "group"; gid: string; indices: number[] };
 
 /** #266：给段对象分配跨 rAF / 跨 finalize 稳定的 key（对象引用不变，filter 保留原对象）。 */
@@ -489,6 +546,25 @@ const groupCollapsed = reactive<Record<string, boolean>>({});
 function buildProcessBlocks(): RenderBlock[] {
   const blocks: RenderBlock[] = [];
   const segs = props.segments;
+  // #1210：历史数据兼容——旧版 error 会把开头的 planning 段覆盖成「运行出错」，
+  // 造成错误显示在整轮第一行（且历史库里大量存在，改写入逻辑无法追溯）。
+  // 这里在渲染层跳过这种段：真正的错误已在末尾 llm:* / run_error 段展示。
+  const legacyPlanningErrorIdx = new Set<number>();
+  segs.forEach((seg, idx) => {
+    const m = seg as any;
+    if (m.kind === "meta" && m.id === "planning" && (m.label === "运行出错" || m.label === "任务已暂停") && m.status === "error") {
+      legacyPlanningErrorIdx.add(idx);
+    }
+  });
+  // llm_call_result 与已有 llm:* 错误段重复时，跳过后者（保留更早的详细错误）
+  const hasLlmError = segs.some((seg: any) => seg.kind === "meta" && String(seg.id || "").startsWith("llm:") && seg.status === "error");
+  const legacyLlmResultIdx = new Set<number>();
+  if (hasLlmError) {
+    segs.forEach((seg, idx) => {
+      const m = seg as any;
+      if (m.kind === "meta" && m.id === "llm_call_result") legacyLlmResultIdx.add(idx);
+    });
+  }
   let i = 0;
   while (i < segs.length) {
     if (segs[i].kind === "tool") {
@@ -502,7 +578,18 @@ function buildProcessBlocks(): RenderBlock[] {
       const s = segs[i];
       // #185：过程区 = 工具组 + 非文本段 + 被降级为 process 的文本段；
       // 正文段（answer）渲染在过程区下方，收起过程区时不受影响。
-      if (s.kind !== "text" || s.channel === "process") blocks.push({ kind: "seg", idx: i, key: segKeyOf(s) });
+      // #1210：跳过历史遗留的错误重复段（见函数头部说明）
+      if (legacyPlanningErrorIdx.has(i) || legacyLlmResultIdx.has(i)) { i++; continue; }
+      if (s.kind !== "text" || s.channel === "process") {
+        const block: RenderBlock = { kind: "seg", idx: i, key: segKeyOf(s) };
+        // #287：紧跟「调用模型」的推理段标为子节点——一次 LLM 调用产出 reasoning + 正文/工具，
+        // 深度思考本就是这次调用的产物；视觉缩进归属，不再与调用模型平铺成两个独立节点。
+        if (s.kind === "thinking" && i > 0) {
+          const prev = segs[i - 1] as { kind?: string; tag?: string } | undefined;
+          if (prev?.kind === "meta" && prev.tag === "llm") block.nested = true;
+        }
+        blocks.push(block);
+      }
       i++;
     }
   }
@@ -583,6 +670,15 @@ function groupFailed(indices: number[]): number {
     return s.kind === "tool" && s.status === "error";
   }).length;
 }
+/** 工具组整体状态：有运行中→running；否则有失败→error；有待授权→awaiting；有已拒绝→rejected；其余 done */
+function groupStatus(indices: number[]): SegStatus {
+  const sts = indices.map((k) => (props.segments[k] as SegTool).status);
+  if (sts.some((s) => s === "running")) return "running";
+  if (sts.some((s) => s === "error")) return "error";
+  if (sts.some((s) => s === "awaiting")) return "awaiting";
+  if (sts.some((s) => s === "rejected")) return "rejected";
+  return "done";
+}
 function toggleGroup(gid: string) {
   groupCollapsed[gid] = !groupCollapsed[gid];
 }
@@ -590,6 +686,8 @@ function toggleGroup(gid: string) {
 
 <style scoped>
 .flow {
+  /* #286：思考展开态最多显示行数（将来接设置页只需改此处/动态覆写） */
+  --think-max-lines: 10;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -639,6 +737,25 @@ function toggleGroup(gid: string) {
 }
 .g-dot.text { background: var(--accent, #409eff); }
 .g-dot.think { background: #9b59b6; }
+/* #287：深度思考作为「调用模型」的推理子节点——缩进 + 连接线，层级一眼可见 */
+/* #1210-2：恢复层级缩进——深度思考是「调用模型」的子节点（一次 LLM 调用产出推理），
+   必须缩进一级来表达级联关系。上一轮把它拉平到 23px 是错的，用户要的是层级递进而非全齐平。
+   顶层（检索上下文/调用模型/工具组）箭头 23px，深度思考缩进 14px → 37px。 */
+/* #1210-4：圆点必须留在 gutter 时间线列（x=308），否则脱离竖向时间轴。
+   旧 margin-left:14px 把整个 seg 连同圆点一起右移，红框指出的就是这个错位。
+   改为：seg 不移动，只让 .body 缩进 14px——圆点不动、箭头/文字缩进表达层级。 */
+.seg-think.is-nested { position: relative; margin-left: 0; }
+.seg-think.is-nested > .body { padding-left: 14px; }
+/* 连接线只画在圆点与缩进后的 body 之间（gutter 右侧），不再跑到 seg 外面 */
+.think-branch { display: none; }
+.seg-think.is-nested > .gutter { position: relative; }
+.seg-think.is-nested > .gutter::after {
+  content: ""; position: absolute; left: 50%; top: 16px; width: 10px; height: 14px;
+  border-left: 1px solid var(--border, #e4e7ed);
+  border-bottom: 1px solid var(--border, #e4e7ed);
+  border-bottom-left-radius: 4px;
+  pointer-events: none;
+}
 .g-dot.ctx { background: #67c23a; }
 .g-dot.plan { background: #e6a23c; }
 .g-dot.step { background: #409eff; }
@@ -788,7 +905,44 @@ function toggleGroup(gid: string) {
   color: var(--text-secondary);
 }
 .meta-ic { color: var(--text-muted); }
-.meta-label { font-weight: 600; color: var(--text-primary); }
+/* #290：展开控件统一前置到行首，固定 14px 保证有无详情的行箭头对齐 */
+.meta-detail-toggle {
+  width: 14px; flex-shrink: 0; justify-content: center; padding: 0; background: none; border: none;
+  color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center;
+}
+.meta-detail-placeholder { width: 14px; flex-shrink: 0; display: inline-block; }
+.meta-detail-parts { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.meta-detail-part { border-left: 2px solid var(--accent, #409eff); background: var(--bg-secondary, #f5f7fa); border-radius: 4px; padding: 4px 8px; }
+.meta-detail-part .kv-pre { max-height: calc(var(--think-max-lines, 10) * 1.6em); }
+/* #1210：深度思考作为「调用模型」的子节点，视觉必须弱于父节点——
+   旧 .toggle 12.5px + 紫色粗体比调用模型(12px)更大更抢眼，层级观感倒置。 */
+.seg-think .toggle {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.seg-think.is-nested .toggle { color: var(--text-secondary); }
+/* 历史独立计费段：视觉缩进并加左连接线，看起来挂在上方调用模型下 */
+/* #1210-2：计费信息也是调用模型的子信息，与深度思考一致缩进一级表达层级 */
+/* #1210-4：同深度思考——圆点留时间线，只缩进 body */
+.seg-meta.is-cost-orphan { position: relative; margin-left: 0; }
+.seg-meta.is-cost-orphan > .body { padding-left: 14px; }
+/* 计费段不再隐藏时间线竖线，保证时间线连续 */
+.seg-meta.is-cost-orphan > .gutter { position: relative; }
+.seg-meta.is-cost-orphan > .gutter::after {
+  content: ""; position: absolute; left: 50%; top: 12px; width: 10px; height: 12px;
+  border-left: 1px solid var(--border, #e4e7ed);
+  border-bottom: 1px solid var(--border, #e4e7ed);
+  border-bottom-left-radius: 4px; pointer-events: none;
+}
+.meta-detail {
+  margin: 4px 0 2px 2px; padding: 6px 8px;
+  background: var(--bg-secondary, #f5f7fa); border-left: 2px solid var(--border, #e4e7ed);
+  border-radius: 4px; font-size: 11.5px; line-height: 1.6; white-space: pre-wrap;
+  color: var(--text-secondary); max-height: calc(var(--think-max-lines, 10) * 1.6em); overflow-y: auto;
+}
+/* #1210：错误文案等长标签不允许换行——旧版被后面的长 target 挤成「运行/出错」两行 */
+.meta-label { font-weight: 600; color: var(--text-primary); white-space: nowrap; flex-shrink: 0; }
 .meta-target {
   color: var(--text-secondary);
   font-family: var(--font-mono, monospace);
@@ -797,11 +951,14 @@ function toggleGroup(gid: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.meta-status { margin-left: auto; display: flex; align-items: center; }
-.meta-status .s-running { color: var(--accent, #409eff); }
-.meta-status .s-done { color: #67c23a; }
-.meta-status .s-error { color: #f56c6c; }
-.meta-status .s-awaiting { color: #e6a23c; }
+.meta-status { display: flex; align-items: center; flex-shrink: 0; }
+.meta-status.s-running { color: var(--accent, #409eff); }
+.meta-status.s-done { color: #67c23a; }
+.meta-status.s-error { color: #f56c6c; }
+.meta-status.s-awaiting { color: #e6a23c; }
+/* 状态图标直接用彩色实心图标（与工具行一致）。旧写法把图标设成「白底 + 白色前景」，
+   白色背景上等于隐形——「检索上下文 / 调用模型」行的状态图标因此整块消失。 */
+.meta-status.s-rejected { color: #909399; }
 
 /* 工具段 */
 .tool-row {
@@ -937,6 +1094,14 @@ function toggleGroup(gid: string) {
 /* 折叠箭头 */
 .caret-ic { color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0; }
 .caret-ic.open { transform: rotate(90deg); }
+/* #1210：统一执行流各类节点的展开箭头占位宽度，消除「> 间距不一致」。
+   meta 行用 .meta-detail-toggle/.placeholder（已 14px）；这里把深度思考的箭头也对齐到同一列。 */
+.seg-think .toggle > .caret-ic {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 
 /* 运行尾巴 */
 .seg-tail .tail-text {
@@ -956,14 +1121,8 @@ function toggleGroup(gid: string) {
   font-size: 12px;
   color: var(--text-secondary);
   padding: 0 2px 4px;
-  background: none;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  text-align: left;
   width: 100%;
 }
-.flow-head:hover { background: var(--bg-secondary, #f5f7fa); }
 .flow-head .fh-fail { color: #f56c6c; }
 .fh-caret { color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0; }
 .fh-caret.open { transform: rotate(90deg); }
@@ -1052,7 +1211,29 @@ function toggleGroup(gid: string) {
 /* ===== #76 新增样式 ===== */
 
 /* 工具折叠组（按文本段为界） */
-.tool-group { margin: 1px 0; }
+/* #286：工具调用组成为独立步骤节点（与深度思考/调用模型平级） */
+/* #1210-5（2026-12-10）：工具调用组回归「顶层步骤」——工具调用是调用模型之后 Agent 的执行步骤，
+   既不是调用模型的父级，也不该缩进成挂在正文下面的子节点。统一两级栅格：
+   顶层（检索上下文 / 调用模型 / 工具调用）：箭头 27px、状态图标 47px、类型图标 65px、标题 83px；
+   二级（深度思考 / 计费 / 工具项）：箭头 41px、内容 61px。
+   圆点 ::before 与其他节点同款同位，::after 接续时间线竖线。 */
+.tool-group { margin: 0; position: relative; padding: 3px 0 3px 23px; }
+/* #1210：工具调用是「调用模型」之后 Agent 的执行步骤，与其他节点平级，
+   不是父级章节。旧版这里用蓝色实心大圆点 + 粗体标题，视觉上像父节点，
+   造成「工具调用是调用模型的父级」的错觉。改为与其他节点一致的普通小圆点。 */
+.tool-group::before {
+  content: ""; position: absolute; left: 2px; top: 8px;
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--text-muted, #909399);
+  border: 2px solid var(--bg-primary, #fff);
+  box-shadow: 0 0 0 1px var(--border, #e4e7ed);
+}
+/* 时间线穿过工具组不断线：与 .seg::before 是同一条竖线 */
+.tool-group::after {
+  content: ""; position: absolute; left: 6px; top: 18px; bottom: -3px; width: 1px;
+  background: var(--border, #e4e7ed);
+}
+.tool-group:last-child::after { display: none; }
 .tg-head {
   display: flex;
   align-items: center;
@@ -1060,19 +1241,32 @@ function toggleGroup(gid: string) {
   width: 100%;
   background: none;
   border: none;
-  padding: 1px 4px;
+  /* #1210：去掉左 padding，与调用模型/深度思考的箭头列对齐 */
+  padding: 1px 4px 1px 0;
   border-radius: 6px;
   cursor: pointer;
   text-align: left;
-  font-size: 11.5px;
-  color: var(--text-muted);
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 .tg-head:hover { background: var(--bg-secondary, #f5f7fa); }
-.tg-caret { color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0; }
+/* #1210：工具组箭头同样占 14px 并居中，与 meta/思考节点同一列 */
+.tg-caret {
+  color: var(--text-muted); transition: transform 0.15s; flex-shrink: 0;
+  width: 14px; display: inline-flex; align-items: center; justify-content: center;
+}
 .tg-caret.open { transform: rotate(90deg); }
-.tg-title { font-weight: 600; color: var(--text-secondary); }
+/* #1210：弱化为与「调用模型」行一致的普通标签，避免像父级标题 */
+.tg-title { font-weight: 600; font-size: 12px; color: var(--text-primary); white-space: nowrap; flex-shrink: 0; }
+.tg-ic { color: var(--text-muted); font-size: 12px; flex-shrink: 0; }
 .tg-fail { color: #f56c6c; }
-.tg-body { padding-left: 2px; border-left: 1px dashed var(--border, #e4e7ed); margin-left: 6px; }
+/* 工具项为二级内容：引导线落在二级箭头列（48px），序号徽标从 61px 起（与「深度思考」文字同列） */
+.tg-body { margin-left: 21px; padding-left: 0; border-left: 1px solid var(--border, #e4e7ed); }
+.tool-group .tg-body .tool-row { padding-left: 12px; }
+.tool-group .tg-body .seg { gap: 0; }
+.tool-group .tg-body .seg::before { display: none; }
+.tool-group .tg-body .seg > .gutter { position: absolute; left: -7px; top: 12px; width: 13px; padding-top: 0; }
+.tool-group .tg-body .seg .g-dot { width: 6px; height: 6px; border-width: 0; box-shadow: 0 0 0 2px var(--bg-primary, #fff); }
 
 /* 行内复制（入参/输出/文件标头） */
 .kv-copy,
@@ -1114,16 +1308,19 @@ function toggleGroup(gid: string) {
 }
 .fd-copy { margin-left: 0; }
 
-/* 展开态：固定最小 6 行（思考块 line-height 1.6），超出限高与滚动统一交给 .scroll-body */
+/* #286：思考展开态默认 1 行起、最多 THINK_MAX_LINES 行（见 .flow 变量），超出滚动。
+      旧实现 min-height 6 行会让短思考出现大片空白。 */
 .think-expanded-body {
-  min-height: calc(6 * 1.6em);
+  min-height: 1.6em;
 }
 
-/* 统一滚动正文：思考展开态与文件输出共用——各块按自身 line-height 覆写 min-height 固定 6 行，
-   最高 360px 超出滚动，让短内容也有稳定高度、长内容不出格。 */
+/* 统一滚动正文：文件输出等沿用；思考展开态按行数覆写。 */
 .scroll-body {
   max-height: 360px;
   overflow-y: auto;
+}
+.think-expanded-body.scroll-body {
+  max-height: calc(var(--think-max-lines, 10) * 1.6em);
 }
 
 /* v-html 注入的语法高亮 span（scoped 下需 :deep 才能命中运行时生成的节点） */

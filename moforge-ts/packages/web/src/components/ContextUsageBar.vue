@@ -7,7 +7,7 @@
             <span class="ctx-fill" :style="{ width: pct + '%' }" />
           </span>
           <span class="ctx-text">
-            上下文 {{ formatTokens(total) }} / {{ formatTokens(ctxWin) }}
+            上下文 {{ formatTokens(total) }} / {{ formatTokens(ctxWin) }}（{{ pct }}%）
             <em class="ctx-src" :class="{ 'is-fallback': windowSource === 'fallback' }" :title="sourceHint">{{ sourceTag }}</em>
           </span>
         </button>
@@ -16,20 +16,42 @@
       <div class="ctx-detail">
         <div class="ctx-detail-title">上下文窗口占用</div>
         <div class="ctx-hint">窗口分母：{{ sourceHint }}（{{ formatTokens(ctxWin) }}）</div>
+        <div v-if="windowSource === 'runtime'" class="ctx-hint ctx-hint-warn">
+          当前窗口来自厂商 /v1/models 的标称值；部分聚合网关对全部模型统一回报同一数值，可能与模型真实窗口不符。如有出入请在「设置 → 模型 → 展开对应厂商卡片 → 上下文窗口 → 手动覆盖」填写。
+        </div>
+        <!-- #1209-10：这里全部是 token 估算值，不是对话轮数；旧文案「历史对话 616」被误读成 616 组对话。 -->
+        <div class="ctx-hint">下列数值均为 token 估算，不代表对话轮数；未启用 RAG 时检索召回为 0 属正常。</div>
         <div class="ctx-row">
-          <span>历史对话</span><b>{{ formatTokens(history) }}</b>
+          <span>历史对话 token（估算）</span><b>{{ formatTokens(history) }}</b>
         </div>
         <div class="ctx-row">
-          <span>检索召回</span><b>{{ formatTokens(retrieved) }}</b>
+          <span>检索召回 token</span><b>{{ formatTokens(retrieved) }}</b>
         </div>
         <div class="ctx-row">
-          <span>系统 / 固定</span><b>{{ formatTokens(context) }}</b>
+          <span>系统 / 固定 token</span><b>{{ formatTokens(context) }}</b>
         </div>
-        <div class="ctx-row ctx-total">
-          <span>单轮合计</span><b>{{ formatTokens(total) }}（{{ pct }}%）· {{ usageSourceLabel }}</b>
+        <!-- #1209-审查：分项是字符估算、实测是 Provider 回传，两者不是同一口径。
+             旧实现把实测合计写在分项下方一行，用户读成「616+0+950 应等于 8.1k」，属展示误导。
+             现在：无实测时合计=分项之和；有实测时两行分列并明确标注不可直接相加。 -->
+        <div v-if="!hasMeasured" class="ctx-row ctx-total">
+          <span>单轮合计（估算 = 分项之和）</span><b>{{ formatTokens(estimateTotal) }}（{{ pct }}%）</b>
         </div>
+        <template v-else>
+          <div class="ctx-row ctx-total">
+            <span>单轮合计（实测 · Provider 回传）</span><b>{{ formatTokens(measuredPrompt) }}（{{ pct }}%）</b>
+          </div>
+          <div class="ctx-row ctx-measured">
+            <span>输入 / 输出</span><b>{{ formatTokens(measuredPrompt) }} / {{ formatTokens(measuredCompletion) }}</b>
+          </div>
+          <div class="ctx-row ctx-measured" v-if="measuredCached > 0">
+            <span>缓存命中</span><b>{{ formatTokens(measuredCached) }}</b>
+          </div>
+          <div class="ctx-row ctx-estimate-note">
+            <span>上方分项为字符估算合计 {{ formatTokens(estimateTotal) }}，与实测口径不同，不可直接相加</span>
+          </div>
+        </template>
         <div v-if="calibration && calibration.samples > 0" class="ctx-topics">
-          校准系数 ×{{ calibration.factor.toFixed(2) }}（{{ calibration.samples }} 轮样本，用于自动压缩阈值）
+          校准系数 ×{{ calibration.factor.toFixed(2) }}（{{ calibration.samples }} 轮样本，仅用于压缩阈值，不参与上方实测值）
         </div>
         <div v-if="topics.length" class="ctx-topics">话题：{{ topics.join("、") }}</div>
 
@@ -98,20 +120,18 @@ const topics = computed<string[]>(() => (usage.value.topics as string[]) || []);
 const measured = computed(() => usage.value.measured);
 /** #58:校准因子 EMA（估算/实测比），供明细展示决策口径 */
 const calibration = computed(() => usage.value.calibration);
-/** #58:进度条分子实测优先——有上一轮真实 prompt 用量用之，否则退回估算合计 */
-const total = computed(() => {
-  const m = measured.value;
-  if (m && m.promptTokens > 0) return m.promptTokens;
-  return Number(usage.value.totalTokens) || 0;
-});
-/** #58:合计口径标注 */
-const usageSourceLabel = computed(() =>
-  measured.value && measured.value.promptTokens > 0 ? "实测（上一轮调用）" : "估算",
-);
+/** #1209-审查：分项之和 = 纯估算口径；实测值单独保留，二者绝不混算 */
+const estimateTotal = computed(() => history.value + retrieved.value + context.value);
+const hasMeasured = computed(() => !!measured.value && Number(measured.value.promptTokens) > 0);
+const measuredPrompt = computed(() => (hasMeasured.value ? Number(measured.value!.promptTokens) : 0));
+const measuredCompletion = computed(() => Number(measured.value?.completionTokens) || 0);
+const measuredCached = computed(() => Number(measured.value?.cachedTokens) || 0);
+/** 进度条分子：有实测用实测，否则用估算（与明细区口径一致） */
+const total = computed(() => (hasMeasured.value ? measuredPrompt.value : estimateTotal.value));
 /** #58:本地 Ollama 且未回传实测 → 展示估算兜底场景说明 */
 const isOllamaEstimated = computed(
   () =>
-    settingsStore.activeProvider?.id === "ollama" &&
+    /^ollama(?:-|$)/i.test(String(settingsStore.activeProvider?.id || "")) &&
     !(measured.value && measured.value.promptTokens > 0),
 );
 
@@ -218,6 +238,11 @@ async function onCompact() {
   margin-top: 4px;
   padding-top: 6px;
   font-weight: 600;
+}
+.ctx-measured b { color: var(--accent, #409eff); }
+.ctx-estimate-note {
+  font-size: 10.5px; color: var(--text-muted); line-height: 1.5;
+  padding: 4px 0 0; border-top: 1px dotted var(--border, #e4e7ed);
 }
 .ctx-topics {
   margin-top: 6px;

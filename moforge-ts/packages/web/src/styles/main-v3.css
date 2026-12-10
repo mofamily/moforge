@@ -204,3 +204,40 @@ body {
   font-weight: 600;
   color: var(--text-primary);
 }
+
+
+/* ===== 桌面标题栏并入应用首行（对齐墨桥；仅 Electron 生效，web 端零影响）=====
+   主进程启用 titleBarStyle:hidden + titleBarOverlay 后，系统标题栏消失，原生
+   最小化/最大化/关闭浮在右上角。这里把顶部区域设为可拖拽标题栏，并给原生
+   按钮留位。借鉴墨桥踩坑：
+   - padding-right 用固定 150px（env(titlebar-area-*) 在 DPI 缩放下返回物理像素，
+     与 CSS 像素混算会错位，导致按钮盖住控件）；
+   - no-drag 只声明到具体控件，绝不盖住 flex:1 的中段空白（否则拖动/双击最大化失效）。 */
+body.moforge-desktop .status-bar {
+  -webkit-app-region: drag;
+  padding-right: 150px;
+  height: 40px;
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+body.moforge-desktop .status-bar button,
+body.moforge-desktop .status-bar a,
+body.moforge-desktop .status-bar .sb-notify-panel,
+body.moforge-desktop .status-bar .el-popover,
+body.moforge-desktop .status-bar .sb-item,
+body.moforge-desktop .status-bar .sb-dot {
+  -webkit-app-region: no-drag;
+}
+/* 左栏品牌行同样并入标题栏行：整行可拖，新任务按钮单独可点。 */
+body.moforge-desktop .sidebar-brand {
+  -webkit-app-region: drag;
+  height: 40px;
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+body.moforge-desktop .sidebar-brand button,
+body.moforge-desktop .sidebar-brand .new-task-btn {
+  -webkit-app-region: no-drag;
+}

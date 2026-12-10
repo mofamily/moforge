@@ -38,21 +38,57 @@
 
     <div class="chp-list-wrap">
       <div ref="listRef" class="chp-list" @scroll="onListScroll">
-        <button
-          v-for="item in filtered"
-          :key="item.id"
-          class="chp-item"
-          :class="`role-${item.role}`"
-          :title="item.content"
-          @click="$emit('jump', item.id)"
-        >
-          <span class="chp-role">{{ roleLabel(item.role) }}</span>
-          <span class="chp-text">{{ item.preview }}</span>
-          <span class="chp-time">{{ item.time }}</span>
+        <!-- #1209-8：无查询时按「一问 + 其后回答」分组收起；搜索时保持扁平结果，便于逐条命中 -->
+        <template v-if="!query.trim() && mode === 'keyword'">
+          <div v-for="g in visibleGroups" :key="g.key" class="chp-group">
+            <!-- #1210：分组头=「问」，点正文跳转到对话区对应位置；caret 单独负责折叠，互不冲突。
+                 此前整个头只有 toggleGroup，导致点「问」无法定位（只有点「答」能跳）。 -->
+            <div class="chp-group-head">
+              <button class="chp-group-caret-btn" @click.stop="toggleGroup(g.key)" title="折叠/展开本组">
+                <el-icon class="chp-group-caret" :class="{ open: !collapsedGroups[g.key] }"><ArrowRight /></el-icon>
+              </button>
+              <button class="chp-group-jump" @click="$emit('jump', g.head.id)" :title="g.head.content">
+                <span class="chp-role">{{ roleLabel(g.head.role) }}</span>
+                <span class="chp-text">{{ g.head.preview }}</span>
+                <span class="chp-group-count">{{ g.items.length }} 条</span>
+              </button>
+            </div>
+            <div v-show="!collapsedGroups[g.key]" class="chp-group-body">
+              <button
+                v-for="item in g.items"
+                v-show="item.id !== g.head.id"
+                :key="item.id"
+                class="chp-item"
+                :class="`role-${item.role}`"
+                :title="item.content"
+                @click="$emit('jump', item.id)"
+              >
+                <span class="chp-role">{{ roleLabel(item.role) }}</span>
+                <span class="chp-text">{{ item.preview }}</span>
+                <span class="chp-time">{{ item.time }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="visibleGroups.length === 0" class="chp-empty">暂无聊天记录</div>
+        </template>
+        <template v-else>
+          <button
+            v-for="item in visibleFiltered"
+            :key="item.id"
+            class="chp-item"
+            :class="`role-${item.role}`"
+            :title="item.content"
+            @click="$emit('jump', item.id)"
+          >
+            <span class="chp-role">{{ roleLabel(item.role) }}</span>
+            <span class="chp-text">{{ item.preview }}</span>
+            <span class="chp-time">{{ item.time }}</span>
+          </button>
+          <div v-if="visibleFiltered.length === 0" class="chp-empty">无匹配记录</div>
+        </template>
+        <button v-if="hasMore" class="chp-loadmore" @click="loadMore">
+          加载更早记录（已显示 {{ shownCount }} / {{ totalCount }} {{ query.trim() || mode === 'semantic' ? '条' : '组' }}）
         </button>
-        <div v-if="filtered.length === 0" class="chp-empty">
-          {{ query.trim() ? "无匹配记录" : "暂无聊天记录" }}
-        </div>
       </div>
       <transition name="chp-fade">
         <div v-if="showListTop" class="chp-jump chp-jump-top" @click="listJumpTop" title="记录顶部">▲</div>
@@ -74,7 +110,8 @@
  * 关键 props：messages（完整消息列表）、collapsed（是否收起，由父控制）。
  * 关键 emits：toggle（请求收起）、jump（点击某条，携带消息 id 供父滚动定位）。
  */
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
+import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
+import { ArrowRight } from "@element-plus/icons-vue";
 import type { ChatMessage } from "../types/chat";
 import { useSessionStore } from "../stores/session";
 import { useSettingsStore } from "../stores/settings";
@@ -213,6 +250,41 @@ const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
   if (!q) return displayItems.value;
   return rawItems.value.filter((it) => it.content.toLowerCase().includes(q));
+});
+
+// #1210：问答分组。rawItems 是「最新在前」，必须先反转为正序（旧→新）再分组：
+// 遇 user 开新组、后续 assistant 归入该组——这样「问」和它真正的「答」才配对。
+// 旧实现在倒序上分组，导致 assistant 单独成组、问与答错位一格（表现为「只有问没有答」）。
+interface HistItem { id: string; role: ChatMessage["role"]; content: string; preview: string; time: string }
+const historyPage = ref(1);
+const collapsedGroups = reactive<Record<string, boolean>>({});
+const groups = computed(() => {
+  const chronological = [...(rawItems.value as HistItem[])].reverse();
+  const out: Array<{ key: string; head: HistItem; items: HistItem[] }> = [];
+  let current: { key: string; head: HistItem; items: HistItem[] } | null = null;
+  for (const item of chronological) {
+    if (item.role === "user" || !current) {
+      current = { key: item.id, head: item, items: [item] };
+      out.push(current);
+    } else {
+      current.items.push(item);
+    }
+  }
+  // 面板要「最新在前」：组间反转为倒序；组内保持正序（head=问在前、答在后，符合阅读习惯）
+  out.reverse();
+  return out;
+});
+const pageSize = computed(() => settingsStore.settings.historyMessageLimit || 30);
+const visibleGroups = computed(() => groups.value.slice(0, pageSize.value * historyPage.value));
+const visibleFiltered = computed(() => filtered.value.slice(0, pageSize.value * historyPage.value));
+const totalCount = computed(() => (query.value.trim() || mode.value === "semantic" ? filtered.value : groups.value).length);
+const shownCount = computed(() => (query.value.trim() || mode.value === "semantic" ? visibleFiltered.value : visibleGroups.value).length);
+const hasMore = computed(() => shownCount.value < totalCount.value);
+function toggleGroup(key: string) { collapsedGroups[key] = !collapsedGroups[key]; }
+function loadMore() { historyPage.value += 1; }
+watch(() => sessionStore.activeSessionId, () => {
+  historyPage.value = 1;
+  for (const k of Object.keys(collapsedGroups)) delete collapsedGroups[k];
 });
 
 /** 聊天记录自身的跳顶/跳底（独立于对话区）：控制 .chp-list 滚动并显隐按钮 */
@@ -458,4 +530,31 @@ function listJumpBottom() {
   color: var(--text-muted);
 }
 .chp-hint-action { cursor: pointer; color: var(--accent); text-decoration: underline; }
+.chp-group { border-bottom: 1px solid var(--border, #e4e7ed); }
+.chp-group-head {
+  display: flex; align-items: center; gap: 5px; width: 100%;
+  background: var(--bg-secondary, #f5f7fa); border: none; cursor: pointer;
+  padding: 5px 7px; color: var(--text-primary); text-align: left;
+}
+.chp-group-head:hover { background: var(--bg-hover, var(--bg-secondary, #f5f7fa)); }
+/* #1210：caret 折叠按钮 + 正文跳转按钮拆分，点「问」也能定位 */
+.chp-group-caret-btn {
+  flex-shrink: 0; background: none; border: none; cursor: pointer;
+  padding: 0 2px; color: var(--text-muted); display: inline-flex; align-items: center;
+}
+.chp-group-jump {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px;
+  background: none; border: none; cursor: pointer; padding: 0;
+  color: var(--text-primary); text-align: left;
+}
+.chp-group-jump:hover { color: var(--accent, #409eff); }
+.chp-group-caret { font-size: 11px; transition: transform .15s; }
+.chp-group-caret.open { transform: rotate(90deg); }
+.chp-group-count { margin-left: auto; font-size: 10px; color: var(--text-muted); }
+.chp-group-body { padding-left: 10px; }
+.chp-loadmore {
+  display: block; width: calc(100% - 12px); margin: 8px 6px; padding: 6px 0;
+  border: 1px dashed var(--border, #e4e7ed); border-radius: 6px;
+  background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 11px;
+}
 </style>

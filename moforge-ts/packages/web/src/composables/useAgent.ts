@@ -24,6 +24,22 @@ import type { ProjectFile } from "../types/project";
 import type { ToolResult, TaskSummary } from "@moforge/core";
 import { pushServerLog } from "../composables/logStore";
 import { pushTrace, saveActivity, saveRoundSummary } from "../composables/traceStore";
+/** #290：finish_reason 是 Provider 协议值，展示层翻译成中文，避免把 stop 误读成「停止/中断」。 */
+function finishReasonText(raw: unknown): string {
+  const v = String(raw || "").trim().toLowerCase();
+  if (!v) return "已返回";
+  const map: Record<string, string> = {
+    stop: "完成",
+    tool_calls: "调用工具",
+    function_call: "调用工具",
+    length: "输出截断",
+    content_filter: "内容过滤",
+    error: "失败",
+    cancelled: "已取消",
+    interrupt: "已中断",
+  };
+  return map[v] || v;
+}
 
 // 模块级共享状态 — 确保所有 useAgent 实例访问同一个 WS 连接和计时器
 let currentWS: ReturnType<typeof createChatWS> | null = null;
@@ -415,11 +431,32 @@ function scheduleActivityFlush(sessionId: string, messageId: string): void {
 /** 会向执行流写入/更新段、值得触发增量落库的事件类型（纯状态类不触发） */
 const ACTIVITY_FLUSH_TYPES = new Set([
   "thinking", "text", "tool_start", "tool_end", "task_step", "task_plan",
-  "file_changed", "interrupt",
+  "file_changed", "interrupt", "cost_update",
 ]);
 
 function recordSegments(msg: WSMessage, messageId: string) {
   const act = useActivityStore();
+  // #1209-4：记录本事件之前已有段数；事件处理结束后只给新增段打服务端序号。
+  const segCountBefore = act.get(messageId).length;
+  const clip = (value: unknown, max = 1600): string => {
+    const s = String(value ?? "");
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+  };
+  /** #1209-3：按内容形态分型，JSON 做缩进格式化，纯文本原样保留（不截断）。 */
+  const payloadPart = (title: string, raw: unknown) => {
+    const text = String(raw ?? "");
+    const trimmed = text.trim();
+    if (trimmed && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+      try {
+        return { title, kind: "json" as const, content: JSON.stringify(JSON.parse(trimmed), null, 2) };
+      } catch {
+        // #1210：请求体以 {/[ 开头但解析失败 = 轨迹预览被 core 截断（不再是合法 JSON）。
+        // 明确标注原因，避免用户误以为"JSON 展示坏了"；完整请求体已在服务端日志/DB 原始记录里。
+        return { title, kind: "text" as const, content: `[轨迹预览被截断，非完整 JSON]\n${text}` };
+      }
+    }
+    return { title, kind: "text" as const, content: text };
+  };
   switch (msg.type) {
     case "trace": {
       // #208：模型调用结果进对话区执行流。
@@ -429,13 +466,30 @@ function recordSegments(msg: WSMessage, messageId: string) {
       const entry = (msg as any).entry as Record<string, any> | undefined;
       if (!entry) break;
       if (entry.kind === "llm_request") {
+        const id = `llm:${entry.id || entry.ts || Date.now()}`;
+        const req = entry.requestMeta as Record<string, any> | undefined;
+        // #287：请求侧元数据落到 detail，响应到达后在原地保留，避免「调用模型」只有一行摘要。
+        const requestDetail = [
+          `模型：${entry.model || "未知"}`,
+          entry.turn ? `轨迹轮次：#${entry.turn}` : "",
+          entry.ts ? `时间：${String(entry.ts)}` : "",
+          `工具数量：${entry.toolsCount ?? 0}`,
+          req?.method || req?.url ? `HTTP：${req?.method || "POST"} ${req?.url || ""}` : "",
+          // #1210：请求头已由 core 脱敏落库（Authorization=Bearer ***），此前只显示 method/url，
+          // 导致重开窗口看不到请求头。现把 headers 一并展示，与落库数据一致。
+          req?.headers && typeof req.headers === "object"
+            ? `请求头：${JSON.stringify(req.headers, null, 2)}`
+            : "",
+        ].filter(Boolean).join("\n");
         act.upsertMeta(messageId, {
           kind: "meta",
-          id: `llm:${entry.id || entry.ts || Date.now()}`,
+          id,
           tag: "llm",
           label: "调用模型",
           target: `${entry.model || "模型"} · 请求已发出`,
           status: "running",
+          detail: requestDetail,
+          detailParts: req?.bodyPreview ? [payloadPart("请求体", req.bodyPreview)] : [],
         });
       } else if (entry.kind === "llm_response") {
         // Agent 循环串行：request → response → tools → 下一次 request，
@@ -450,13 +504,25 @@ function recordSegments(msg: WSMessage, messageId: string) {
             break;
           }
         }
+        const existing = idx >= 0 ? (list[idx] as any) : undefined;
+        const requestDetail = typeof existing?.detail === "string" ? existing.detail : "";
+        const detailParts: Array<{ title: string; kind: "json" | "text"; content: string }> =
+          Array.isArray((existing as any)?.detailParts) ? [...(existing as any).detailParts] : [];
         const usage = entry.tokenUsage || {};
-        const bits: string[] = [String(entry.finishReason || "已返回")];
+        const resp = entry.responseMeta as Record<string, any> | undefined;
+        // #1209-3：模型 id / 时间 / token 直接上提到「调用模型」这一行，
+        // 不再要求用户展开详情才能看到基本信息。
+        const inlineModel = String(resp?.model || entry.model || "").trim();
+        const bits: string[] = [];
+        if (inlineModel) bits.push(inlineModel);
+        if (entry.ts) bits.push(String(entry.ts).replace("T", " ").slice(0, 19));
+        bits.push(finishReasonText(entry.finishReason));
         if (usage.total) bits.push(`tok ${usage.total}`);
         if (entry.toolCallsCount) bits.push(`工具调用 ${entry.toolCallsCount}`);
         if (entry.error) bits.push(`错误 ${String(entry.error).slice(0, 80)}`);
         else if (entry.completionPreview) bits.push(`正文 ${String(entry.completionPreview).length} 字`);
         const failed = entry.finishReason === "error" || !!entry.error;
+        if (entry.completionPreview) detailParts.push(payloadPart("模型输出", entry.completionPreview));
         const result: any = {
           kind: "meta",
           id: idx >= 0 ? (list[idx] as any).id : `llm:orphan:${entry.id || entry.ts || Date.now()}`,
@@ -464,32 +530,116 @@ function recordSegments(msg: WSMessage, messageId: string) {
           label: "调用模型",
           target: bits.join(" · "),
           status: failed ? "error" : "done",
+          // #1209-4：原地替换保留服务端序号，排序不会因响应到达而漂移。
+          seq: (existing as any)?.seq,
+          // #286 + #287：请求元数据、响应元数据、单次 token、模型输出预览统一可展开核对
+          detail: [
+            requestDetail,
+            `结束原因：${finishReasonText(entry.finishReason)}${entry.finishReason && String(entry.finishReason) !== finishReasonText(entry.finishReason) ? `（协议值 ${String(entry.finishReason)}）` : ""}`,
+            resp?.id ? `响应 ID：${String(resp.id)}` : "",
+            resp?.model ? `响应模型：${String(resp.model)}` : "",
+            resp?.created && Number.isFinite(Number(resp.created)) && Number(resp.created) > 0
+              && Number(resp.created) * 1000 <= 8.64e15 // #1210 审查：Date 有效范围上限，防超大值仍抛 RangeError
+              ? `响应时间：${new Date(Number(resp.created) * 1000).toISOString()}`
+              : "",
+            `工具调用：${entry.toolCallsCount ?? 0} 个`,
+            usage.prompt ? `prompt tokens：${usage.prompt}` : "",
+            usage.completion ? `completion tokens：${usage.completion}` : "",
+            usage.total ? `合计 tokens：${usage.total}` : "",
+            usage.cache ? `缓存命中 tokens：${usage.cache}` : "",
+            usage.estimated ? "token 口径：估算（Provider 未回传 usage）" : "token 口径：Provider 实测",
+            entry.error ? `错误：\n${clip(entry.error, 1200)}` : "",
+          ].filter(Boolean).join("\n"),
+          detailParts,
         };
-        if (idx >= 0) list[idx] = result;
-        else act.upsertMeta(messageId, result);
+        if (idx >= 0) {
+          // #1210 审查 P1：整段替换会换掉对象引用，AgentActivity 的 WeakMap 折叠态丢失；
+          // 若 cost_update 先到，计费字段也会被覆盖。与 upsertMeta / cost_update 同口径原地合并。
+          Object.assign(list[idx], result);
+        } else act.upsertMeta(messageId, result);
+      }
+      break;
+    }
+    // #1209-4：cost_update 是对「模型调用」的计费汇总，必须挂在调用模型节点上。
+    // 旧实现落成独立 cost 段，按事件到达顺序常出现在工具调用之后，级联关系完全错位。
+    case "cost_update": {
+      const inT = msg.inputTokens || 0;
+      const outT = msg.outputTokens || 0;
+      const cost = Number(msg.estimatedCostUsd || 0);
+      const source = msg.tokensSource === "measured" ? "Provider 实测"
+        : msg.tokensSource === "mixed" ? "部分实测 + 部分估算"
+        : msg.tokensSource === "estimated" ? "字符估算"
+        : "未标注";
+      const list = act.get(messageId);
+      let llmIdx = -1;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const seg = list[i] as any;
+        if (seg.kind === "meta" && String(seg.id || "").startsWith("llm:")) { llmIdx = i; break; }
+      }
+      const costLine = `本轮累计计费：${inT}+${outT} tok · ${cost.toFixed(6)} · ${source}`;
+      if (llmIdx >= 0) {
+        const seg = list[llmIdx] as any;
+        const detail = String(seg.detail || "").split("\n").filter((l) => !l.startsWith("本轮累计计费："));
+        // 保留对象引用：AgentActivity 的 WeakMap 以段对象为 key，替换引用会丢折叠态。
+        Object.assign(seg, {
+          detail: [...detail, costLine].filter(Boolean).join("\n"),
+          cost: { inputTokens: inT, outputTokens: outT, costUsd: cost, source },
+          tokenTotals: { inputTokens: inT, outputTokens: outT, costUsd: cost },
+        });
+      } else {
+        act.upsertMeta(messageId, {
+          kind: "meta",
+          id: "cost",
+          tag: "cost",
+          label: "计费信息",
+          target: `累计 ${inT}+${outT} tok · ${cost.toFixed(6)} · ${source}`,
+          status: "done",
+          detail: costLine,
+        });
       }
       break;
     }
     case "injection":
-      // #24 运行中实时补充：把「用户中途补充的内容」作为一条元信息段落进执行流，
-      // 让对话区可见「这次运行中补了什么」（此前该事件被前端忽略，补充只存在于用户自己的气泡里）。
+      // #1209-9：中途补充提升为执行流一等节点（独立 tag + 完整内容 + 时间/来源字段）。
+      // 它属于当前问答组，不再只是右侧聊天记录里孤零零的一条用户气泡。
       act.upsertMeta(messageId, {
         kind: "meta",
         id: `inject-${Date.now()}`,
-        tag: "context",
-        label: "用户中途补充",
-        target: (msg.content || "").slice(0, 60),
+        tag: "inject",
+        label: "中途补充",
+        target: (msg.content || "").slice(0, 80),
         status: "done",
-      });
+        detail: [
+          `补充内容：${msg.content || ""}`,
+          `时间：${new Date().toISOString()}`,
+          "来源：用户在执行中指定发送（已并入下一次 LLM 调用）",
+        ].join("\n"),
+      } as any);
       break;
     case "context_hint":
       // 上下文注入：固定 id "context" 复用同一行
       if (msg.hint) {
         const turns = msg.hint.turnCount || 0;
         const topics = (msg.hint.topics || []).join("、");
+        const facts = (msg.hint as any).keyFactCount || 0;
+        const recent = (msg.hint as any).recentCount || 0;
+        const historyTokens = (msg.hint as any).historyTokens || 0;
+
         act.upsertMeta(messageId, {
           kind: "meta", id: "context", tag: "context", label: "检索上下文",
-          target: `召回 ${turns} 轮${topics ? " · 话题 " + topics : ""}`, status: "done",
+          // #1210 审查：recentCount 取自 memoryItems（知识库记忆条目），不是「历史窗口消息数」。
+          // 旧文案把它标成「历史窗口 X 条」——未启用 RAG 时恒为 0，正是「检索上下文全 0」的第二个误读来源。
+          // 历史窗口的真实指标是 historyTokens（recentMessages token），改用它展示；记忆条目单列并注明非对话轮数。
+          target: `历史窗口 ≈${historyTokens} tok · RAG 召回 ${turns} 轮` + (topics ? " · " + topics : ""), status: "done",
+          // #286：摘要之外保留可展开详情，避免节点只有一行摘要无从核对
+          detail: [
+            `历史窗口 token ≈${historyTokens}（最近对话直接入窗，字符估算）`,
+            `系统 / 固定 token ≈${(msg.hint as any).systemTokens || 0}（system prompt + 话题摘要）`,
+            `记忆条目：${recent} 条（知识库记忆，非对话轮数；未启用 RAG 时为 0）`,
+            `RAG 召回轮次：${turns}（语义检索，未启用/无命中时为 0，属正常）`,
+            `关键事实：${facts} 条`,
+            topics ? `话题：${topics}` : "话题：无",
+          ].join("\n"),
         });
       }
       break;
@@ -624,20 +774,27 @@ function recordSegments(msg: WSMessage, messageId: string) {
     case "task_pause": {
       act.closeText(messageId);
       const m = msg as any;
-      const note = m.reason || m.message || (msg.type === "task_pause" ? "任务已暂停" : "运行出错");
+      const note = String(m.reason || m.message || (msg.type === "task_pause" ? "任务已暂停" : "运行失败"));
+      // #1210：错误不再覆盖 planning 段——planning 位于执行流最开头，把错误写进去会让
+      // 「运行出错」出现在整轮第一行（用户实测截图：开头和结尾各一份 402）。
+      // 错误统一由本轮末尾的独立段承载；target 截断防长错误文案换行，全文放 detail 可展开。
+      const shortNote = note.length > 50 ? note.slice(0, 50) + "…" : note;
       act.upsertMeta(messageId, {
-        kind: "meta", id: "planning", tag: "plan",
-        label: msg.type === "task_pause" ? "任务已暂停" : "运行出错",
-        target: String(note), status: "error",
+        kind: "meta", id: "run_error", tag: "plan",
+        label: msg.type === "task_pause" ? "任务已暂停" : "本轮失败",
+        target: shortNote, status: "error",
+        detail: note,
       });
-      // #204 F：LLM 调用失败时补一条显式「调用模型」结果段。
-      // agent_trace 里 request/response 其实都已落库且带 error 原文，
-      // 但执行流此前只落「运行出错」一行，用户会误以为模型调用记录没保存。
-      if (msg.type === "error" && /LLM|模型|Model|调用失败|404|401|403|超时|timeout/i.test(String(note))) {
+      // #204 F + #1210：LLM 调用失败补「调用模型」结果段，但若 core 的 llm:* 段已记录该错误则不重复补。
+      // agent_trace 的 request/response 已带 error 原文，避免执行流出现多份相同 402。
+      const hasLlmError = act.get(messageId).some((seg: any) =>
+        seg.kind === "meta" && String(seg.id || "").startsWith("llm:") && seg.status === "error");
+      if (msg.type === "error" && !hasLlmError && /LLM|模型|Model|调用失败|404|401|403|402|超时|timeout/i.test(note)) {
         act.upsertMeta(messageId, {
           kind: "meta", id: "llm_call_result", tag: "plan",
           label: "调用模型",
-          target: "无结果 · " + String(note), status: "error",
+          target: "无结果 · " + shortNote, status: "error",
+          detail: note,
         });
       }
       break;
@@ -658,6 +815,15 @@ function recordSegments(msg: WSMessage, messageId: string) {
     }
     default:
       break;
+  }
+  // #1209-4：只给本次新增段打序号，已存在段（如 llm_response 原地替换）保留原序号。
+  const seq = Number((msg as any).seq) || 0;
+  if (seq) {
+    const after = act.get(messageId);
+    for (let i = segCountBefore; i < after.length; i++) {
+      if (!(after[i] as any).seq) (after[i] as any).seq = seq;
+    }
+    act.restoreOrder(messageId);
   }
 }
 
@@ -746,6 +912,36 @@ export function useAgent() {
     clearTaskDoneFallback(assistantId);
     // #262（二次审查 P2-2）：pause 也是非成功终态——失败步骤（含 step_failed 缺省的授权暂停）
     // 必须标 error，否则 activity.ts 把 running/awaiting 工具段收敛成 done，错误步骤显示成「成功」。
+    // #1209-6：本轮耗时与累计 token 作为执行流节点落库（随既有 agent_activity 终态写入持久化）。
+    try {
+      let inTok = 0, outTok = 0, costUsd = 0;
+      for (const seg of activityStore.get(assistantId) as any[]) {
+        const t = seg?.tokenTotals || seg?.cost;
+        if (t && typeof t.inputTokens === "number") {
+          inTok = t.inputTokens; outTok = t.outputTokens || 0; costUsd = t.costUsd || 0;
+        }
+      }
+      const secs = Math.max(0, Number(elapsed.value) || 0);
+      const fmtDur = (v: number) => v < 60 ? v.toFixed(1) + "s"
+        : v < 3600 ? Math.floor(v / 60) + "m" + Math.round(v % 60) + "s"
+        : Math.floor(v / 3600) + "h" + Math.round((v % 3600) / 60) + "m";
+      // #1210 审查：本轮统计段也补 seq（取现有最大 seq + 1），避免它成为唯一无 seq 段、
+      // 在终态后若有事件触发 restoreOrder 时让守卫整体失败。排在本轮最末，符合语义。
+      const segsNow = activityStore.get(assistantId) as any[];
+      const maxSeq = segsNow.reduce((m, s) => Math.max(m, Number(s?.seq) || 0), 0);
+      activityStore.upsertMeta(assistantId, {
+        seq: maxSeq + 1,
+        kind: "meta", id: "run-metrics", tag: "step", label: "本轮统计",
+        target: `耗时 ${fmtDur(secs)}` + (inTok || outTok ? ` · tok ${inTok + outTok}` : ""),
+        status: "done",
+        detail: [
+          `执行耗时：${fmtDur(secs)}`,
+          `累计 token：${inTok}+${outTok} = ${inTok + outTok}`,
+          costUsd ? `累计计费：${costUsd.toFixed(6)}` : "",
+          "口径：前端计时 + 服务端 cost_update；历史轮无记录时显示 0",
+        ].filter(Boolean).join("\n"),
+      } as any);
+    } catch { /* 统计失败不影响终态 */ }
     activityStore.finalizeStream(assistantId, outcome === "done" ? "done" : "error", sessionId);
     chatStore.updateMessage(assistantId, { streaming: false });
     timelineStore.setMessageStreaming(assistantId, false);
@@ -769,6 +965,8 @@ export function useAgent() {
             : { runKey: assistantId, sessionId, level: "success", title: "任务完成", body: "本轮任务已完成，点击查看结果。" },
       );
     }
+    // #1209-2：消息由服务端落库，侧栏 store 不会自动更新 → 刷新该会话元信息。
+    void sessionStore.refreshSessionMeta(sessionId);
     if (opts.systemMessage) chatStore.addMessage({ role: "system", content: opts.systemMessage });
     if (opts.refreshProject) {
       projectStore.loadFileTree();
@@ -1307,6 +1505,13 @@ export function useAgent() {
               total: (msg.total as number) || undefined,
             });
             activeToolStatus.value = "awaiting_approval";
+            // #1209-7：授权/提问需要人工介入时发系统通知（此前只有终态成功/失败才会弹）。
+            void notificationsStore.recordApprovalRequest({
+              interruptId: msg.interruptId,
+              sessionId: sessionStore.activeSessionId || "",
+              title: msg.kind === "batch" ? "Agent 需要你回答问题" : "Agent 等待授权",
+              body: String(msg.title || msg.message || msg.toolName || "请查看墨坊中的授权卡片").slice(0, 140),
+            });
             // #47：批量问卷（kind=batch）在本轮执行流内落「向用户提问」段，回答后回显（非末尾卡片）
             if (msg.kind === "batch" && Array.isArray(msg.questions)) {
               activityStore.pushAsk(assistantId, {
@@ -1608,6 +1813,8 @@ export function useAgent() {
             // #187：轮末总结输出预算（token），设置页可调
             summaryMaxTokens: settingsStore.settings.summaryMaxTokens,
             toolTimeout: settingsStore.settings.toolTimeout,
+            // #1210：请求体轨迹预览上限随每条消息下发，改设置后重建实例生效
+            traceBodyPreviewMaxChars: settingsStore.settings.traceBodyPreviewMaxChars,
             // #163：授权等待时长与超时处理方式随每条消息下发（0=永不超时）
             interruptTimeoutMs: settingsStore.settings.interruptTimeoutMs,
             interruptTimeoutAction: settingsStore.settings.interruptTimeoutAction,
@@ -1790,7 +1997,8 @@ export function useAgent() {
       ElMessage.warning("连接未就绪，已放入发送队列（恢复后优先发送）");
       return;
     }
-    chatStore.addMessage({ role: "user", content, images: imgs });
+    // #1210：不再往对话区加独立用户气泡——那样补充问题会固定挂在最下方，上一轮结束后还杵在那。
+    // 补充内容由服务端 injection 事件在执行流里落「中途补充」节点，跟随当前 assistant 消息滚动（对标 WorkBuddy）。
     ElMessage.success("已实时补充给正在执行的 Agent");
   }
 
@@ -1815,11 +2023,7 @@ export function useAgent() {
       ElMessage.warning("连接未就绪，已放回发送队列");
       return;
     }
-    chatStore.addMessage({
-      role: "user",
-      content: item.content,
-      images: item.images?.map((img) => ({ dataUrl: img.dataUrl })),
-    });
+    // #1210：同 sendNow——不往对话区加独立气泡，补充内容由执行流「中途补充」节点承载并跟随滚动。
     ElMessage.success("已实时补充给正在执行的 Agent");
   }
 
@@ -2516,6 +2720,13 @@ export function useAgent() {
               allowRemember: msg.allowRemember,
             });
             activeToolStatus.value = "awaiting_approval";
+            // #1209-7：授权/提问需要人工介入时发系统通知（此前只有终态成功/失败才会弹）。
+            void notificationsStore.recordApprovalRequest({
+              interruptId: msg.interruptId,
+              sessionId: sessionStore.activeSessionId || "",
+              title: msg.kind === "batch" ? "Agent 需要你回答问题" : "Agent 等待授权",
+              body: String(msg.title || msg.message || msg.toolName || "请查看墨坊中的授权卡片").slice(0, 140),
+            });
             // #47：批量问卷（kind=batch）在本轮执行流内落「向用户提问」段，回答后回显（非末尾卡片）
             if (msg.kind === "batch" && Array.isArray(msg.questions)) {
               activityStore.pushAsk(assistantId, {

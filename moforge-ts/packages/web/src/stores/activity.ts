@@ -186,11 +186,24 @@ export const useActivityStore = defineStore("activity", () => {
     const list = ensure(messageId);
     const idx = list.findIndex((s) => s.kind === "meta" && s.id === seg.id);
     if (idx >= 0) {
-      list[idx] = seg;
+      // 审查 P1：整段替换会丢掉原段上的 seq，导致 restoreOrder 守卫整体失败。
+      // 保留 seq 与原对象引用（WeakMap key 稳定），只覆盖业务字段。
+      const old = list[idx] as any;
+      const incoming = seg as any;
+      if (typeof old.seq === "number" && typeof incoming.seq !== "number") incoming.seq = old.seq;
+      Object.assign(old, incoming);
     } else {
       // 规划占位/上下文类元信息尽量靠前；其余按发生顺序追加
       list.push(seg);
     }
+  }
+
+  /** #1209-4：按服务端事件序号恢复因果顺序；旧历史段无 seq 时保持原顺序。 */
+  function restoreOrder(messageId: string) {
+    const list = streams.value[messageId];
+    if (!list || list.length < 2) return;
+    if (!list.every((s) => typeof (s as any).seq === "number")) return;
+    list.sort((a, b) => ((a as any).seq as number) - ((b as any).seq as number));
   }
 
   /** 追加文件改动段（封口尾部文本后插入，保证顺序） */
@@ -260,6 +273,12 @@ export const useActivityStore = defineStore("activity", () => {
       } else if (seg.kind === "meta") {
         if (seg.status === "running") {
           seg.status = outcome === "error" ? "error" : "done";
+          // #1209-3：仅改状态色不够——标签/副标题还停在「分析需求中 · 正在分析需求…」，
+          // 运行结束后读起来仍是「进行中」。终态时一并改成已完成的文案。
+          if (seg.id === "planning") {
+            seg.label = outcome === "error" ? "分析中断" : "分析完成";
+            seg.target = outcome === "error" ? "本轮已结束" : "本轮未生成步骤计划";
+          }
         }
       }
     }
@@ -355,6 +374,7 @@ export const useActivityStore = defineStore("activity", () => {
     pushTool,
     updateTool,
     upsertMeta,
+    restoreOrder,
     pushFile,
     pushAsk,
     updateAsk,

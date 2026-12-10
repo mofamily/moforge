@@ -14,7 +14,11 @@
           <el-icon><Connection /></el-icon>
           <span>Agent 轨迹</span>
         </button>
-        <span class="cp-msg-count">{{ visibleMsgCount }} / {{ chatStore.messages.length }} 条</span>
+        <span class="cp-msg-count" title="本对话区当前显示 / 已加载消息数">对话 {{ visibleMsgCount }} / {{ chatStore.messages.length }} 条</span>
+        <!-- #1209-6：会话级累计 token 与时长常驻，省去用户自己跨轮相加 -->
+        <span class="cp-session-stat" title="服务端 usage_stats 累计 token；时长按会话创建时间计算">
+          会话累计 {{ formatSessionTokens(sessionTokenStats.totalTokens) }} tok · {{ sessionElapsedText }}
+        </span>
         <!-- 问题7：状态徽章 — 移除重复的 WorkspaceIndicator（输入卡 toolbar 已显示 workspace 路径） -->
       </div>
       <div class="cp-actions">
@@ -139,6 +143,7 @@
                 :process-collapsed="hasProcess(m.id) && !!collapsedFlows[m.id]"
                 :segments="activity.get(m.id)"
                 :streaming="m.streaming"
+                :has-round-summary="!!taskStore.roundSummaries.get(m.id)"
               />
             </template>
             <MessageBubbleV2 v-else :msg="cleanMsg(m)" :active-tool-calls="[]" />
@@ -153,6 +158,19 @@
               @copy="() => {}"
               @toggle-flow="toggleFlow(m.id)"
             />
+            <!-- #1210：本轮「中途补充」汇总（对标 WorkBuddy）——过程中补充内容在执行流对应节点显示，
+                 本轮总结出现时执行流自动收起，节点随之隐藏；这里在总结上方汇总列出，保证补充问题不掉队、
+                 不固定挂在对话末尾，也不因执行流收起而丢失。 -->
+            <div v-if="injectsOf(m.id).length && (collapsedFlows[m.id] || !hasProcess(m.id))" class="cp-inject-summary">
+              <div class="cp-inject-sum-title">
+                <el-icon><ChatDotRound /></el-icon>
+                本轮中途补充 {{ injectsOf(m.id).length }} 条
+              </div>
+              <div v-for="(inj, ii) in injectsOf(m.id)" :key="inj.id" class="cp-inject-sum-item">
+                <span class="cp-inject-sum-idx">{{ ii + 1 }}</span>
+                <span class="cp-inject-sum-text">{{ injectText(inj) }}</span>
+              </div>
+            </div>
             <!-- Issue C：逐轮结果汇总卡，按本回合助手消息 id 从逐轮容器取，渲染在该回合末尾（非全局末张） -->
             <!-- #41-问题1：pending=true 表示服务端总结仍在生成，卡片渲染骨架态，避免「凭空蹦出」 -->
             <TaskSummaryCard
@@ -293,6 +311,42 @@ const visibleMessages = computed(() => chatStore.messages.slice(-visibleMsgCount
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 const taskStore = useTaskStore();
+// #1209-6：会话累计 token（服务端权威 usage_stats）+ 会话时长（会话创建时间起算）。
+const sessionTokenStats = ref<{ totalTokens: number; promptTokens: number; completionTokens: number; llmCalls: number; costUsd: number }>({
+  totalTokens: 0, promptTokens: 0, completionTokens: 0, llmCalls: 0, costUsd: 0,
+});
+const sessionElapsedMs = ref(0);
+function formatSessionTokens(n: number): string {
+  const v = Number(n) || 0;
+  return v >= 1000 ? (v / 1000).toFixed(1) + "k" : String(v);
+}
+const sessionElapsedText = computed(() => {
+  const sec = Math.max(0, Math.floor(sessionElapsedMs.value / 1000));
+  if (sec < 60) return sec + "s";
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + "m" + String(sec % 60).padStart(2, "0") + "s";
+  return Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0") + "m";
+});
+async function refreshSessionStats() {
+  const id = sessionStore.activeSessionId;
+  if (!id) { sessionTokenStats.value.totalTokens = 0; return; }
+  try {
+    const res = await fetch(`/api/stats/token/session?sessionId=${encodeURIComponent(id)}`);
+    if (res.ok) sessionTokenStats.value = await res.json();
+  } catch { /* 统计失败不阻断主流程 */ }
+  const meta = sessionStore.sessions.find((x) => x.id === id);
+  if (meta?.createdAt) sessionElapsedMs.value = Math.max(0, Date.now() - new Date(meta.createdAt).getTime());
+}
+watch(() => sessionStore.activeSessionId, () => { void refreshSessionStats(); }, { immediate: true });
+// #1210 审查 P2：会话时长此前只在切会话/消息数变化时算一次，打开后不走动。每秒递增，卸载清理。
+const sessionClock = window.setInterval(() => {
+  const id = sessionStore.activeSessionId;
+  if (!id) return;
+  const meta = sessionStore.sessions.find((x) => x.id === id);
+  if (meta?.createdAt) sessionElapsedMs.value = Math.max(0, Date.now() - new Date(meta.createdAt).getTime());
+}, 1000);
+onUnmounted(() => window.clearInterval(sessionClock));
+watch(() => chatStore.messages.length, () => { void refreshSessionStats(); });
 const queueStore = useMessageQueueStore();
 const activity = useActivityStore();
 const agent = useAgent();
@@ -358,6 +412,17 @@ function flowSummary(id: string): string {
   const s = flowStats.value[id];
   if (!s) return "已收起 0 个过程片段 · 0 次工具调用 · 0 个文件改动（点击展开查看）";
   return `已收起 ${s.count} 个过程片段 · ${s.tools} 次工具调用 · ${s.files} 个文件改动（点击展开查看）`;
+}
+
+/** #1210：本轮中途补充节点（对标 WorkBuddy——过程中随执行流滚动，总结时在总结上方汇总） */
+function injectsOf(id: string): Array<{ id: string; target?: string; detail?: string }> {
+  return (activity.get(id) || []).filter((s: any) => s.kind === "meta" && s.tag === "inject") as any[];
+}
+/** 优先取 detail 里「补充内容：」后的完整文本，回退 target */
+function injectText(inj: { target?: string; detail?: string }): string {
+  const detail = String(inj.detail || "");
+  const m = detail.match(/补充内容：([^\n]*)/);
+  return (m ? m[1] : detail) || String(inj.target || "");
 }
 
 /** #188：是否存在「过程段」。纯问答轮（只有正文）不显示「Agent 执行过程」折叠头 */
@@ -1063,6 +1128,30 @@ function cleanMsg(m: ChatMessage): ChatMessage {
 :root .cp-msg-action-inline {
   margin-top: 6px;
 }
+/* #1210：本轮中途补充汇总（总结上方，对标 WorkBuddy） */
+.cp-inject-summary {
+  margin: 8px 0 2px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--accent, #409eff);
+  background: rgba(var(--accent-rgb), 0.06);
+  border-radius: 0 6px 6px 0;
+}
+.cp-inject-sum-title {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 11px; color: var(--accent, #409eff); font-weight: 600;
+  margin-bottom: 4px;
+}
+.cp-inject-sum-item {
+  display: flex; align-items: flex-start; gap: 6px;
+  font-size: 12px; color: var(--text-secondary); line-height: 1.5;
+  padding: 2px 0;
+}
+.cp-inject-sum-idx {
+  flex-shrink: 0; font-size: 10px; color: var(--text-muted);
+  background: var(--bg-secondary, #f5f7fa); border-radius: 999px;
+  min-width: 16px; text-align: center; padding: 0 4px;
+}
+.cp-inject-sum-text { white-space: pre-wrap; word-break: break-word; }
 .cp-flow-head {
   display: flex;
   align-items: center;
@@ -1213,6 +1302,16 @@ function cleanMsg(m: ChatMessage): ChatMessage {
   .cp-input.is-streaming::before { animation: none; }
 }
 
+.cp-session-stat {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-secondary, var(--bg-input));
+  border-radius: 10px;
+  padding: 0 7px;
+  line-height: 18px;
+  margin-left: 6px;
+  white-space: nowrap;
+}
 .cp-msg-count {
   font-size: 11px;
   color: var(--text-muted);

@@ -78,8 +78,10 @@ export interface WSMessage {
   message?: string;
   /** 确认请求 ID（配合 confirm_result 回传） */
   confirmId?: string;
+    /** #1209-4：服务端事件全局序号，执行流据此恢复真实因果关系 */
+    seq?: number;
   /** 上下文召回提示（已引用轮次/主题） */
-  hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number };
+  hint?: { label: string; topics: string[]; turnCount: number; keyFactCount: number; recentCount?: number; historyTokens?: number; systemTokens?: number };
   /** 任务计划 ID */
   planId?: string;
   /** 任务步骤列表（权威类型 TaskPlanStep，§4.1.1） */
