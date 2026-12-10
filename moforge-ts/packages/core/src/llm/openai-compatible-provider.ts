@@ -192,8 +192,17 @@ export class OpenAICompatibleProvider implements LLMProvider {
       | { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number }
       | undefined;
     let lastFinishReason: ChatChunk["finishReason"] = null;
+    // #287：OpenAI 兼容流每块都带顶层 id/model/created；记录下来供轨迹展示与排障。
+    let lastResponseMeta: ChatChunk["responseMeta"] | undefined;
 
     for await (const chunk of stream) {
+      if (chunk.id || chunk.model || typeof chunk.created === "number") {
+        lastResponseMeta = {
+          id: typeof chunk.id === "string" ? chunk.id : undefined,
+          model: typeof chunk.model === "string" ? chunk.model : undefined,
+          created: typeof chunk.created === "number" ? chunk.created : undefined,
+        };
+      }
       const u = chunk.usage as
         | { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
         | null
@@ -252,6 +261,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
         reasoning_content: delta.reasoning_content || delta.reasoning || undefined,
         toolCalls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls : undefined,
         finishReason: (finishReason as ChatChunk["finishReason"]) || null,
+      responseMeta: lastResponseMeta,
       };
     }
 
@@ -262,6 +272,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
         toolCalls: undefined,
         finishReason: lastFinishReason,
         usage: lastUsage,
+        responseMeta: lastResponseMeta,
       };
     }
   }

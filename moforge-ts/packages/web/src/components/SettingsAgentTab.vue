@@ -29,6 +29,25 @@
         />
       </SettingRow>
 
+      <SettingRow title="请求体轨迹上限（字符）" desc="调用模型详情里「请求体」完整保存多少字符。默认 2MB（2097152），正常 AI 请求约 1MB 足够；调大后执行流详情可看完整 JSON。保存后下一条消息生效">
+        <input type="number" class="modern-input"
+          :value="settingsStore.draft.traceBodyPreviewMaxChars"
+          @input="(e) => handleTraceBodyPreviewChange((e.target as HTMLInputElement).value)"
+          min="1024" step="1024" />
+      </SettingRow>
+
+      <SettingRow title="会话内切换模型" desc="Agent 正在执行时切换模型的生效时机。跨窗口大小的模型若实时切换，历史上下文可能已按旧窗口裁剪，导致占用显示跳变">
+        <el-select
+          :model-value="settingsStore.draft.modelSwitchPolicy || 'next'"
+          class="modern-input"
+          @update:model-value="(v: string) => settingsStore.draft.modelSwitchPolicy = v as any"
+        >
+          <el-option label="下一条消息生效（推荐）" value="next" />
+          <el-option label="实时切换（下一次 LLM 调用）" value="realtime" />
+          <el-option label="运行中禁止切换" value="disabled" />
+        </el-select>
+      </SettingRow>
+
       <SettingRow title="工具超时（秒）" desc="单个工具调用最长等待时长，超时将中断并允许你重试或回滚">
         <input
           type="number"
@@ -119,6 +138,13 @@ function handleMaxTurnsChange(v: string) {
 function handleSummaryMaxTokensChange(v: string) {
   const n = parseInt(v);
   settingsStore.draft.summaryMaxTokens = Number.isFinite(n) && n >= 1024 ? n : 8192;
+
+// #1210：请求体轨迹上限（字符），最小 1024，默认 2MB
+function handleTraceBodyPreviewChange(v: string) {
+  const n = Number(v);
+  settingsStore.draft.traceBodyPreviewMaxChars =
+    Number.isFinite(n) && n >= 1024 ? Math.floor(n) : 2097152;
+}
 }
 function handleToolTimeoutChange(v: string) {
   settingsStore.draft.toolTimeout = parseInt(v) || 120;

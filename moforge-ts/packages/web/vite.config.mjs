@@ -14,18 +14,26 @@ import { readFile } from "node:fs/promises";
  * 因此用 pre-load 钩子在 Vite 读 map 之前剥掉该注释，使其找不到 map 注释、不再尝试读取。
  */
 function stripMonacoSourceMapComment() {
+  const clean = (code) => code.replace(/\/\/[#@]\s*sourceMappingURL=[^\n]*\n?/g, "");
+  const isMonacoJs = (id) => id.includes("monaco-editor") && /\.(m?js)(\?|$)/.test(id);
   return {
     name: "strip-monaco-sourcemap-comment",
     enforce: "pre",
     async load(id) {
-      if (!id.includes("monaco-editor") || !id.endsWith(".js")) return null;
+      // #1210：id 可能带 query（?v=xxx），旧 endsWith(".js") 会漏掉 → 用正则允许 query
+      if (!isMonacoJs(id)) return null;
       try {
-        const code = await readFile(id, "utf-8");
+        const code = await readFile(id.split("?")[0], "utf-8");
         if (!code.includes("sourceMappingURL")) return null; // 无注释不拦截，走默认读取
-        return code.replace(/\/\/[#@]\s*sourceMappingURL=[^\n]*\n?/g, "");
+        return clean(code);
       } catch {
         return null;
       }
+    },
+    // #1210：transform 兜底——即使 load 因缓存/时序没拦住，这里再剥一次，双保险
+    transform(code, id) {
+      if (!isMonacoJs(id) || !code.includes("sourceMappingURL")) return null;
+      return clean(code);
     },
   };
 }

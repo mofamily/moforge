@@ -146,6 +146,8 @@ export interface AgentLoopConfig {
   maxContextTokens?: number;
   /** #187：轮末总结单次输出预算（token），默认 8192；长报告需要更大时由配置提高 */
   summaryMaxTokens?: number;
+  /** #1210：请求体轨迹预览上限（字符），默认 2MB；0/未配置回落默认 */
+  traceBodyPreviewMaxChars?: number;
   /** 单个工具执行的最长耗时（毫秒），超时按失败处理 */
   toolTimeout?: number;
   /** #163：HITL 中断等待上限（毫秒）。传 0 或负数 = 永不超时；缺省用 10 分钟 */
@@ -211,6 +213,8 @@ export class AgentLoop {
   private maxContextTokens: number;
   /** #187：轮末总结单次输出预算（token） */
   private summaryMaxTokens: number;
+  /** #1210：请求体轨迹预览上限（字符） */
+  private traceBodyPreviewMaxChars: number;
   /** 工具执行超时（毫秒） */
   private toolTimeout: number;
   /** 工作区根目录 */
@@ -428,6 +432,11 @@ export class AgentLoop {
         ? config.summaryMaxTokens
         : 8192;
     this.toolTimeout = config.toolTimeout || DEFAULT_CONFIG.agent.toolTimeout;
+    // #1210：请求体预览上限（字符），缺省 2MB；非法/0 回落默认
+    this.traceBodyPreviewMaxChars =
+      typeof config.traceBodyPreviewMaxChars === "number" && config.traceBodyPreviewMaxChars >= 1024
+        ? config.traceBodyPreviewMaxChars
+        : 2 * 1024 * 1024;
     // #163：用 typeof 判定而非 `||`——0 是合法值（永不超时），不能被 `||` 吞成默认
     this.interruptTimeoutMs =
       typeof config.interruptTimeoutMs === "number"
@@ -761,6 +770,7 @@ export class AgentLoop {
     finishReason: string | null;
     reasoning?: string | null;
     usage?: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number };
+    responseMeta?: { id?: string; model?: string; created?: number };
   }> {
     let lastError: unknown;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -768,6 +778,8 @@ export class AgentLoop {
         let fullContent = "";
         let finalToolCalls: ToolCall[] = [];
         let finishReason: string | null = null;
+        // #287：响应顶层 id/model/created 从 Provider 末块透传到轨迹。
+        let lastResponseMeta: { id?: string; model?: string; created?: number } | undefined;
         let lastUsage:
           | { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number }
           | undefined;
@@ -778,6 +790,7 @@ export class AgentLoop {
           reasoningEffort: this.reasoningEffort,
           signal,
         })) {
+          if (chunk.responseMeta) lastResponseMeta = chunk.responseMeta;
           // §H2：推理流（reasoning_content）原样透传为 reasoning 字段，
           // 不再丢弃——这是「真实 LLM 思考流」可见化的数据源头。
           if (chunk.reasoning_content) {
@@ -819,6 +832,7 @@ export class AgentLoop {
           finishReason,
           reasoning: null,
           usage: lastUsage,
+          responseMeta: lastResponseMeta,
         };
         return;
       } catch (error: unknown) {
@@ -1134,13 +1148,19 @@ export class AgentLoop {
         requestMeta: reqMeta
           ? {
               ...reqMeta,
+              // #1210：请求体预览上限从 4000 提到 2MB——旧上限把含长系统提示的 JSON 截断成非法 JSON，
+              // 前端 JSON.parse 失败只能退化成纯文本（用户实测「请求体显示为文本且被截断」）。
+              // 用户明确：正常 AI 交互请求体约 1MB 级，直接完整保存即可，不必担心 DB 膨胀；
+              // 2MB 仅作防异常的兜底（恶意/超大请求不至于撑爆 sessions.db）。
               bodyPreview: reqMeta.bodyPreview
-                ? this.filterCredentials(reqMeta.bodyPreview.slice(0, 4000))
+                ? this.filterCredentials(reqMeta.bodyPreview.slice(0, this.traceBodyPreviewMaxChars))
                 : undefined,
             }
           : undefined,
       });
       let turnUsage: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number } | undefined;
+      // #287：本次 LLM 响应的顶层元数据，随 llm_response 轨迹落库。
+      let turnResponseMeta: { id?: string; model?: string; created?: number } | undefined;
 
       try {
         // #233：部分模型（deepseek-v4.1-flash 等）**不走** reasoning_content 通道，
@@ -1155,6 +1175,7 @@ export class AgentLoop {
           3,
           this.abortController?.signal,
         )) {
+          if (chunk.responseMeta) turnResponseMeta = chunk.responseMeta;
           // §H2：推理流可见化——reasoning_content 转为 thinking(chat) 事件
           if (chunk.reasoning) {
             this.costOutputChars += chunk.reasoning.length;
@@ -1260,6 +1281,7 @@ export class AgentLoop {
                 cache: turnUsage.cacheReadTokens ?? 0,
               }
             : this.estimateTokenUsage(activeMessages, fullContent),
+          responseMeta: turnResponseMeta,
         });
 
         // §18.6.1 H1: 取消后提前收尾
@@ -3115,7 +3137,8 @@ export class AgentLoop {
       toolName,
       commandPreview: command,
       // 不给「记住此授权」勾选框：approve 只在本会话/本进程内有效，重启即失效，
-      // 长期放行请走配置通道 MOFORGE_ALLOWED_DIRS（旧 AI_TOOL_ALLOWED_DIRS 兼容；勾选框在这里会是假开关）
+      // 长期放行请让用户在「当前工作空间」添加受信任目录，或设置 MOFORGE_ALLOWED_DIRS
+      // （旧 AI_TOOL_ALLOWED_DIRS 兼容；这里的勾选框只管本会话，做不了持久化，故不给假开关）
       allowRemember: false,
     };
     yield interruptEvent;
@@ -3161,7 +3184,8 @@ export class AgentLoop {
     why = "",
   ): Generator<AgentEvent, false, unknown> {
     const denyText = `错误: 命令涉及工作目录外的路径 ${guardPath}，已被拒绝${why ? `（${why}）` : ""}。` +
-      `如确需放行，请由用户批准授权卡、设置环境变量 MOFORGE_ALLOWED_DIRS（冒号分隔绝对目录），或把文件放进当前工作目录。`;
+      `如确需放行，请由用户批准授权卡、在当前工作空间的「受信任目录」中添加该目录、`
+      + `或设置环境变量 MOFORGE_ALLOWED_DIRS（冒号分隔绝对目录），或把文件放进当前工作目录。`;
     const msg = { role: "tool" as const, tool_call_id: toolCallId ?? "", content: denyText };
     this.messages.push(msg);
     if (extraSink) extraSink.push(msg);
@@ -4240,6 +4264,8 @@ export class AgentLoop {
           : undefined,
       });
       let turnUsage: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number } | undefined;
+      // #287：本次 LLM 响应的顶层元数据，随 llm_response 轨迹落库。
+      let turnResponseMeta: { id?: string; model?: string; created?: number } | undefined;
 
       try {
         for await (const chunk of this.retryChat(
@@ -4248,6 +4274,7 @@ export class AgentLoop {
           3,
           this.abortController?.signal,
         )) {
+          if (chunk.responseMeta) turnResponseMeta = chunk.responseMeta;
           if (chunk.content) {
             fullContent += chunk.content;
             // #58:补上输出字符累计（原计划子循环漏计输出，成本恒缺输出项）
@@ -4327,6 +4354,7 @@ export class AgentLoop {
               cache: turnUsage.cacheReadTokens ?? 0,
             }
           : this.estimateTokenUsage(this.messages, fullContent),
+        responseMeta: turnResponseMeta,
       });
 
       if (finalToolCalls.length === 0) {

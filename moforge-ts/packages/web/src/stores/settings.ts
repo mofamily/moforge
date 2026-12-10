@@ -61,6 +61,10 @@ const SAVE_MODE_KEYS = [
   "interruptTimeoutAction",
   "toolPermissions",
   "embedding",
+  // 审查 P0：会话内模型切换策略必须走保存后生效；不在白名单则写 draft 后永不提交，UI 永远读默认值。
+  "modelSwitchPolicy",
+  // #1210：请求体预览上限——构造期固化进 AgentLoop，改后需重建实例（进 cacheKey）
+  "traceBodyPreviewMaxChars",
 ] as const;
 
 /** 草稿层类型：仅含 save-mode 键（AppSettings 的子集）。 */
@@ -435,6 +439,9 @@ export const useSettingsStore = defineStore("settings", () => {
 
     toolTimeout: 120,
 
+    // #1209 审查：默认「下一条消息生效」——避免跨窗口模型在 Agent 循环中途换引擎导致上下文错配。
+    modelSwitchPolicy: "next" as const,
+
 
     // #163：授权等待 10 分钟、超时按拒绝（与 core 旧硬编码一致，保持行为不变，但现在可改）
 
@@ -463,6 +470,9 @@ export const useSettingsStore = defineStore("settings", () => {
 
     // #187：轮末总结输出预算（token）；长报告可调高，0 视为未配置回落 8192
     summaryMaxTokens: 8192,
+
+    // #1210：请求体轨迹预览上限（字符），默认 2MB（2097152）；0/非法回退默认
+    traceBodyPreviewMaxChars: 2097152,
 
 
     execution: {

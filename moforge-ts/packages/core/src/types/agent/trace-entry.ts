@@ -83,6 +83,8 @@ export interface TraceEntry {
     /** true 表示 Provider 未回传真实 usage，此处为「字符估算」（≈4 字符/token），供 UI 标注区分 */
     estimated?: boolean;
   };
+  /** #287：LLM 响应顶层元数据（OpenAI id/model/created）；Provider 不回传时缺省 */
+  responseMeta?: { id?: string; model?: string; created?: number };
   /** LLM 调用失败时的错误原文（脱敏）；仅 finishReason="error" 时出现（§能力B：失败调用也要留痕，避免右栏只有请求没有响应） */
   error?: string;
   // —— tool ——

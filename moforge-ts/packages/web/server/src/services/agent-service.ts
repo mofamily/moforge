@@ -160,11 +160,17 @@ export function mapContextUsage(meta: ContextInfoMeta) {
  */
 export function mapContextHint(meta: ContextInfoMeta) {
   const n = (meta.turnsRetrieved?.length) || 0;
+  const bd = meta.tokenBreakdown || {};
   return {
     label: `已引用 ${n} 轮历史`,
     topics: meta.topicsReferenced || [],
     turnCount: n,
     keyFactCount: 0,
+    // #1209-4：旧 hint 只有 RAG 召回轮次；未启用 RAG 时恒为 0，用户误以为「上下文全 0」。
+    // 历史窗口消息数 / token 是另一口径，一并下发让前端分开展示。
+    recentCount: bd.memoryItems ?? bd.memoryTurns ?? 0,
+    historyTokens: bd.recentMessages ?? 0,
+    systemTokens: bd.systemPrompt ?? 0,
   };
 }
 
@@ -210,9 +216,15 @@ function makeConfigKey(config: {
   baseURL: string;
   execution?: { mode?: string };
   reasoningEffort?: string;
+  // #1209-11：这三个值在 AgentLoop 构造时固化，改设置后必须重建实例才生效
+  toolTimeout?: number;
+  maxTurns?: number;
+  summaryMaxTokens?: number;
+  // #1210：请求体预览上限构造期固化，改后必须重建实例
+  traceBodyPreviewMaxChars?: number;
 }): string {
   // 思考强度入键：切档位要重建会话实例，否则新档位永远不会生效
-  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.mode || "auto"}|${config.reasoningEffort || ""}`;
+  return `${config.providerId}|${config.model}|${config.baseURL}|${shortHash(config.apiKey)}|${config.execution?.mode || "auto"}|${config.reasoningEffort || ""}|${config.toolTimeout ?? 120}|${config.maxTurns ?? 30}|${config.summaryMaxTokens ?? ""}|${config.traceBodyPreviewMaxChars ?? ""}`;
 }
 
 /**
@@ -325,6 +337,25 @@ function isRealEmbedKey(k: unknown): boolean {
 }
 
 export class AgentService extends EventEmitter {
+  /** #1209-4：服务端事件全局序号。前端执行流按此排序，避免 trace 迟到导致工具排在模型调用之前。 */
+  private eventSeq = 0;
+
+  /**
+   * #1210 审查 P0：统一注入事件序号。
+   * 此前 42 处 emit 中仅 4 处带 seq，前端 restoreOrder 的 every(seq is number) 守卫必然失败，
+   * 导致「trace 迟到 → 工具排在模型调用前」的排序修复整体落空。
+   * 覆写 emit：所有 agentEvent 消息在发出前补 seq（已显式带 seq 的保持不变），一处覆盖全部 emit 点。
+   * 覆写在 AgentService 层而非每个 WS handler，避免多客户端连同一会话时各 handler 重复取号。
+   */
+  emit(event: string | symbol, ...args: any[]): boolean {
+    if (event === "agentEvent" && args.length >= 2) {
+      const msg = args[1];
+      if (msg && typeof msg === "object" && typeof msg.seq !== "number") {
+        msg.seq = ++this.eventSeq;
+      }
+    }
+    return super.emit(event, ...args);
+  }
   /** 当前正在运行（活跃）的 Agent 实例，按 sessionId 索引。 */
   private activeAgents = new Map<string, any>();
   /** P1-3：正处于「取消中」的会话集合；cancelAgent 保留 runPromises 以避免旧 run 未落定时被误判为无在途。 */
@@ -1730,6 +1761,8 @@ export class AgentService extends EventEmitter {
             interruptTimeoutAction: config.interruptTimeoutAction,
             maxContextTokens: config.maxContextTokens,
             summaryMaxTokens: config.summaryMaxTokens,
+            // #1210：请求体轨迹预览上限（构造期固化，改后经 cacheKey 重建）
+            traceBodyPreviewMaxChars: config.traceBodyPreviewMaxChars,
             // cwd 落在选中的目录 projectPath（层1）；所有 file/bash/search 工具 cwd 随之整体迁移，与文件树根一致
             workspacePath,
             contextComposer: composer,
@@ -2072,6 +2105,11 @@ export class AgentService extends EventEmitter {
         // LLM 判为简单任务（requiresPlan=false）且有落地动作：不建 plan，直接 agent.run 出结果；
         // 纯问答（无操作且不需规划）则不标简单任务徽标。
         isSimpleTask = shouldExecute && !needsPlan;
+        // #1209-8：判定完成即立刻告知前端「本轮无需拆解」，不要等 done 才翻状态。
+        // 用户在长 LLM 调用期间看到的一直是「正在拆解任务」，与真实阶段不符。
+        // #1210 审查 P1：此处提前发的 task_simple 与 done 前的同名事件双发，
+        // 前端每次都 finalizeStream(done) 会提前关闭流式，后续 LLM/工具段写进已完成流并被终态锁拒绝。
+        // 统一只在 done 前发一次（见下方 isSimpleTask && !cancelled 分支）。
       } catch (planningErr) {
         // #30-2：规划块内任何未预期异常都留痕（原先 `catch { /* optional */ }` 静默吞），
         // 避免「复杂任务未被拆解 / 简单任务无徽标」这类退化无迹可查。此处不阻断本轮，照常退回直接执行。
@@ -2118,6 +2156,7 @@ export class AgentService extends EventEmitter {
             // 通过 mapContextUsage / mapContextHint 映射为前端用量面板与「已引用 X 轮历史」提示
             this.emit("agentEvent", sessionId, {
               type: "context_hint",
+              seq: ++this.eventSeq,
               hint: mapContextHint(meta),
             } as WSMessage);
             {
@@ -2151,6 +2190,7 @@ export class AgentService extends EventEmitter {
             // 通过 mapContextUsage / mapContextHint 映射为前端用量面板与「已引用 X 轮历史」提示
             this.emit("agentEvent", sessionId, {
               type: "context_hint",
+              seq: ++this.eventSeq,
               hint: mapContextHint(meta),
             } as WSMessage);
             {
@@ -2425,6 +2465,7 @@ export class AgentService extends EventEmitter {
       logger.warn("agent", `[错误] 会话 ${sessionId}：${event.message || event.content || "未知错误"}`);
     }
     const wsMsg: WSMessage = {
+      seq: ++this.eventSeq,
       type: event.type as WSMessage["type"],
       content: event.content,
       toolName: event.toolName,
@@ -2479,7 +2520,7 @@ export class AgentService extends EventEmitter {
       } catch {
         /* persistence best-effort */
       }
-      this.emit("agentEvent", sessionId, { type: "trace", entry: event.entry } as WSMessage);
+      this.emit("agentEvent", sessionId, { type: "trace", seq: ++this.eventSeq, entry: event.entry } as WSMessage);
       return;
     }
 

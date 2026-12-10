@@ -24,4 +24,6 @@ export interface ChatChunk {
     /** 缓存命中（prompt cache read）token 数：部分 Provider 在 usage.prompt_tokens_details.cached_tokens 返回 */
     cacheReadTokens?: number;
   };
+  /** #287：LLM 响应顶层元数据（OpenAI id/model/created），Provider 不支持时可缺省 */
+  responseMeta?: { id?: string; model?: string; created?: number };
 }

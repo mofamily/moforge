@@ -15,6 +15,8 @@ export interface RunAgentConfig {
   maxContextTokens?: number;
   /** #187：轮末总结单次输出预算（token），默认 8192 */
   summaryMaxTokens?: number;
+  /** #1210：请求体轨迹预览上限（字符），默认 2MB */
+  traceBodyPreviewMaxChars?: number;
   /** #163：授权等待上限（毫秒），0 = 永不超时；缺省由 core 用 10 分钟 */
   interruptTimeoutMs?: number;
   /** #163：超时处理方式 decline | pause_only | wait */

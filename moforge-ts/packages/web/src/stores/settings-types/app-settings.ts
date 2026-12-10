@@ -23,6 +23,10 @@ export interface AppSettings {
   summaryMaxTokens: number;
   /** 单个工具调用超时（秒） */
   toolTimeout: number;
+  /** #1210：调用模型轨迹里请求体预览的保存上限（字符）。默认 2MB；正常请求约 1MB，可调大。 */
+  traceBodyPreviewMaxChars: number;
+  /** #1209 审查：会话内模型切换策略。next=本轮结束后生效（默认）/ realtime=下一次 LLM 调用即生效 / disabled=运行中禁止切换 */
+  modelSwitchPolicy: 'next' | 'realtime' | 'disabled';
   /** #163：Agent 请求授权时最多等待多久（毫秒）；0 = 永不超时 */
   interruptTimeoutMs: number;
   /** #163：授权等待超时后的处理方式：decline=按拒绝 / pause_only=仅暂停不否决 / wait=一直等 */
