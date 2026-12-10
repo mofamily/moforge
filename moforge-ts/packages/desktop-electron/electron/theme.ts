@@ -27,9 +27,12 @@ export function windowThemeColors(effective: "dark" | "light"): {
   titleBarOverlayColor: string;
   symbolColor: string;
 } {
+  // #284 审查：overlay 横跨窗口顶部 40px，正好盖住渲染层的 status-bar / sidebar-brand，
+  // 这两块用 --bg-secondary（dark #16161e / light #f7f8fa）。overlay 若用 --bg-primary
+  // （#1a1b26 / #ffffff）会在顶栏出现一条异色带。两处对齐，symbolColor 对比度仍足够。
   return effective === "dark"
-    ? { backgroundColor: "#1a1b26", titleBarOverlayColor: "#1a1b26", symbolColor: "#ffffff" }
-    : { backgroundColor: "#ffffff", titleBarOverlayColor: "#ffffff", symbolColor: "#1a1b26" };
+    ? { backgroundColor: "#1a1b26", titleBarOverlayColor: "#16161e", symbolColor: "#ffffff" }
+    : { backgroundColor: "#ffffff", titleBarOverlayColor: "#f7f8fa", symbolColor: "#1a1b26" };
 }
 
 function persistedConfigPath(home: string, env: NodeJS.ProcessEnv): string {

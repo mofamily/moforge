@@ -1,6 +1,23 @@
 <template>
   <div class="desktop-tab">
     <SettingCard
+      title="关闭窗口行为"
+      desc="决定点主窗口右上角 × 时是缩到托盘还是真正退出。此设置仅在桌面端生效，Web 页面无此概念"
+      mode="instant"
+    >
+      <SettingRow
+        title="关闭窗口时缩到托盘"
+        desc="开启：点 × 隐藏到托盘，Agent 任务在后台继续跑，需从托盘菜单「退出」才真正结束。关闭：点 × 立即退出整个软件（桌宠一并关闭），正在运行的任务会被中断"
+      >
+        <el-switch
+          :model-value="closeBehavior?.closeToTray ?? true"
+          :loading="closeBehaviorLoading"
+          :disabled="!hasDesktopBridge"
+          @change="handleCloseBehavior"
+        />
+      </SettingRow>
+    </SettingCard>
+    <SettingCard
       title="桌宠 · 墨滴仔"
       desc="墨坊桌面端的桌面陪伴功能。默认关闭；开启后出现在桌面右下角，可拖拽、单击互动、右键更多。两级关闭都会立即销毁窗口——没有隐藏的后台进程"
       mode="instant"
@@ -44,11 +61,38 @@ const desktop = window.moforgeDesktop;
 const hasDesktopBridge = Boolean(desktop);
 const petState = ref<{ enabled: boolean; visible: boolean } | null>(null);
 const petLoading = ref(false);
+/** #283 关窗行为：默认缩托盘，false = 点 × 真正退出。 */
+const closeBehavior = ref<{ closeToTray: boolean } | null>(null);
+const closeBehaviorLoading = ref(false);
 
 onMounted(async () => {
-  if (!desktop?.petGetState) return;
-  petState.value = await desktop.petGetState();
+  // #284 审查：两个 IPC 读取互不依赖，各自兜底。否则 getCloseBehavior 一旦 reject，
+  // async onMounted 中断，后面的桌宠状态永远加载不出来（开关显示假值）。
+  if (desktop?.getCloseBehavior) {
+    try {
+      closeBehavior.value = await desktop.getCloseBehavior();
+    } catch {
+      /* 读失败保持默认 true（缩托盘） */
+    }
+  }
+  if (desktop?.petGetState) {
+    try {
+      petState.value = await desktop.petGetState();
+    } catch {
+      /* 读失败保持默认值 */
+    }
+  }
 });
+
+async function handleCloseBehavior(v: boolean | string | number) {
+  if (!desktop?.setCloseBehavior) return;
+  closeBehaviorLoading.value = true;
+  try {
+    closeBehavior.value = await desktop.setCloseBehavior(Boolean(v));
+  } finally {
+    closeBehaviorLoading.value = false;
+  }
+}
 
 async function handleEnabled(v: boolean | string | number) {
   if (!desktop?.petSetEnabled) return;

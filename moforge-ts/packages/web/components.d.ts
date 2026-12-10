@@ -16,6 +16,8 @@ declare module 'vue' {
     ContextMenu: typeof import('./src/components/ContextMenu.vue')['default']
     ContextUsageBar: typeof import('./src/components/ContextUsageBar.vue')['default']
     CreateTaskModal: typeof import('./src/components/CreateTaskModal.vue')['default']
+    DataDirGuide: typeof import('./src/components/DataDirGuide.vue')['default']
+    DataDirMigrationDialog: typeof import('./src/components/DataDirMigrationDialog.vue')['default']
     DbViewer: typeof import('./src/components/DbViewer.vue')['default']
     DiffViewer: typeof import('./src/components/DiffViewer.vue')['default']
     DirectoryBrowser: typeof import('./src/components/DirectoryBrowser.vue')['default']
@@ -28,7 +30,6 @@ declare module 'vue' {
     ElInput: typeof import('element-plus/es')['ElInput']
     ElInputNumber: typeof import('element-plus/es')['ElInputNumber']
     ElOption: typeof import('element-plus/es')['ElOption']
-    ElOptionGroup: typeof import('element-plus/es')['ElOptionGroup']
     ElPopover: typeof import('element-plus/es')['ElPopover']
     ElRadio: typeof import('element-plus/es')['ElRadio']
     ElRadioButton: typeof import('element-plus/es')['ElRadioButton']
@@ -58,6 +59,7 @@ declare module 'vue' {
     SettingsAboutTab: typeof import('./src/components/SettingsAboutTab.vue')['default']
     SettingsAgentTab: typeof import('./src/components/SettingsAgentTab.vue')['default']
     SettingsAppearanceTab: typeof import('./src/components/SettingsAppearanceTab.vue')['default']
+    SettingsAutonomyTab: typeof import('./src/components/SettingsAutonomyTab.vue')['default']
     SettingsCapabilityTab: typeof import('./src/components/SettingsCapabilityTab.vue')['default']
     SettingsDataTab: typeof import('./src/components/SettingsDataTab.vue')['default']
     SettingsDesktopTab: typeof import('./src/components/SettingsDesktopTab.vue')['default']
@@ -78,5 +80,6 @@ declare module 'vue' {
     VendorConfigCard: typeof import('./src/components/VendorConfigCard.vue')['default']
     WorkspaceIndicator: typeof import('./src/components/WorkspaceIndicator.vue')['default']
     WorkspacePicker: typeof import('./src/components/WorkspacePicker.vue')['default']
+    WorkspaceTrustedDirs: typeof import('./src/components/WorkspaceTrustedDirs.vue')['default']
   }
 }
