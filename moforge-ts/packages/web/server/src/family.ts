@@ -6,6 +6,7 @@ import {
   atomicWrite,
   defineCapability,
   familyCall,
+  FAMILY_CAPABILITIES,
   heartbeat,
   newToken,
   register,
@@ -23,7 +24,9 @@ export function registryEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const registry = env.MOFORGE_REGISTRY ?? env.MOFANG_REGISTRY;
   if (registry === "1") return true;
   if (registry === "0") return false;
-  return !(env.MOFORGE_DATA_DIR ?? env.MOFANG_DATA_DIR) && !env.NODE_TEST_CONTEXT;
+  // v3 §6：DATA_DIR 现在每个正常用户都会设置，不能再用它推断"隔离测试"。
+  if (env.MOFORGE_ISOLATED === "1") return false;
+  return !env.NODE_TEST_CONTEXT;
 }
 
 export async function ensureFamilyToken(dataDir: string): Promise<string> {
@@ -62,10 +65,15 @@ export async function startFamilyRegistry(options: {
 
   const manifest = defineCapability({
     id: FAMILY_PRODUCT_ID,
-    name: "墨坊 Mofang",
+    name: "墨坊 MoForge",
     version: options.version,
     port: options.port,
-    capabilities: ["local-ai-workbench", "family-health"],
+    capabilities: [
+      FAMILY_CAPABILITIES.localAiWorkbench,
+      FAMILY_CAPABILITIES.familyHealth,
+      FAMILY_CAPABILITIES.contentRefine,
+      FAMILY_CAPABILITIES.modelChat,
+    ],
     dataDir: options.dataDir,
   });
   const result = await register(manifest, { env });
