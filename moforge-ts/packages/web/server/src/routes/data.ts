@@ -129,7 +129,8 @@ const SENSITIVE = /(key|secret|token|password|credential)/i;
  * 反而没法核对用量。显式排除这一类。
  */
 const SENSITIVE_COUNT_COLUMN = /^(tokens|prompt_tokens|completion_tokens|total_tokens|cached_tokens|reasoning_tokens)$/i;
-const MAX_LIMIT = 200;
+/** #1211：分页上限提到 1000（前端可选 50/200/500/1000），仍单次封顶避免拉爆浏览器 */
+const MAX_LIMIT = 1000;
 
 function maskRow(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -137,7 +138,8 @@ function maskRow(row: Record<string, unknown>): Record<string, unknown> {
     if (SENSITIVE.test(k) && !SENSITIVE_COUNT_COLUMN.test(k) && v != null && String(v).length > 0) {
       out[k] = "****" + String(v).slice(-4);
     } else if (typeof v === "string" && v.length > 400) {
-      out[k] = v.slice(0, 400) + `…（共 ${v.length} 字符，已截断）`;
+      // #1211：列表不再传输长文本/大 JSON 正文，只给长度占位；完整内容走 /table/:name/row 单行接口
+      out[k] = `[长文本 ${v.length} 字符 · 点「查看」获取完整内容]`;
     } else {
       out[k] = v;
     }
@@ -196,6 +198,43 @@ dataRouter.get("/table/:name", (req, res) => {
     db?.close();
   }
 });
+
+/**
+ * #1211：GET /table/:name/row?offset=N — 取单行完整数据（列表占位时用）。
+ * 仍走只读 + 白名单 + 敏感列脱敏，但不再截断长文本/JSON，供「查看」弹窗展示。
+ */
+dataRouter.get("/table/:name/row", (req, res) => {
+  if (!requireAuth(req, res)) return;
+  let db: SqliteDb | null = null;
+  try {
+    db = openReadonly();
+    const name = String(req.params.name || "");
+    if (!listTableNames(db).includes(name)) return res.status(404).json({ error: "表不存在" });
+    const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
+    const ident = quoteIdent(name);
+    // 用 LIMIT 1 OFFSET 定位到该行；单行查询即使含大 JSON 也可控
+    const row = db.prepare(`SELECT * FROM ${ident} LIMIT 1 OFFSET ?`).get(offset);
+    if (!row) return res.status(404).json({ error: "行不存在（可能已被删除）" });
+    res.json({ name, offset, row: maskRowFull(row) });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error)?.message || String(err) });
+  } finally {
+    db?.close();
+  }
+});
+
+/** 详情用脱敏：只打码敏感列，不截断长度。 */
+function maskRowFull(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (SENSITIVE.test(k) && !SENSITIVE_COUNT_COLUMN.test(k) && v != null && String(v).length > 0) {
+      out[k] = "****" + String(v).slice(-4);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
 
 /**
  * GET /session/:id — 按会话 id 统计各表残留行数。

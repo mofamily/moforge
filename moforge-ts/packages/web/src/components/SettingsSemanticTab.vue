@@ -42,25 +42,27 @@
           </el-radio-group>
         </div>
 
-        <!-- 跟随模式：只读展示当前生效渠道与自动匹配的向量模型 -->
+        <!-- 跟随模式：只读展示当前生效渠道与自动匹配的向量模型（仅作来源展示，不可在此修改） -->
         <template v-if="mode === 'follow'">
           <div class="st-row">
             <span class="st-label">当前对话厂商</span>
             <div class="st-control st-follow-card">
               <div class="st-follow-name">
                 <b>{{ activeProviderName || "（未选择厂商）" }}</b>
+                <span class="st-mode-tag">仅作来源展示 · 不可在此修改</span>
                 <span class="st-hint">{{ activeBaseURL }}</span>
               </div>
               <div class="st-hint">
-                向量模型自动匹配：<code>{{ fallbackModel }}</code>；API Key 直接使用该厂商已配置的
+                当前派生模型（只读，由对话厂商决定）：<code>{{ fallbackModel }}</code>；API Key 直接使用该厂商已配置的
                 （不重复存储、前端不显示明文）。切换对话厂商时自动跟随，无需修改本页。
               </div>
             </div>
           </div>
         </template>
 
-        <!-- 独立模式：完整字段（与对话模型解耦） -->
+        <!-- 独立模式：完整字段（与对话模型完全隔离，保存只影响语义检索） -->
         <template v-else>
+          <p class="st-isolation-hint">独立配置：与对话模型完全隔离，保存只影响语义检索（向量化），不会改动对话区模型。</p>
           <div class="st-row">
             <span class="st-label">Embedding 厂商</span>
             <el-select v-model="emb.provider" class="st-control" @change="onProviderChange">
@@ -73,7 +75,30 @@
 
           <div class="st-row">
             <span class="st-label">模型</span>
-            <el-input v-model="emb.model" placeholder="如 text-embedding-3-small / embedding-3" class="st-control" />
+            <!-- #1213：模型下拉——输入用于搜索过滤；候选来自渠道实时拉取，硬编码仅兜底 -->
+            <div class="st-model-row">
+              <el-select
+                v-model="emb.model"
+                filterable
+                :allow-create="canManualModel"
+                :loading="settingsStore.embeddingModelsLoading"
+                class="st-control"
+                placeholder="搜索 / 选择向量模型"
+              >
+                <el-option v-for="m in modelChoices" :key="m" :label="m" :value="m" />
+              </el-select>
+              <button
+                type="button"
+                class="st-refresh-models"
+                :disabled="!canFetchModels || settingsStore.embeddingModelsLoading"
+                :title="!canFetchModels ? '请先填写 BaseURL 与 API Key' : '重新拉取该渠道的模型列表'"
+                @click="doFetchModels"
+              >↻</button>
+            </div>
+            <p v-if="settingsStore.embeddingModelsError" class="st-hint st-warn">
+              模型列表拉取失败（{{ settingsStore.embeddingModelsError }}）；{{ canManualModel ? '可直接输入模型 ID。' : '请检查 BaseURL / Key 后重试。' }}
+            </p>
+            <p v-else class="st-hint">输入可搜索过滤候选；{{ canManualModel ? '列表里没有的可直接输入服务 ID。' : '请从列表中选择。' }}</p>
           </div>
 
           <div class="st-row">
@@ -82,6 +107,7 @@
               v-model="emb.baseURL"
               placeholder="OpenAI 兼容根地址，如 https://api.openai.com（不含 /v1）"
               class="st-control"
+              @change="onCredentialChange"
             />
             <p class="st-hint" v-if="emb.provider === 'ollama'">
               Ollama 填根地址（如 http://localhost:11434），墨坊会自动拼接 <code>/api/embed</code>。
@@ -93,7 +119,7 @@
 
           <div class="st-row">
             <span class="st-label">API Key</span>
-            <el-input v-model="emb.apiKey" type="password" show-password :placeholder="emb.keyConfigured ? '已配置（留空保持不变）' : 'Bearer 密钥'" class="st-control" />
+            <el-input v-model="emb.apiKey" type="password" show-password :placeholder="emb.keyConfigured ? '已配置（留空保持不变，改填新值会用于拉取）' : 'Bearer 密钥'" class="st-control" @change="onCredentialChange" />
           </div>
 
           <div class="st-row">
@@ -117,7 +143,7 @@
 
         <div class="st-actions">
           <el-button v-if="mode === 'custom'" size="small" @click="copyFromChat">从对话模型复制 API Key</el-button>
-          <el-button size="small" type="primary" :loading="saving" @click="saveConfig">保存配置</el-button>
+          <el-button size="small" type="primary" :loading="saving" @click="saveConfig">保存语义检索配置</el-button>
         </div>
       </template>
     </div>
@@ -125,9 +151,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from "vue";
+import { computed, ref, onMounted, onBeforeUnmount } from "vue";
 import { ElMessage } from "element-plus";
 import { useSettingsStore } from "../stores/settings";
+import { getAuthHeaders } from "../api/auth";
 
 const settingsStore = useSettingsStore();
 // #221：语义检索为「保存后生效」——绑定草稿层 draft.embedding，编辑只改草稿，
@@ -141,6 +168,50 @@ const FALLBACK_EMBED: Record<string, { model: string; dimension: number }> = {
   openai: { model: "text-embedding-3-small", dimension: 1536 },
 };
 const DEFAULT_EMBED = { model: "text-embedding-3-small", dimension: 1536 };
+
+/** 2026-12-12：custom 模式下向量模型下拉选项——已知模型 + 常见向量模型，支持手动输入兜底 */
+const embedModelOptions = computed(() => {
+  const p = emb.value.provider;
+  const known: string[] = [];
+  if (p === "openai") known.push("text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002");
+  else if (p === "zhipu") known.push("embedding-3", "embedding-2");
+  else if (p === "qwen") known.push("text-embedding-v3", "text-embedding-v2");
+  else if (p === "ollama") known.push("nomic-embed-text", "bge-m3", "mxbai-embed-large");
+  else if (p === "custom") known.push("text-embedding-3-small", "text-embedding-3-large");
+  // 去重保序
+  return [...new Set(known)];
+});
+
+/** #1213：候选 = 渠道实时拉取优先，硬编码已知模型兜底（去重保序） */
+const modelChoices = computed(() => {
+  const live = settingsStore.embeddingModels || [];
+  return [...new Set([...live, ...embedModelOptions.value])];
+});
+/** 拉取前置条件：baseURL 非空 +（有 key 或本地 ollama）——凭据不全静默不拉 */
+const canFetchModels = computed(() => {
+  const e = emb.value;
+  if (!e || !String(e.baseURL || "").trim()) return false;
+  if (e.provider === "ollama" || /11434/.test(e.baseURL)) return true;
+  // 已配置但 key 脱敏（前端只见空/掩码）时允许拉取——后端 body 不传 key 会回退磁盘真实 key
+  return !!String(e.apiKey || "").trim() || e.keyConfigured === true;
+});
+/** 允许手填：自定义渠道，或该渠道确实拉过但列表为空（避免死锁） */
+const canManualModel = computed(() => emb.value?.provider === "custom" || (modelChoices.value.length === 0 && !!String(emb.value?.baseURL || "").trim()));
+let fetchTimer: ReturnType<typeof setTimeout> | null = null;
+function doFetchModels() {
+  if (!canFetchModels.value || !emb.value) return;
+  void settingsStore.fetchEmbeddingModels(
+    String(emb.value.baseURL || ""),
+    String(emb.value.apiKey || ""),
+    String(emb.value.provider || "openai"),
+  );
+}
+/** baseURL / apiKey 失焦后 500ms 拉一次（input 只做 filterable 过滤，不拉取） */
+function onCredentialChange() {
+  if (fetchTimer) clearTimeout(fetchTimer);
+  fetchTimer = setTimeout(() => { if (canFetchModels.value) doFetchModels(); }, 500);
+}
+onBeforeUnmount(() => { if (fetchTimer) clearTimeout(fetchTimer); });
 
 const activeProvider = computed(() => settingsStore.activeProvider);
 const activeProviderName = computed(() => activeProvider.value?.name || "");
@@ -182,6 +253,8 @@ function onModeChange(m: SemMode) {
   if (!emb.value.dimension || emb.value.dimension === 1536) {
     emb.value.dimension = fb.dimension;
   }
+  // #1213：切到独立模式且凭据齐全时拉一次候选
+  if (canFetchModels.value) doFetchModels();
 }
 
 /** 切到 Ollama 时给一组本地默认值（仅当用户还停在 OpenAI 默认上，避免覆盖手动填过的值） */
@@ -251,14 +324,21 @@ onMounted(() => {
   loadStatus();
 });
 
-// #18/#221：提交草稿落盘（commitDraft 仅合并 save-mode 键 → PUT /api/config），保证重开会话后 agent-service 能读到。
-// 保留本页独立「保存配置」按钮：提交后不关闭面板，便于「保存 → 测试连接」迭代（测试打的是服务端磁盘配置）。
+// 配置隔离（2026-12-12）：语义检索保存走专用 PUT /api/config/embedding——
+// 只写 embedding 一个键，绝不全量 PUT 触碰 providers/activeProvider 等对话区配置。
 const saving = ref(false);
 async function saveConfig() {
   saving.value = true;
   try {
-    await settingsStore.commitDraft();
-    ElMessage.success("语义检索配置已保存");
+    const res = await fetch("/api/config/embedding", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify(emb.value),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    await settingsStore.applyEmbedding(data.embedding);
+    ElMessage.success("语义检索配置已保存（仅影响向量化，不改动对话模型）");
     await loadStatus();
   } catch (error) {
     console.error("[semantic] 保存配置失败", error);
@@ -287,11 +367,22 @@ onMounted(loadStatus);
 .st-row-switch { align-items: center; }
 .st-label { font-size: 13px; color: var(--text-secondary); padding-top: 6px; }
 .st-control { max-width: 480px; }
+.st-model-row { display: flex; align-items: center; gap: 6px; }
+.st-refresh-models {
+  flex-shrink: 0; width: 30px; height: 30px; font-size: 15px;
+  color: var(--text-secondary); background: var(--bg-secondary);
+  border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+}
+.st-refresh-models:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.st-refresh-models:disabled { opacity: .45; cursor: not-allowed; }
+.st-warn { color: #cf222e !important; }
 .st-control-num { max-width: 160px; }
 .st-hint { grid-column: 2; font-size: 12px; color: var(--text-muted); margin: 4px 0 0; line-height: 1.5; }
 .st-hint code { background: var(--bg-input); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
 .st-follow-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .st-follow-name { display: flex; align-items: baseline; gap: 10px; color: var(--text-primary); font-size: 13px; }
+.st-mode-tag { font-size: 10px; font-weight: 600; color: #9a6700; background: rgba(154, 103, 0, 0.14); padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+.st-isolation-hint { font-size: 12px; line-height: 1.6; color: var(--accent); background: rgba(var(--accent-rgb), 0.1); border: 1px solid rgba(var(--accent-rgb), 0.3); border-radius: 6px; padding: 6px 10px; margin: 0; }
 .st-actions { padding-left: 152px; }
 .st-status-wrap { display: flex; align-items: center; gap: 10px; }
 .st-status { font-size: 13px; padding: 2px 10px; border-radius: 10px; }

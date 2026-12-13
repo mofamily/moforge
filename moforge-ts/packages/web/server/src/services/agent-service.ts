@@ -2325,7 +2325,7 @@ export class AgentService extends EventEmitter {
    * @returns 各工具的名称 / 描述 / 风险等级 / 是否需授权
    */
   async getToolCatalog(): Promise<
-    Array<{ name: string; description: string; riskLevel: string; requiresApproval: boolean }>
+    Array<{ name: string; description: string; riskLevel: string; requiresApproval: boolean; parameters?: unknown }>
   > {
     try {
       const registry = await this.buildToolRegistry();
@@ -2338,6 +2338,8 @@ export class AgentService extends EventEmitter {
             description: tool?.definition?.function?.description || "",
             riskLevel: (tool?.riskLevel as string) || "safe",
             requiresApproval: !!tool?.requiresApproval,
+            // #1211：下发工具参数 JSON Schema，供设置页「能力详情」点击展示完整定义
+            parameters: tool?.definition?.function?.parameters ?? null,
           };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
