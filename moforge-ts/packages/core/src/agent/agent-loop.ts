@@ -1372,18 +1372,27 @@ export class AgentLoop {
       if (finalToolCalls.length > 0) {
         this.state = { ...this.state, status: "acting" };
 
-        // 将 LLM 的 tool_calls 消息加入历史
-        this.messages.push({
-          role: "assistant",
-          content: fullContent || "",
-          tool_calls: finalToolCalls,
-        });
-        if (this.contextComposer) {
-          activeMessages.push({
+        // 将 LLM 的 tool_calls 消息加入历史（幂等：与尾部已有同调用签名的 assistant 去重，
+        // 防御重复 push 产生的 A,A,T,T 畸形序列——严格网关会 400）
+        const callSig = finalToolCalls.map((tc) => tc.id).join("|");
+        const tail = this.messages[this.messages.length - 1];
+        const duplicated =
+          !!tail &&
+          tail.role === "assistant" &&
+          (tail as any).tool_calls?.map((tc: any) => tc.id).join("|") === callSig;
+        if (!duplicated) {
+          this.messages.push({
             role: "assistant",
             content: fullContent || "",
             tool_calls: finalToolCalls,
           });
+          if (this.contextComposer) {
+            activeMessages.push({
+              role: "assistant",
+              content: fullContent || "",
+              tool_calls: finalToolCalls,
+            });
+          }
         }
 
         // 逐个执行工具
@@ -2982,6 +2991,16 @@ export class AgentLoop {
     const reflow: Message = { role: "user", content: reflowText };
     this.messages.push(reflow);
     if (extraSink) extraSink.push(reflow);
+    // 能力 B 轨迹：交互式问答也留痕（对标第三方 agent 的「交互式问答」时间线节点）——
+    // 问题 + 用户回答成对落库，步骤视图里与深度思考/操作执行同层展示。
+    yield this.buildTrace({
+      turn: this.traceTurnSeq,
+      stepId,
+      kind: "interrupt",
+      question: qList.map((q) => q.question).join("\n"),
+      answer: items.map((it) => `Q: ${it.question}\nA: ${it.answerText}`).join("\n"),
+      total: qList.length,
+    });
     yield { type: "ask_resolved", interruptId, items };
     return { success: true, output: reflowParts.join("\n\n") };
   }
@@ -4548,19 +4567,26 @@ export class AgentLoop {
       const tcid = (m as any).tool_call_id;
       if (m.role === "tool" && tcid) paired.add(tcid);
     }
-    for (const m of this.messages) {
+    for (let i = 0; i < this.messages.length; i++) {
+      const m = this.messages[i];
       const tcs = (m as any).tool_calls;
       if (m.role === "assistant" && Array.isArray(tcs)) {
-        for (const tc of tcs as Array<{ id?: string }>) {
-          if (tc.id && !paired.has(tc.id)) {
-            this.messages.push({
-              role: "tool",
-              tool_call_id: tc.id,
-              content: "[操作已取消] 用户中止了本次执行，该工具调用未执行。",
-            } as any);
-            paired.add(tc.id);
-          }
+      // splice 插在对应 assistant 之后（而非 push 到末尾），避免制造 tool 消息顺序倒置
+      let insertAt = i + 1;
+      const missing: { id: string }[] = [];
+      for (const tc of tcs as Array<{ id?: string }>) {
+        if (tc.id && !paired.has(tc.id)) {
+          missing.push({ id: tc.id });
+          paired.add(tc.id);
         }
+      }
+      for (let k = missing.length - 1; k >= 0; k--) {
+        this.messages.splice(insertAt, 0, {
+          role: "tool",
+          tool_call_id: missing[k].id,
+          content: "[操作已取消] 用户中止了本次执行，该工具调用未执行。",
+        } as any);
+      }
       }
     }
   }

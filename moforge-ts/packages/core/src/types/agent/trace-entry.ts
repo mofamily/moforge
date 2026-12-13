@@ -31,7 +31,7 @@ export interface TraceEntry {
   /** 计划模式下所属步骤 id；直接模式为 null */
   stepId?: string | null;
   /** 轨迹种类 */
-  kind: "context" | "llm_request" | "llm_response" | "tool";
+  kind: "context" | "llm_request" | "llm_response" | "tool" | "interrupt";
   /** ISO8601 时间戳 */
   ts: string;
   /** #106：由 `ts` 派生的日期（YYYY-MM-DD），随 entry_json 持久化落库。
@@ -104,4 +104,11 @@ export interface TraceEntry {
   durationMs?: number;
   /** 完整记录 JSON（脱敏后），用于存储明细 */
   rawJson?: string;
+  // —— interrupt（交互式问答步骤，对标第三方 agent 的「交互式问答」时间线节点） ——
+  /** 问题文本（多条以 \n 分隔；含选项时附选项标签） */
+  question?: string;
+  /** 用户回答文本（多条以 \n 分隔） */
+  answer?: string;
+  /** 问题数 */
+  total?: number;
 }
