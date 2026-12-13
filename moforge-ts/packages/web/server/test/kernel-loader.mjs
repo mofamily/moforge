@@ -2,17 +2,21 @@
 import { registerHooks } from "node:module";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
 let kernel;
 try {
   kernel = require.resolve("@mofamily/kernel");
 } catch {
-  kernel = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "../../../../../../../../../../15_mofamily/mokernel/dist/index.js",
-  );
+  // 未安装时退回本地内核：目录由环境变量给出，仓库里不写死机器路径
+  const local = process.env.MOFAMILY_KERNEL_PATH?.trim();
+  if (!local) {
+    throw new Error(
+      "找不到 @mofamily/kernel：请先执行 pnpm install，或设置 MOFAMILY_KERNEL_PATH 指向已构建的本地内核目录",
+    );
+  }
+  kernel = path.resolve(local, "dist/index.js");
 }
 
 registerHooks({

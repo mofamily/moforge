@@ -4,6 +4,8 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+pnpmfileChecksum: sha256-G+wxK5oShlOdN56W8Mvk7YBFQKvE47f4NbUppfJx/v0=
+
 importers:
 
   .:
@@ -223,8 +225,8 @@ importers:
         specifier: ^2.3.1
         version: 2.3.2(vue@3.5.39(typescript@5.9.3))
       '@mofamily/kernel':
-        specifier: file:../../../../../../../../15_mofamily/mokernel
-        version: link:../../../../../../../../15_mofamily/mokernel
+        specifier: ^0.1.0
+        version: 0.1.0
       '@moforge/core':
         specifier: workspace:*
         version: link:../core
@@ -749,6 +751,10 @@ packages:
   '@malept/flatpak-bundler@0.4.0':
     resolution: {integrity: sha512-9QOtNffcOF/c1seMCDnjckb3R9WHcG34tky+FHpNKKCW0wc/scYLwMtO+ptyGUfMW0/b/n4qRiALlaFHc9Oj7Q==, tarball: https://registry.npmmirror.com/@malept/flatpak-bundler/-/flatpak-bundler-0.4.0.tgz}
     engines: {node: '>= 10.0.0'}
+
+  '@mofamily/kernel@0.1.0':
+    resolution: {integrity: sha512-t9KTA3iMKd4QH9WzXolljQ/eju9ssgxv22q3kFvqqdxVDJ1TG9wcI815J40YGOBu0PxLql8+g6YxVJJLhVh1hg==}
+    engines: {node: '>=22.20.0 <23'}
 
   '@nodelib/fs.scandir@2.1.5':
     resolution: {integrity: sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g==, tarball: https://registry.npmmirror.com/@nodelib/fs.scandir/-/fs.scandir-2.1.5.tgz}
@@ -4378,6 +4384,8 @@ snapshots:
       tmp-promise: 3.0.3
     transitivePeerDependencies:
       - supports-color
+
+  '@mofamily/kernel@0.1.0': {}
 
   '@nodelib/fs.scandir@2.1.5':
     dependencies:

@@ -1168,6 +1168,49 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
     initDraft();
   }
 
+  /**
+   * 语义检索专用保存（配置隔离，2026-12-12）：专用 PUT /api/config/embedding 落盘后，
+   * 把结果同步进已提交层 settings.embedding 与草稿层 draft.embedding。
+   * 只碰 embedding 键，绝不动 providers / activeProvider 等对话区配置。
+   */
+  async function applyEmbedding(embedding: any): Promise<void> {
+    settings.value.embedding = deepClone(embedding);
+    draft.value.embedding = deepClone(embedding);
+    initDraft();
+  }
+
+  // #1213：语义检索 Embedding 模型列表状态（与对话厂商 fetchModels 完全隔离）
+  const embeddingModels = ref<string[]>([]);
+  const embeddingModelsLoading = ref(false);
+  const embeddingModelsError = ref("");
+
+  /**
+   * 拉取语义检索 Embedding 可用模型列表（POST /api/config/embedding-models）。
+   * 用 embedding 自己的 baseURL/apiKey（草稿层明文优先，掩码回退磁盘），
+   * 不读 providers / activeProvider——与对话配置彻底隔离。
+   */
+  async function fetchEmbeddingModels(baseURL: string, apiKey: string, provider: string): Promise<void> {
+    if (!String(baseURL || "").trim()) return;
+    embeddingModelsLoading.value = true;
+    embeddingModelsError.value = "";
+    try {
+      const res = await fetch("/api/config/embedding-models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ baseURL, apiKey, provider }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json() as { models?: string[]; error?: string };
+      embeddingModels.value = Array.isArray(data.models) ? data.models : [];
+      if (data.error) embeddingModelsError.value = data.error;
+    } catch (e) {
+      embeddingModels.value = [];
+      embeddingModelsError.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      embeddingModelsLoading.value = false;
+    }
+  }
+
   /** 待跳转的设置 tab（由外部调用 openSettings(tab) 设置，SettingsPanel 打开时消费） */
 
 
@@ -1931,6 +1974,13 @@ function stripApiKeysForStorage(s: AppSettings): AppSettings {
     isDirty,
     dirtyCount,
     commitDraft,
+    applyEmbedding,
+
+    // #1213：语义检索 Embedding 模型列表（与对话厂商隔离）
+    embeddingModels,
+    embeddingModelsLoading,
+    embeddingModelsError,
+    fetchEmbeddingModels,
 
   };
 

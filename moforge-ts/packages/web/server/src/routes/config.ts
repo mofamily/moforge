@@ -593,6 +593,77 @@ configRouter.put("/", (req, res) => {
 });
 
 /**
+ * PUT /embedding —— 语义检索配置专用写入接口（配置隔离，2026-12-12）。
+ * 只改 config.embedding 一个键，绝不动 providers / activeProvider 等对话区配置——
+ * 从接口层保证「改语义检索绝不触碰对话模型」，根治全量 PUT 的内存态覆盖隐患。
+ * apiKey 掩码保护同主 PUT：掩码/空不覆盖磁盘真实密钥。
+ */
+configRouter.put("/embedding", (req, res) => {
+  const disk = loadConfig();
+  const body = (req.body || {}) as any;
+  const cur = (disk.embedding || {}) as any;
+  const next: any = { ...cur, ...body };
+  // 掩码/空 Key 不覆盖磁盘真实密钥（与主 PUT 同口径）
+  if (isMaskedKey(next.apiKey)) {
+    next.apiKey = isMaskedKey(cur.apiKey) ? "" : cur.apiKey;
+  }
+  if (next.apiKey === undefined) delete next.apiKey;
+  const merged = { ...disk, embedding: next };
+  saveConfig(merged);
+  res.json({ ok: true, embedding: maskConfigSecrets(merged).embedding });
+});
+
+/**
+ * #1213：POST /embedding-models — 拉取语义检索 Embedding 可用模型列表。
+ *
+ * 与 GET /models 的区别：
+ *  - 用 embedding 自己的 baseURL/apiKey（可能与任何对话厂商都不同），不读 provider；
+ *  - 草稿凭据从 request body 传（用户刚填未保存的值），优先于磁盘——避免读到旧 key 拉取失败；
+ *  - 用 POST + body 而非 GET query，避免明文 key 进入 URL / 浏览器历史 / 访问日志；
+ *  - 失败诚实返回空列表 + error，不返回假数据；响应绝不回显 apiKey。
+ */
+configRouter.post("/embedding-models", async (req, res) => {
+  const body = (req.body || {}) as any;
+  const disk = (loadConfig() as any).embedding || {};
+  const baseURLRaw = String(body.baseURL ?? disk.baseURL ?? "").trim();
+  const apiKeyRaw = String(body.apiKey ?? "").trim();
+  // 前端 draft 的 key 常是掩码（keyConfigured=true 时不回显明文）或空——两者都回退磁盘真实 key；
+  // 只有 body 传了明文新值（用户刚填未保存）才覆盖，实现「填完即拉」。
+  const apiKey = isMaskedKey(apiKeyRaw) ? String(disk.apiKey || "") : apiKeyRaw;
+  const provider = String(body.provider ?? disk.provider ?? "openai");
+  const isOllama = provider === "ollama" || /11434/.test(baseURLRaw);
+
+  if (!baseURLRaw) {
+    return res.json({ models: [], error: "请先填写 BaseURL" });
+  }
+  if (!isOllama && !apiKey) {
+    return res.json({ models: [], error: "请先填写 API Key" });
+  }
+
+  try {
+    const base = baseURLRaw.replace(/\/$/, "");
+    if (isOllama) {
+      const tagRes = await fetch(base.replace(/\/v1$/, "") + "/api/tags");
+      if (!tagRes.ok) return res.json({ models: [], error: `Ollama 返回 HTTP ${tagRes.status}` });
+      const data = await tagRes.json() as any;
+      const models = (data.models || []).map((m: any) => String(m.name || "").trim()).filter(Boolean);
+      return res.json({ models });
+    }
+    const headers: Record<string, string> = {};
+    if (apiKey && apiKey !== "ollama") headers.Authorization = `Bearer ${apiKey}`;
+    const r = await fetch(base.replace(/\/v1$/, "") + "/v1/models", { headers });
+    if (!r.ok) return res.json({ models: [], error: `模型接口返回 HTTP ${r.status}` });
+    const data = await r.json() as any;
+    const models = (data.data || [])
+      .map((m: any) => String(m?.id ?? "").trim())
+      .filter(Boolean);
+    return res.json({ models });
+  } catch (e) {
+    return res.json({ models: [], error: (e as Error)?.message || String(e) });
+  }
+});
+
+/**
  * GET /models?providerId= — 拉取指定 Provider 的可用模型列表（问题8/§4.8）。
  * 调用 OpenAI 兼容的 /v1/models 端点，Ollama 用 /api/tags。
  * 失败时返回内置默认模型列表（不阻断用户）。

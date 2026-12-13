@@ -12,3 +12,5 @@ allowBuilds:
   tree-sitter: true
   vue-demi: true
   x-data-spreadsheet: true
+minimumReleaseAgeExclude:
+  - '@mofamily/kernel@0.1.0'
