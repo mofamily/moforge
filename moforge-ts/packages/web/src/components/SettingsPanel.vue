@@ -1,11 +1,16 @@
 <template>
   <div class="settings-overlay" @click.self="requestClose">
-    <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="settings-panel" :class="{ 'is-maximized': isMaximized }" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <header class="sp-header">
         <h3 id="settings-title">设置</h3>
-        <button class="sp-close" @click="requestClose" aria-label="关闭">
-          <el-icon><Close /></el-icon>
-        </button>
+        <div class="sp-header-actions">
+          <button class="sp-maximize" @click="isMaximized = !isMaximized" :aria-label="isMaximized ? '还原' : '最大化'" :title="isMaximized ? '还原' : '最大化'">
+            <el-icon><CopyDocument v-if="isMaximized" /><FullScreen v-else /></el-icon>
+          </button>
+          <button class="sp-close" @click="requestClose" aria-label="关闭">
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
       </header>
 
       <div class="sp-body">
@@ -29,7 +34,7 @@
         </nav>
 
         <!-- 右侧内容区 -->
-        <main class="sp-content">
+        <main class="sp-content" :class="{ 'no-scroll': activeTab === 'model' }">
           <component :is="activeComponent" />
         </main>
       </div>
@@ -80,8 +85,13 @@ import {
   Grid,
   Search,
   Platform,
+  FullScreen,
+  CopyDocument,
 } from "@element-plus/icons-vue";
 import { useSettingsStore } from "../stores/settings";
+
+/** #1210：设置弹窗最大化切换——最大化后内部 flex 布局自适应铺满 */
+const isMaximized = ref(false);
 
 import SettingsModelTab from "./SettingsModelTab.vue";
 import SettingsAgentTab from "./SettingsAgentTab.vue";
@@ -208,9 +218,17 @@ function requestClose() {
   backdrop-filter: blur(2px);
 }
 
+.settings-panel.is-maximized {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+}
+
 .settings-panel {
-  width: min(1120px, 95vw);
-  height: min(860px, 92vh);
+  width: min(1360px, 96vw);
+  height: min(940px, 95vh);
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -219,6 +237,14 @@ function requestClose() {
   overflow: hidden;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
+
+.sp-header-actions { display: flex; align-items: center; gap: 6px; }
+.sp-maximize {
+  width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;
+  background: transparent; border: none; color: var(--text-muted); border-radius: 8px;
+  cursor: pointer; font-size: 15px;
+}
+.sp-maximize:hover { background: var(--bg-hover, var(--bg-secondary)); color: var(--accent); }
 
 .sp-header {
   display: flex;
@@ -316,6 +342,7 @@ function requestClose() {
 .sp-nav-label { line-height: 1; }
 
 /* 右侧内容 */
+.sp-content.no-scroll { overflow: hidden; }
 .sp-content {
   flex: 1;
   padding: 24px;

@@ -36,6 +36,7 @@ declare module 'vue' {
     ElRadioGroup: typeof import('element-plus/es')['ElRadioGroup']
     ElSelect: typeof import('element-plus/es')['ElSelect']
     ElSwitch: typeof import('element-plus/es')['ElSwitch']
+    ElTooltip: typeof import('element-plus/es')['ElTooltip']
     ExportDialog: typeof import('./src/components/ExportDialog.vue')['default']
     FileChangeList: typeof import('./src/components/FileChangeList.vue')['default']
     FileDiffPanel: typeof import('./src/components/FileDiffPanel.vue')['default']

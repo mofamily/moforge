@@ -23,7 +23,7 @@
           <div class="mp-summary-title">Agent 记住了什么</div>
           <div class="mp-stats">
             <div class="mp-stat"><b>{{ summary.memoryCount || 0 }}</b><span>条提炼记忆</span></div>
-            <div class="mp-stat"><b>{{ summary.sessions || 0 }}</b><span>个会话</span></div>
+            <div class="mp-stat"><b>{{ summary.sessions || 0 }}</b><span>个产生记忆的会话</span></div>
             <div class="mp-stat"><b>{{ scopes.projects?.count || 0 }}</b><span>个项目画像</span></div>
             <div class="mp-stat"><b>{{ summary.snapshotCount || 0 }}</b><span>条对话快照</span></div>
           </div>
@@ -33,12 +33,12 @@
           </div>
 
           <div class="mp-sub-title">提炼出的偏好与反馈</div>
-          <ul v-if="summary.topPreferences?.length" class="mp-pref">
-            <li v-for="(p, i) in summary.topPreferences" :key="i">{{ p }}</li>
+          <ul v-if="displayPreferences.length" class="mp-pref">
+            <li v-for="(p, i) in displayPreferences" :key="i">{{ p }}</li>
           </ul>
           <div v-else class="mp-inline-hint">暂无提炼结果；对话中表达偏好后会自动沉淀到这里。</div>
 
-          <div class="mp-sub-title">最近关注的话题</div>
+          <div class="mp-sub-title">最近提问记录（对话快照）</div>
           <div v-if="summary.recentTopics?.length" class="mp-chips">
             <span v-for="(t, i) in summary.recentTopics" :key="i" class="mp-chip" :title="t">{{ t }}</span>
           </div>
@@ -53,8 +53,8 @@
         <div class="mp-sub-title mp-block-title">记忆分层</div>
         <div class="mp-scopes">
           <div class="mp-scope">
-            <div class="mp-scope-head"><b>全局记忆</b><span>{{ scopes.global?.count || 0 }} 条</span></div>
-            <div class="mp-scope-desc">跨会话共享的个人偏好与习惯，对应上方概览。</div>
+            <div class="mp-scope-head"><b>全局记忆</b><span>{{ scopes.global?.count || 0 }} 条（全部条目）</span></div>
+            <div class="mp-scope-desc">全部记忆条目总数（含对话快照）；上方「提炼记忆」仅统计偏好 / 规划推理 / 中断反馈三类提炼结果，口径不同、勿直接对比。</div>
           </div>
           <div class="mp-scope">
             <div class="mp-scope-head"><b>项目记忆</b><span>{{ scopes.projects?.count || 0 }} 个项目</span></div>
@@ -65,7 +65,7 @@
             </button>
             <div v-if="projectOpen" class="mp-projects">
               <div v-for="p in scopes.projects.items" :key="p.id" class="mp-project">
-                <div class="mp-project-name">{{ p.name }}</div>
+                <div class="mp-project-name">{{ p.name }} <span class="mp-src-tag">来自路径</span></div>
                 <div class="mp-project-path">{{ p.projectPath }}</div>
                 <div class="mp-project-meta">{{ p.entries }} 条画像 · {{ fmtFull(p.updatedAt) }}</div>
                 <div v-if="p.techStack?.length" class="mp-chips">
@@ -75,13 +75,15 @@
             </div>
           </div>
           <div class="mp-scope">
-            <div class="mp-scope-head"><b>会话记忆</b><span>{{ scopes.sessions?.count || 0 }} 个集合</span></div>
-            <div class="mp-scope-desc">按会话隔离的向量轮次，共 {{ scopes.sessions?.docs || 0 }} 个文档；语义检索从这里召回历史。</div>
+            <div class="mp-scope-head"><b>会话向量集合</b><span>{{ scopes.sessions?.count || 0 }} 个集合</span></div>
+            <div class="mp-scope-desc">按会话隔离的向量轮次（语义检索的物理集合），共 {{ scopes.sessions?.docs || 0 }} 个文档；与会话数（产生记忆的会话）是两个口径。</div>
           </div>
         </div>
 
         <div class="mp-sub-title mp-block-title">记忆如何被使用</div>
-        <div class="mp-pipeline">
+        <details class="mp-tech-details">
+          <summary>技术细节：记忆链路与向量集合（开发者向，默认收起）</summary>
+          <div class="mp-pipeline">
           <div class="mp-chain">
             <span>写入记忆</span><i>→</i><span>向量化入库</span><i>→</i><span>语义检索召回</span><i>→</i><span>注入 LLM 上下文</span>
           </div>
@@ -97,7 +99,8 @@
             </span>
           </div>
           <div v-else class="mp-inline-hint">尚无向量集合；在「语义检索」启用 Embedding 后自动生成。</div>
-        </div>
+          </div>
+        </details>
 
         <div class="mp-sub-title mp-block-title">本轮召回</div>
         <div class="mp-recall">
@@ -191,6 +194,12 @@ const pipeline = computed(() => overview.value?.pipeline || {
 });
 const kindPills = computed(() =>
   Object.entries(summary.value.byKind || {}).map(([kind, count]) => ({ kind, count: Number(count) })),
+);
+
+/** 授权态 / 确认态不是偏好：按关键词前缀过滤（「用户已授权…」「已确认」「好的」「收到」等），避免混入偏好区 */
+const AUTH_STATE_RE = /^(用户已授权|已确认|已同意|好的|收到|明白|OK)/;
+const displayPreferences = computed(() =>
+  (summary.value.topPreferences || []).filter((p: string) => !AUTH_STATE_RE.test(String(p).trim())),
 );
 const filters = [
   { key: "all", label: "全部" },
@@ -404,6 +413,12 @@ onMounted(loadProfile);
 .mp-project-name { font-size: 12px; color: var(--text-primary); }
 .mp-project-path { font-size: 10px; color: var(--text-muted); word-break: break-all; }
 .mp-project-meta { font-size: 10px; color: var(--text-muted); margin: 3px 0 6px; }
+.mp-src-tag { font-size: 10px; font-weight: 600; color: var(--accent); background: rgba(var(--accent-rgb), 0.12); padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
+.mp-tech-details { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
+.mp-tech-details summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-secondary); padding: 8px 10px; user-select: none; }
+.mp-tech-details summary:hover { color: var(--accent); }
+.mp-tech-details[open] summary { border-bottom: 1px dashed var(--border); }
+.mp-tech-details .mp-pipeline { padding: 8px 10px 10px; }
 .mp-pipeline, .mp-recall, .mp-behavior { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 11px; }
 .mp-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--text-secondary); }
 .mp-chain i { color: var(--accent); font-style: normal; }

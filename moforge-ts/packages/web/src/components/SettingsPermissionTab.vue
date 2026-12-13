@@ -1,6 +1,24 @@
 <template>
-  <div class="perm-tab" ref="tabRef">
+  <div class="perm-tab" :class="{ 'is-tabs': viewMode === 'tabs' }" ref="tabRef">
+    <!-- #1210：双展示模式——tab 切换 / 一页全览+点击定位 -->
+    <div class="perm-viewbar">
+      <div class="perm-viewbar-tabs">
+        <button
+          v-for="(sec, i) in sections"
+          :key="sec.label"
+          type="button"
+          class="perm-top-tab"
+          :class="{ active: activeSec === i }"
+          @click="onSectionClick(i)"
+        >{{ sec.label }}</button>
+      </div>
+      <el-radio-group v-model="viewMode" size="small" class="perm-view-switch">
+        <el-radio-button label="tabs">标签切换</el-radio-button>
+        <el-radio-button label="all">一页全览</el-radio-button>
+      </el-radio-group>
+    </div>
     <!-- 侧边目录：撑满侧边区域的全高侧栏（#41 已移除顶部标题），导航项内部吸顶保持可用 -->
+    <div class="perm-views">
     <aside class="perm-side" aria-label="本页分组导航">
       <div class="perm-side-nav">
         <button
@@ -18,7 +36,7 @@
     </aside>
 
     <div class="perm-main">
-    <SettingCard title="权限预设" desc="选一个档位，决定 Agent 自动执行多少、需要你确认多少" mode="save">
+    <SettingCard v-show="viewMode === 'all' || activeSec === 0" title="权限预设" desc="选一个档位，决定 Agent 自动执行多少、需要你确认多少" mode="save">
       <!-- #54：原生 radio → element-plus el-radio-group（卡片样式保留在 el-radio 上） -->
       <el-radio-group v-model="permissionPreset" class="preset-list" @change="handlePresetChange">
         <el-radio
@@ -44,7 +62,7 @@
       </div>
     </SettingCard>
 
-    <SettingCard title="硬底线" desc="任何档位都无法降级，避免误以为「完全授权」能绕过关键确认">
+    <SettingCard v-show="viewMode === 'all' || activeSec === 1" title="硬底线" desc="任何档位都无法降级，避免误以为「完全授权」能绕过关键确认">
       <div class="bottomline">
         <span class="bottomline-icon">🛡</span>
         <div>
@@ -56,7 +74,7 @@
       </div>
     </SettingCard>
 
-    <SettingCard title="监督粒度" desc="在档位之上额外加强监督，只会更严、不会更松；不确定就保持默认" mode="save">
+    <SettingCard v-show="viewMode === 'all' || activeSec === 2" title="监督粒度" desc="在档位之上额外加强监督，只会更严、不会更松；不确定就保持默认" mode="save">
       <el-radio-group v-model="supervision" class="preset-list" @change="handleSupervisionChange">
         <el-radio
           v-for="opt in supervisionOptions"
@@ -77,6 +95,7 @@
     </SettingCard>
 
     <SettingCard
+      v-show="viewMode === 'all' || activeSec === 3"
       title="授权等待与超时"
       desc="Agent 请求授权时最多等多久、超时后怎么处理。此前固定 10 分钟且一律按「用户拒绝」处理，不可配置"
       mode="save"
@@ -111,6 +130,7 @@
     </SettingCard>
 
     <SettingCard
+      v-show="viewMode === 'all' || activeSec === 4"
       title="各命令细项权限"
       desc="在档位之上对单个命令做覆盖；留「跟随档位」即按上面预设裁决。硬底线命令（删文件 / git push 等）不受「放行」影响"
       mode="save"
@@ -149,6 +169,7 @@
     </SettingCard>
 
     <SettingCard
+      v-show="viewMode === 'all' || activeSec === 5"
       title="信任管理（记住的授权）"
       desc="你在确认弹窗勾选「记住」后，该命令同类调用后续不再打断。此处可查看与收回"
     >
@@ -171,6 +192,7 @@
         </div>
       </div>
     </SettingCard>
+    </div>
     </div>
   </div>
 </template>
@@ -197,6 +219,12 @@ const sections = [
   { label: '信任管理' },
 ];
 const activeSec = ref(0);
+/** #1210：展示模式——tabs=顶部标签切换单卡；all=一页全览+点击标签滚动定位 */
+const viewMode = ref<"tabs" | "all">("tabs");
+function onSectionClick(i: number) {
+  activeSec.value = i;
+  if (viewMode.value === "all") scrollToSection(i);
+}
 const tabRef = ref<HTMLElement | null>(null);
 
 /** 右栏 .perm-main 内的分组卡片（SettingCard 根节点即 .setting-card） */
@@ -455,8 +483,29 @@ onMounted(loadTrust);
    右栏 .perm-main 自身 overflow-y:auto 独立滚动。
    替代原 grid + 负 margin 拉伸 + 内部 sticky 方案——原方案在 .sp-content 滚动时 sticky 失效，
    导致左栏被整块滚走（#52）。 */
+.perm-viewbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 4px 12px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
+  flex: 0 0 auto;
+}
+.perm-viewbar-tabs { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.perm-top-tab {
+  padding: 5px 11px; font-size: 12px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text-secondary); cursor: pointer; white-space: nowrap;
+}
+.perm-top-tab:hover { background: var(--bg-hover, var(--bg-secondary)); }
+.perm-top-tab.active { background: var(--accent, #409eff); color: #fff; }
+.perm-view-switch { flex-shrink: 0; }
+/* 一页全览模式：顶部 tab 只作定位高亮，不显眼；tab 模式：隐藏左侧竖排导航 */
+.perm-tab:not(.is-tabs) .perm-viewbar-tabs { display: none; }
+/* 一页全览：开关单独占整行右侧，tab 条隐藏后仍保持右上角定位一致 */
+.perm-tab:not(.is-tabs) .perm-viewbar { justify-content: flex-end; border-bottom: none; padding-bottom: 4px; }
+.perm-tab.is-tabs .perm-side { display: none; }
+.perm-views { display: flex; flex: 1; min-height: 0; align-items: stretch; }
+
 .perm-tab {
   display: flex;
+  flex-direction: column;
   align-items: stretch;
   height: 100%;
   min-height: 0;
@@ -486,6 +535,11 @@ onMounted(loadTrust);
   min-height: 0;
   overflow-y: auto;
   padding: 24px 28px 24px 24px;
+}
+/* 2026-12-12：tab 模式下内容区固定高度、内部滚动——不再把整个设置弹窗撑高，
+   tab 条常驻可见（用户反馈：滚动时 tab 跟着移出视口、误以为是切到了别的 tab）。 */
+.perm-tab.is-tabs .perm-main {
+  max-height: calc(95vh - 210px);
 }
 /* #127：右侧卡片之间的间距加大（相邻子元素统一垂直间距） */
 .perm-main > * + * {

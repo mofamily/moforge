@@ -3,15 +3,31 @@
     <!-- 顶部：标题 + 视图切换 + 新增厂商 -->
     <div class="mt-head">
       <div class="mt-head-text">
-        <h4 class="mt-title">模型厂商配置</h4>
+        <h4 class="mt-title">模型配置</h4>
+        <!-- #1212：一级 tab——模型厂商 / 扩展搜索，与原 anysearch 下方卡片整合为平级切换 -->
+        <div class="mt-top-tabs" role="tablist" aria-label="模型配置分区">
+          <button type="button" :class="{ on: topTab === 'vendors' }" @click="topTab = 'vendors'">模型厂商</button>
+          <button type="button" :class="{ on: topTab === 'search' }" @click="topTab = 'search'">扩展搜索</button>
+        </div>
         <p class="mt-hint">
           每个厂商一份独立配置、互不干扰。单选某厂商的「当前使用」决定对话实际调用的厂商；
           配置改动即时保存，下次打开自动恢复。
         </p>
       </div>
       <div class="mt-head-actions">
-        <!-- #128：双视图切换——列表（概览为主，点击展开配置） / 卡片（全部并列，无概览） -->
-        <div class="mt-view-seg" role="tablist" aria-label="视图模式">
+        <!-- #1211：说明改为问号图标悬浮提示，不再占用整块垂直空间 -->
+        <el-tooltip placement="bottom-end" :show-after="120">
+          <template #content>
+            <div class="mt-tip-content">
+              <p><b>为什么「通义千问」卡里还能选 kimi / MiniMax？</b><br/>阿里云 DashScope 把 kimi、智谱、小米、MiniMax 等第三方模型接到同一个 OpenAI 兼容 API 上，一个 apiKey 能调多个厂商模型；实际计费走该厂商账号。</p>
+              <p>「当前使用」单选决定对话实际调用的厂商；配置随设置持久化。</p>
+              <p>点模型行右侧 ↻ 可在改完 Key / URL 后重新拉取模型列表。</p>
+            </div>
+          </template>
+          <button class="mt-tip-btn" aria-label="厂商与模型说明"><el-icon><QuestionFilled /></el-icon></button>
+        </el-tooltip>
+        <!-- #128：双视图切换——列表（概览为主，点击展开配置） / 卡片（全部并列，无概览）；仅模型厂商 tab 显示 -->
+        <div v-if="topTab === 'vendors'" class="mt-view-seg" role="tablist" aria-label="视图模式">
           <button
             type="button"
             :class="{ on: viewMode === 'list' }"
@@ -25,12 +41,14 @@
             @click="setViewMode('cards')"
           >卡片</button>
         </div>
-        <button type="button" class="vendor-add" @click="addVendor">+ 新增厂商</button>
+        <button v-if="topTab === 'vendors'" type="button" class="vendor-add" @click="addVendor">+ 新增厂商</button>
       </div>
     </div>
 
+    <!-- #1212：内容区独立滚动，顶部标题/tab 固定不随滚动 -->
+    <div class="mt-scroll">
     <!-- 列表模式（默认）：概览条目点击展开对应配置卡（手风琴） -->
-    <template v-if="viewMode === 'list'">
+    <template v-if="topTab === 'vendors' && viewMode === 'list'">
       <SettingCard title="提供商概览" desc="点击任意厂商展开其配置卡；「当前使用」决定对话实际调用的厂商">
         <div class="provider-list">
           <template v-for="p in settingsStore.settings.providers" :key="p.id">
@@ -54,7 +72,7 @@
     </template>
 
     <!-- 卡片模式：全部厂商配置卡并列展示（无概览） -->
-    <template v-else>
+    <template v-else-if="topTab === 'vendors'">
       <div class="vendor-grid">
         <VendorConfigCard
           v-for="p in settingsStore.settings.providers"
@@ -65,8 +83,9 @@
       </div>
     </template>
 
-    <!-- #161：anysearch AI 搜索工具 API Key 配置 -->
+    <!-- #161：anysearch AI 搜索工具 API Key 配置（扩展搜索 tab） -->
     <SettingCard
+      v-if="topTab === 'search'"
       title="扩展搜索工具 · anysearch"
       desc="配置 anysearch API Key 后，Agent 即可调用 anysearch 工具做可溯源实时检索（与 web_search 互补）"
       mode="instant"
@@ -88,24 +107,14 @@
         <p class="as-tip">密钥仅保存在本地 config.json（权限 0600），不会以明文下发前端；保存后立即生效。</p>
       </div>
     </SettingCard>
+    </div><!-- /.mt-scroll -->
 
-    <!-- 说明 -->
-    <SettingCard title="说明" desc="关于厂商与模型的关系">
-      <div class="model-tip">
-        <p>
-          <strong>为什么「通义千问」卡里还能选 kimi / MiniMax？</strong>
-          阿里云 DashScope 把 kimi、智谱、小米、MiniMax 等第三方模型接到了同一个 OpenAI 兼容 API 上，
-          一个通义千问的 apiKey 就能调几十个其他厂商的模型；但「实际计费 / 配额」走的是通义千问账号。
-        </p>
-        <p>「当前使用」单选决定对话实际调用的厂商；选中厂商的配置（Key / URL / 模型）随设置一并持久化。</p>
-        <p>点模型行右侧的 ↻ 可在改完 API Key / Base URL 后重新拉取该厂商模型列表。</p>
-      </div>
-    </SettingCard>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { QuestionFilled } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { useSettingsStore } from "../stores/settings";
 import type { ProviderConfig } from "../stores/settings";
@@ -124,6 +133,8 @@ const settingsStore = useSettingsStore();
 // ---------- #128 视图模式（localStorage 持久化，默认列表） ----------
 type ModelViewMode = "list" | "cards";
 const VIEW_KEY = "mofang-model-tab-view";
+/** #1212：一级 tab（模型厂商 / 扩展搜索），默认厂商 */
+const topTab = ref<"vendors" | "search">("vendors");
 const viewMode = ref<ModelViewMode>(
   (localStorage.getItem(VIEW_KEY) as ModelViewMode | null) === "cards" ? "cards" : "list"
 );
@@ -216,8 +227,20 @@ function removeVendor(id: string) {
 .model-tab {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
 }
+/* #1212：顶部标题+tab 固定，内容区在固定高度内独立滚动 */
+.mt-head { flex-shrink: 0; }
+.mt-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.mt-top-tabs { display: flex; gap: 4px; margin-top: 10px; }
+.mt-top-tabs button {
+  padding: 5px 12px; font-size: 12px; color: var(--text-secondary);
+  background: transparent; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+}
+.mt-top-tabs button:hover { background: var(--bg-hover, var(--bg-secondary)); }
+.mt-top-tabs button.on { background: var(--accent, #409eff); color: #fff; }
 
 /* 顶部标题 + 视图切换 + 新增 */
 .mt-head {
@@ -392,7 +415,17 @@ function removeVendor(id: string) {
   background: rgba(var(--accent-rgb), 0.1);
 }
 
-/* 说明卡 */
+/* #1211：厂商说明改为图标悬浮 */
+.mt-tip-btn {
+  width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
+  background: transparent; border: none; color: var(--text-muted); cursor: pointer;
+  border-radius: 50%; font-size: 15px;
+}
+.mt-tip-btn:hover { color: var(--accent); background: var(--bg-secondary); }
+.mt-tip-content { max-width: 340px; font-size: 12px; line-height: 1.6; }
+.mt-tip-content p { margin: 0 0 8px; }
+.mt-tip-content p:last-child { margin-bottom: 0; }
+
 .model-tip p {
   margin: 0 0 10px;
   font-size: 12.5px;

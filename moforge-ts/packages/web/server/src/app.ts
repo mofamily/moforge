@@ -123,9 +123,19 @@ app.use("/api/system", systemRouter);
   });
   app.use("/api/setup", setupRouter);
 
-  app.use(express.static(distPath));
+  // 2026-12-13：静态资源禁缓存——360 等国产浏览器 HMR/缓存极顽固，强制每次取最新 dist
+  app.use(express.static(distPath, {
+    setHeaders: (res) => {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+    },
+  }));
 
   app.get("*", (_req, res) => {
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.sendFile(join(distPath, "index.html"));
   });
 

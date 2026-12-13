@@ -4,11 +4,14 @@
       <!-- #151：「当前工作目录」已移除——工作目录是会话级绑定信息（左栏「项目文件」区可随时切换），
            不属于全局设置；此前在此展示造成「设置里能改工作目录」的误解。 -->
 
-      <SettingRow title="本地存储路径" desc="包含配置、消息历史、Agent 任务快照与变更日志，不上云">
-        <input class="path-input" :value="dataDir || '读取中…'" readonly />
-      </SettingRow>
-      <SettingRow title="更换数据目录" desc="选择新位置后备份并复制全部数据，重启成功后才清理原目录">
-        <button class="change-btn" :disabled="!dataDir || envOverride" @click="handleChangeDir">选择新目录…</button>
+      <!-- #1210：存储路径与更换目录合并为一行；更换是高风险操作（迁移数据库 + 强制重启），用红色警示 -->
+      <SettingRow title="本地存储路径" desc="配置 / 消息历史 / 任务快照 / 变更日志均在此，不上云。更换目录会迁移全部数据并强制重启软件，请谨慎">
+        <div class="path-change-row">
+          <input class="path-input" :value="dataDir || '读取中…'" readonly />
+          <button class="change-btn danger" :disabled="!dataDir || envOverride" @click="handleChangeDir">
+            更换数据目录…
+          </button>
+        </div>
       </SettingRow>
       <div v-if="envOverride" class="path-warn">当前由环境变量 MOFORGE_DATA_DIR 接管，更换目录前请先取消该环境变量。</div>
     </SettingCard>
@@ -157,6 +160,13 @@ async function handleClearLocalStorage() {
   outline: none;
 }
 
+.path-change-row { display: flex; align-items: center; gap: 10px; width: 100%; }
+.path-change-row .path-input { flex: 1; min-width: 0; }
+.change-btn.danger {
+  background: #f56c6c; color: #fff; border: 1px solid #f56c6c; font-weight: 600;
+}
+.change-btn.danger:hover:not(:disabled) { background: #f78989; border-color: #f78989; }
+.change-btn.danger:disabled { opacity: 0.5; cursor: not-allowed; }
 .change-btn { height: 34px; padding: 0 16px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-primary); cursor: pointer; font-size: 13px; }
 .change-btn:disabled { opacity: .5; cursor: not-allowed; }
 .path-warn { margin-top: 8px; color: var(--danger); font-size: 12px; line-height: 1.6; }

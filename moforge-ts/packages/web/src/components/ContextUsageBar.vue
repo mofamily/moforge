@@ -1,44 +1,41 @@
 <template>
   <div class="ctx-usage">
-    <el-popover placement="bottom" :width="300" trigger="hover" :show-after="120">
+    <el-popover placement="bottom" :width="260" trigger="hover" :show-after="150">
       <template #reference>
         <button class="ctx-chip" :class="level" type="button" :title="`上下文占用 ${pct}%`">
+          <svg class="ctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 20h16" />
+            <path d="M6 20V10l6-5 6 5v10" />
+            <path d="M10 20v-5h4v5" />
+          </svg>
           <span class="ctx-bar">
             <span class="ctx-fill" :style="{ width: pct + '%' }" />
           </span>
-          <span class="ctx-text">
-            上下文 {{ formatTokens(total) }} / {{ formatTokens(ctxWin) }}（{{ pct }}%）
-            <em class="ctx-src" :class="{ 'is-fallback': windowSource === 'fallback' }" :title="sourceHint">{{ sourceTag }}</em>
-          </span>
+          <span class="ctx-text">{{ formatTokens(total) }} / {{ formatTokens(ctxWin) }} · {{ pct }}%</span>
+          <em class="ctx-src" :class="{ 'is-fallback': windowSource === 'fallback' }" :title="sourceHint">{{ sourceTag }}</em>
         </button>
       </template>
 
       <div class="ctx-detail">
-        <div class="ctx-detail-title">上下文窗口占用</div>
-        <div class="ctx-hint">窗口分母：{{ sourceHint }}（{{ formatTokens(ctxWin) }}）</div>
-        <div v-if="windowSource === 'runtime'" class="ctx-hint ctx-hint-warn">
-          当前窗口来自厂商 /v1/models 的标称值；部分聚合网关对全部模型统一回报同一数值，可能与模型真实窗口不符。如有出入请在「设置 → 模型 → 展开对应厂商卡片 → 上下文窗口 → 手动覆盖」填写。
-        </div>
-        <!-- #1209-10：这里全部是 token 估算值，不是对话轮数；旧文案「历史对话 616」被误读成 616 组对话。 -->
-        <div class="ctx-hint">下列数值均为 token 估算，不代表对话轮数；未启用 RAG 时检索召回为 0 属正常。</div>
+        <div class="ctx-detail-title">上下文占用</div>
         <div class="ctx-row">
-          <span>历史对话 token（估算）</span><b>{{ formatTokens(history) }}</b>
+          <span>历史对话</span><b>{{ formatTokens(history) }}</b>
         </div>
         <div class="ctx-row">
-          <span>检索召回 token</span><b>{{ formatTokens(retrieved) }}</b>
+          <span>检索召回</span><b>{{ formatTokens(retrieved) }}</b>
         </div>
         <div class="ctx-row">
-          <span>系统 / 固定 token</span><b>{{ formatTokens(context) }}</b>
+          <span>系统 / 固定</span><b>{{ formatTokens(context) }}</b>
         </div>
         <!-- #1209-审查：分项是字符估算、实测是 Provider 回传，两者不是同一口径。
              旧实现把实测合计写在分项下方一行，用户读成「616+0+950 应等于 8.1k」，属展示误导。
              现在：无实测时合计=分项之和；有实测时两行分列并明确标注不可直接相加。 -->
         <div v-if="!hasMeasured" class="ctx-row ctx-total">
-          <span>单轮合计（估算 = 分项之和）</span><b>{{ formatTokens(estimateTotal) }}（{{ pct }}%）</b>
+          <span>合计（估算）</span><b>{{ formatTokens(estimateTotal) }}（{{ pct }}%）</b>
         </div>
         <template v-else>
           <div class="ctx-row ctx-total">
-            <span>单轮合计（实测 · Provider 回传）</span><b>{{ formatTokens(measuredPrompt) }}（{{ pct }}%）</b>
+            <span>合计（实测）</span><b>{{ formatTokens(measuredPrompt) }}（{{ pct }}%）</b>
           </div>
           <div class="ctx-row ctx-measured">
             <span>输入 / 输出</span><b>{{ formatTokens(measuredPrompt) }} / {{ formatTokens(measuredCompletion) }}</b>
@@ -46,14 +43,10 @@
           <div class="ctx-row ctx-measured" v-if="measuredCached > 0">
             <span>缓存命中</span><b>{{ formatTokens(measuredCached) }}</b>
           </div>
-          <div class="ctx-row ctx-estimate-note">
-            <span>上方分项为字符估算合计 {{ formatTokens(estimateTotal) }}，与实测口径不同，不可直接相加</span>
-          </div>
         </template>
-        <div v-if="calibration && calibration.samples > 0" class="ctx-topics">
-          校准系数 ×{{ calibration.factor.toFixed(2) }}（{{ calibration.samples }} 轮样本，仅用于压缩阈值，不参与上方实测值）
+        <div class="ctx-hint">
+          窗口分母 {{ formatTokens(ctxWin) }}（{{ sourceTag }}）；接近上限时自动压缩，也可手动触发。
         </div>
-        <div v-if="topics.length" class="ctx-topics">话题：{{ topics.join("、") }}</div>
 
         <div class="ctx-actions">
           <el-button size="small" type="primary" plain :loading="compacting" @click="onCompact">
@@ -61,10 +54,7 @@
           </el-button>
         </div>
         <div v-if="isOllamaEstimated" class="ctx-hint ctx-hint-warn">
-          当前使用本地 Ollama 模型：该服务未回传真实 token 用量，以上数值为字符估算，仅供参考。
-        </div>
-        <div class="ctx-hint">
-          占用接近上限时 Agent 会自动压缩历史；也可手动触发，把较早的对话摘要为一条、释放上下文空间。
+          本地 Ollama 未回传真实用量，以上为字符估算，仅供参考。
         </div>
       </div>
     </el-popover>
@@ -97,29 +87,27 @@ const ctxWin = computed(() => settingsStore.effectiveContextWindow || DEFAULT_CO
 
 /** #197：窗口分母的数据出处，页面明示「接口 / 兜底 / 手填」，避免把兜底值误当实测值。 */
 const windowSource = computed(() => settingsStore.activeWindowSource || "fallback");
-const sourceTag = computed(() => ({
-  official: "官方接口",
-  runtime: "接口",
-  override: "手填",
-  fallback: "兜底",
-} as Record<string, string>)[windowSource.value] || "兜底");
-const sourceHint = computed(() => ({
+/** #1211：对象字面量 + 内联 as 断言在 dev 的 vue/compiler-sfc babel parser 下解析失败（build 通过），
+    改为模块级常量 + 类型注解，两种编译路径都合法。 */
+const SOURCE_TAGS: Record<string, string> = {
+  official: "官方", runtime: "接口", override: "手填", fallback: "兜底",
+};
+const SOURCE_HINTS: Record<string, string> = {
   official: "来自百炼官方 /api/v1/models，已写入 model_meta 表",
   runtime: "来自厂商 /v1/models 回传，已写入 model_meta 表",
   override: "由用户在设置中手动覆盖",
   fallback: "接口未取到窗口，使用全局统一兜底档位",
-} as Record<string, string>)[windowSource.value] || "");
+};
+const sourceTag = computed(() => SOURCE_TAGS[windowSource.value] || "兜底");
+const sourceHint = computed(() => SOURCE_HINTS[windowSource.value] || "");
 
 /** 取 context_usage 事件累积的用量（字段缺省为 0） */
 const usage = computed(() => agent.contextUsage.value);
 const history = computed(() => Number(usage.value.historyTokens) || 0);
 const retrieved = computed(() => Number(usage.value.retrievedTokens) || 0);
 const context = computed(() => Number(usage.value.contextTokens) || 0);
-const topics = computed<string[]>(() => (usage.value.topics as string[]) || []);
 /** #58:上一轮真实用量（Provider 回传 usage 时才有；Ollama 旧版等无 usage → undefined → 退回估算） */
 const measured = computed(() => usage.value.measured);
-/** #58:校准因子 EMA（估算/实测比），供明细展示决策口径 */
-const calibration = computed(() => usage.value.calibration);
 /** #1209-审查：分项之和 = 纯估算口径；实测值单独保留，二者绝不混算 */
 const estimateTotal = computed(() => history.value + retrieved.value + context.value);
 const hasMeasured = computed(() => !!measured.value && Number(measured.value.promptTokens) > 0);
@@ -184,7 +172,7 @@ async function onCompact() {
 .ctx-chip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   padding: 4px 10px;
   background: var(--bg-input, #f5f7fa);
   border: 1px solid var(--border, #e4e7ed);
@@ -193,8 +181,14 @@ async function onCompact() {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .ctx-chip:hover { border-color: var(--accent); }
+.ctx-ico {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.ctx-chip.warn .ctx-ico { color: #e6a23c; }
+.ctx-chip.danger .ctx-ico { color: #f56c6c; }
 .ctx-bar {
-  width: 64px;
+  width: 56px;
   height: 5px;
   border-radius: 999px;
   background: rgba(144, 147, 153, 0.25);
@@ -240,16 +234,6 @@ async function onCompact() {
   font-weight: 600;
 }
 .ctx-measured b { color: var(--accent, #409eff); }
-.ctx-estimate-note {
-  font-size: 10.5px; color: var(--text-muted); line-height: 1.5;
-  padding: 4px 0 0; border-top: 1px dotted var(--border, #e4e7ed);
-}
-.ctx-topics {
-  margin-top: 6px;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
 .ctx-actions {
   margin-top: 10px;
   display: flex;

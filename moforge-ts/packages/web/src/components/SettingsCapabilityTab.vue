@@ -8,10 +8,16 @@
           风险等级与是否需要授权由权限策略实时裁决。
         </p>
       </div>
+      <div class="cap-head-actions">
+      <button class="cap-fold-all" @click="foldAll" :title="allCollapsed ? '全部展开' : '全部收起'">
+        <el-icon><ArrowRight /></el-icon>
+        {{ allCollapsed ? '全部展开' : '全部收起' }}
+      </button>
       <button class="cap-refresh" :disabled="loading" @click="load">
         <el-icon :class="{ 'is-loading': loading }"><Refresh /></el-icon>
         刷新
       </button>
+      </div>
     </header>
 
     <div class="cap-filters">
@@ -38,8 +44,18 @@
       暂无工具信息（后端未就绪，或 core dist 未重建）。
     </div>
     <div v-else-if="!groups.length" class="cap-hint">没有匹配的工具。</div>
-    <div v-else class="cap-groups">
-      <section v-for="g in groups" :key="g.name" class="cap-group">
+    <div v-else class="cap-body">
+      <!-- #1210：左侧分类快速定位条（点击跳到对应分组） -->
+      <nav class="cap-rail" aria-label="能力分类定位">
+        <button
+          v-for="g in groups"
+          :key="g.name"
+          class="cap-rail-item"
+          @click="scrollToGroup(g.name)"
+        >{{ g.name }}</button>
+      </nav>
+      <div class="cap-groups" ref="groupsRef">
+      <section v-for="g in groups" :key="g.name" class="cap-group" :data-cap-group="g.name">
         <button
           class="cap-group-title"
           :class="{ collapsed: !isExpanded(g.name) }"
@@ -50,7 +66,7 @@
           <span class="cap-group-count">{{ g.items.length }}</span>
         </button>
         <div v-show="isExpanded(g.name)" class="cap-items">
-          <div v-for="t in g.items" :key="t.name" class="cap-item">
+          <div v-for="t in g.items" :key="t.name" class="cap-item" @click="openDetail(t)" title="点击查看完整能力详情">
             <div class="cap-item-head">
               <code class="cap-name">{{ t.name }}</code>
               <span class="cap-risk" :class="`risk-${t.riskLevel}`">{{ riskLabel(t.riskLevel) }}</span>
@@ -60,6 +76,36 @@
           </div>
         </div>
       </section>
+      </div>
+    </div>
+
+    <!-- #1211：能力完整详情——描述全文 + 风险/授权 + 参数 JSON Schema -->
+    <div v-if="detailTool" class="cap-detail-overlay" @click.self="detailTool = null">
+      <div class="cap-detail-dialog">
+        <div class="cap-detail-head">
+          <div>
+            <code class="cap-detail-name">{{ detailTool.name }}</code>
+            <span class="cap-risk" :class="`risk-${detailTool.riskLevel}`">{{ riskLabel(detailTool.riskLevel) }}</span>
+            <span v-if="detailTool.requiresApproval" class="cap-approve">需授权</span>
+          </div>
+          <button class="cap-detail-close" @click="detailTool = null">✕</button>
+        </div>
+        <div class="cap-detail-body">
+          <div class="cap-detail-section">
+            <h5>功能描述</h5>
+            <p class="cap-detail-desc">{{ detailTool.description || '（无描述）' }}</p>
+          </div>
+          <div class="cap-detail-section">
+            <h5>参数定义（JSON Schema）</h5>
+            <pre v-if="detailTool.parameters" class="cap-detail-json">{{ formatSchema(detailTool.parameters) }}</pre>
+            <p v-else class="cap-detail-empty">该工具未声明参数或后端未提供 Schema</p>
+          </div>
+        </div>
+        <div class="cap-detail-foot">
+          <button class="cap-btn" @click="copyDetail">复制 JSON</button>
+          <button class="cap-btn" @click="detailTool = null">关闭</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -77,6 +123,7 @@ import { getAuthHeaders } from "../api/auth";
  * 这样查看更合理、更友好。本组件复用后端 `GET /api/stats/tools`（实际注册的工具真相源）。
  */
 interface ToolInfo {
+  parameters?: unknown;
   name: string;
   description: string;
   riskLevel: string;
@@ -87,6 +134,33 @@ const tools = ref<ToolInfo[]>([]);
 const loading = ref(true);
 const keyword = ref("");
 const riskFilter = ref("all");
+/** #1210：能力页分类定位 + 一键折叠 */
+const groupsRef = ref<HTMLElement | null>(null);
+/** #1211：能力完整详情弹窗 */
+const detailTool = ref<ToolInfo | null>(null);
+function openDetail(t: ToolInfo) { detailTool.value = t; }
+function formatSchema(v: unknown): string {
+  try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+}
+async function copyDetail() {
+  if (!detailTool.value) return;
+  try { await navigator.clipboard.writeText(formatSchema({ name: detailTool.value.name, description: detailTool.value.description, riskLevel: detailTool.value.riskLevel, parameters: detailTool.value.parameters })); } catch { /* 忽略 */ }
+}
+const allCollapsed = computed(() => groups.value.length > 0 && groups.value.every((g) => !isExpanded(g.name)));
+function foldAll() {
+  manualTouched.value = true;
+  if (allCollapsed.value) {
+    expandedGroups.value = new Set(groups.value.map((g) => g.name));
+  } else {
+    expandedGroups.value = new Set();
+  }
+}
+function scrollToGroup(name: string) {
+  const root = groupsRef.value;
+  if (!root) return;
+  const el = root.querySelector('[data-cap-group="' + name + '"]') as HTMLElement | null;
+  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
 /**
  * 折叠状态：记录「已展开」的组名。默认只展开前 2 组（长列表更清爽，用户点标题即可展开）。
@@ -245,11 +319,66 @@ onMounted(load);
   font-size: 12px;
   color: var(--text-muted);
 }
+.cap-head-actions { display: flex; align-items: center; gap: 8px; }
+.cap-fold-all {
+  display: flex; align-items: center; gap: 4px; padding: 5px 10px;
+  font-size: 12px; color: var(--text-secondary); background: var(--bg-secondary);
+  border: 1px solid var(--border); border-radius: 6px; cursor: pointer; white-space: nowrap;
+}
+.cap-fold-all:hover { color: var(--accent); border-color: var(--accent); }
+.cap-fold-all .el-icon { transition: transform .15s; transform: rotate(90deg); }
+.cap-body { display: flex; flex: 1; min-height: 0; gap: 10px; }
+.cap-rail {
+  width: 78px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 6px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-secondary); overflow-y: auto;
+}
+.cap-rail-item {
+  padding: 6px 4px; font-size: 11.5px; text-align: center; white-space: nowrap;
+  color: var(--text-secondary); background: transparent; border: none;
+  border-radius: 5px; cursor: pointer;
+}
+.cap-rail-item:hover { background: var(--bg-hover, var(--bg-primary)); color: var(--accent); }
+
 .cap-groups {
   flex: 1;
   overflow-y: auto;
   padding-bottom: 16px;
 }
+.cap-item { cursor: pointer; transition: border-color .15s; }
+.cap-item:hover { border-color: var(--accent); }
+.cap-detail-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 300;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.cap-detail-dialog {
+  width: min(760px, 94vw); max-height: 88vh; display: flex; flex-direction: column;
+  background: var(--bg-primary); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+}
+.cap-detail-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+}
+.cap-detail-name { font-size: 15px; font-weight: 600; margin-right: 10px; }
+.cap-detail-close { background: transparent; border: none; color: var(--text-muted); cursor: pointer; font-size: 15px; }
+.cap-detail-body { flex: 1; overflow-y: auto; padding: 16px 18px; }
+.cap-detail-section { margin-bottom: 18px; }
+.cap-detail-section h5 { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+.cap-detail-desc { margin: 0; font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+.cap-detail-json {
+  margin: 0; padding: 12px; background: var(--bg-secondary); border-radius: 6px;
+  font-size: 11.5px; font-family: var(--font-mono, monospace); white-space: pre-wrap; word-break: break-all;
+}
+.cap-detail-empty { font-size: 12px; color: var(--text-muted); }
+.cap-detail-foot {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border);
+}
+.cap-btn {
+  padding: 5px 12px; font-size: 12px; background: var(--bg-secondary); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+}
+.cap-btn:hover { border-color: var(--accent); color: var(--accent); }
+
 .cap-group { margin-bottom: 14px; }
 /* 组标题现为可点击按钮（折叠开关）：重置按钮默认样式，整行可点 */
 .cap-group-title {
