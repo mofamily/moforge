@@ -5,6 +5,7 @@
       :collapsed="sidebarCollapsed"
       @new-task="createModalVisible = true"
       @request-picker="workspacePickerOpen = true"
+      @expand="sidebarCollapsed = false"
     />
 
     <div class="resize-handle" v-if="!sidebarCollapsed" @mousedown="startResize('sidebar', $event)" />

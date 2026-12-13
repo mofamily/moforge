@@ -65,8 +65,83 @@
             <ArrowDown />
           </el-icon>
         </div>
-        <div v-show="!filesCollapsed" class="sb-section-body">
-          <FileTree @request-picker="$emit('request-picker')" />
+      <div v-show="!filesCollapsed" class="sb-section-body">
+        <FileTree @request-picker="$emit('request-picker')" />
+      </div>
+      </div>
+    </div>
+
+    <!-- 收起态：悬浮预览抽屉（鼠标靠近左缘即预览，不用点击展开） -->
+    <div v-if="collapsed" class="sb-hover-strip" @mouseenter="drawerOpen = true" @mouseleave="drawerOpen = false"></div>
+    <div
+      v-if="collapsed && drawerOpen"
+      class="sb-drawer"
+      @mouseenter="drawerOpen = true"
+      @mouseleave="drawerOpen = false"
+      @click="emit('expand')"
+    >
+      <div class="sidebar-inner">
+        <div class="sidebar-brand">
+          <div class="brand">
+            <!-- 品牌视觉规范 §2：朱砂底 + 宣纸墨滴（方印孔），侧栏 20px 用含底版 -->
+            <svg width="20" height="20" viewBox="0 0 96 96" role="img" aria-label="墨坊">
+              <defs>
+                <linearGradient id="sidebarBgDrawer" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#AB4A2C" />
+                  <stop offset="1" stop-color="#8C3620" />
+                </linearGradient>
+              </defs>
+              <rect width="96" height="96" rx="21.6" fill="url(#sidebarBgDrawer)" />
+              <path fill-rule="evenodd" d="M48 18 C42 32 24 46 24 63 C24 77 34 86 48 86 C62 86 72 77 72 63 C72 46 54 32 48 18 Z M40 57 H56 V72 H40 Z" fill="#F6EFE4" />
+            </svg>
+            <span class="brand-name">{{ BRAND.name }}</span>
+            <span class="brand-badge">V3</span>
+          </div>
+          <el-button class="new-task-btn" size="small" type="primary" @click="$emit('newTask')">
+            <el-icon><Plus /></el-icon> 新任务
+          </el-button>
+        </div>
+
+        <!-- 会话区（可折叠） -->
+        <div class="sb-section" :style="sessionSectionStyle">
+          <div class="sb-section-header" @click="toggleSession">
+            <el-icon><ChatDotRound /></el-icon>
+            <span class="sb-section-title">会话</span>
+            <span class="sb-section-count">{{ sessionStore.sessions.length }}</span>
+            <el-icon class="sb-section-arrow" :class="{ collapsed: sessionCollapsed }">
+              <ArrowDown />
+            </el-icon>
+          </div>
+          <div v-show="!sessionCollapsed" class="sb-section-body">
+            <SessionList />
+          </div>
+        </div>
+
+        <!-- 项目文件区（可折叠） -->
+        <div class="sb-section sb-files" :style="fileSectionStyle">
+          <div class="sb-section-header" @click="toggleFiles">
+            <el-icon><Folder /></el-icon>
+            <span class="sb-section-title">项目文件</span>
+            <span class="sb-section-actions">
+              <button class="sb-header-btn" title="刷新文件列表" @click.stop="refreshFiles">
+                <el-icon><Refresh /></el-icon>
+              </button>
+              <button
+                v-if="projectStore.rootPath"
+                class="sb-header-btn"
+                title="在资源管理器中打开"
+                @click.stop="openFilesDir"
+              >
+                <el-icon><FolderOpened /></el-icon>
+              </button>
+            </span>
+            <el-icon class="sb-section-arrow" :class="{ collapsed: filesCollapsed }">
+              <ArrowDown />
+            </el-icon>
+          </div>
+          <div v-show="!filesCollapsed" class="sb-section-body">
+            <FileTree @request-picker="$emit('request-picker')" />
+          </div>
         </div>
       </div>
     </div>
@@ -96,6 +171,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   newTask: [];
   'request-picker': [];
+  /** 收起态抽屉被点击：请求父级展开侧边栏 */
+  expand: [];
 }>();
 
 const sessionStore = useSessionStore();
@@ -124,6 +201,8 @@ const DEFAULT_FILE_RATIO = 0.38;
 
 const sessionCollapsed = ref(localStorage.getItem("v3-session-collapsed") === "true");
 const filesCollapsed = ref(localStorage.getItem("v3-files-collapsed") === "true");
+/** 收起态悬浮抽屉开关 */
+const drawerOpen = ref(false);
 const fileRatio = ref(loadFileRatio());
 const containerHeight = ref(0);
 
@@ -354,5 +433,37 @@ function startHResize(e: MouseEvent) {
 .h-resize-handle:hover {
   background: var(--accent);
   opacity: 0.6;
+}
+
+/* 收起态：悬浮预览抽屉 */
+.sb-hover-strip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  z-index: 1200;
+}
+.sb-drawer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: v-bind("(props.width < 220 ? 220 : props.width) + 'px'");
+  z-index: 1201;
+  background: var(--bg-card);
+  border-right: 1px solid var(--border);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  cursor: pointer;
+  animation: sb-drawer-in 0.18s ease-out;
+}
+@keyframes sb-drawer-in {
+  from { transform: translateX(-12px); opacity: 0.4; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.sb-drawer .sidebar-inner {
+  height: 100%;
+  overflow-y: auto;
 }
 </style>

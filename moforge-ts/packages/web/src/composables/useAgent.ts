@@ -560,43 +560,41 @@ function recordSegments(msg: WSMessage, messageId: string) {
       }
       break;
     }
-    // #1209-4：cost_update 是对「模型调用」的计费汇总，必须挂在调用模型节点上。
-    // 旧实现落成独立 cost 段，按事件到达顺序常出现在工具调用之后，级联关系完全错位。
+    // #1209-4：每一次 LLM 调用的费用独立成「费用信息」行——与深度思考同级、
+    // 挂在「调用模型」下（对话区执行流），展示该笔调用的输入/输出/合计/缓存/口径/单笔费用。
     case "cost_update": {
       const inT = msg.inputTokens || 0;
       const outT = msg.outputTokens || 0;
+      const total = inT + outT;
       const cost = Number(msg.estimatedCostUsd || 0);
       const source = msg.tokensSource === "measured" ? "Provider 实测"
         : msg.tokensSource === "mixed" ? "部分实测 + 部分估算"
         : msg.tokensSource === "estimated" ? "字符估算"
         : "未标注";
+      const cached = Number((msg as any).cachedTokens || 0);
       const list = act.get(messageId);
-      let llmIdx = -1;
-      for (let i = list.length - 1; i >= 0; i--) {
-        const seg = list[i] as any;
-        if (seg.kind === "meta" && String(seg.id || "").startsWith("llm:")) { llmIdx = i; break; }
-      }
-      const costLine = `本轮累计计费：${inT}+${outT} tok · ${cost.toFixed(6)} · ${source}`;
+      const n = list.filter((s: any) => s.kind === "meta" && String(s.id || "").startsWith("cost:")).length + 1;
+      act.upsertMeta(messageId, {
+        kind: "meta",
+        id: `cost:${n}`,
+        tag: "cost",
+        label: "费用信息",
+        target: `输入 ${inT} · 输出 ${outT} · 合计 ${total}`,
+        status: "done",
+        detail: [
+          `输入 / 输出：${inT} / ${outT}`,
+          `合计：${total} tok`,
+          cached > 0 ? `缓存命中：${cached}` : "",
+          `口径：${source}`,
+          `单笔费用：${cost.toFixed(6)}`,
+        ].filter(Boolean).join("\n"),
+      } as any);
+      // 位置：紧跟「调用模型」段之后（与深度思考同级），而不是按事件到达顺序甩到末尾
+      const llmIdx = list.findIndex((s: any) => s.kind === "meta" && String(s.id || "").startsWith("llm:"));
       if (llmIdx >= 0) {
-        const seg = list[llmIdx] as any;
-        const detail = String(seg.detail || "").split("\n").filter((l) => !l.startsWith("本轮累计计费："));
-        // 保留对象引用：AgentActivity 的 WeakMap 以段对象为 key，替换引用会丢折叠态。
-        Object.assign(seg, {
-          detail: [...detail, costLine].filter(Boolean).join("\n"),
-          cost: { inputTokens: inT, outputTokens: outT, costUsd: cost, source },
-          tokenTotals: { inputTokens: inT, outputTokens: outT, costUsd: cost },
-        });
-      } else {
-        act.upsertMeta(messageId, {
-          kind: "meta",
-          id: "cost",
-          tag: "cost",
-          label: "计费信息",
-          target: `累计 ${inT}+${outT} tok · ${cost.toFixed(6)} · ${source}`,
-          status: "done",
-          detail: costLine,
-        });
-      }
+          const costSeg = list[list.length - 1];
+          list.splice(llmIdx + 1, 0, list.pop()!);
+        }
       break;
     }
     case "injection":
@@ -3101,7 +3099,7 @@ function friendlyErrorMessage(raw: string): string {
     lower.includes("invalid tool") ||
     (lower.includes("400") && (lower.includes("tool") || lower.includes("tool_call")))
   ) {
-    return "模型拒绝了请求：历史上下文中的工具调用消息不完整（工具结果与调用不匹配）。通常由「上下文预算过低（建议 ≥ 32768）导致历史被过度裁剪」引起。建议：把设置中的「上下文窗口(token)」调到 32768 及以上，或换用对协议更宽松的模型（如 qwen / deepseek），或开一个新会话重试。";
+    return "模型拒绝了请求：历史上下文中的工具调用消息不完整（工具结果与调用不匹配）。多由消息序列异常（重复或错位的工具调用/结果）触发，墨坊会在发送前自动修复；若反复出现请开一个新会话重试，或换用对协议更宽松的模型（如 qwen / deepseek）。";
   }
   return `模型调用失败: ${raw}`;
 }

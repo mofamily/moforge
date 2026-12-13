@@ -8,6 +8,8 @@
         class="ic-risk"
         :class="`risk-${interrupt.riskLevel}`"
       >{{ riskLabel }}</span>
+      <!-- P2：单卡场景也显示「已回答 1/1」式状态（batch 已有 1/N 向导进度） -->
+      <span v-if="answered && interrupt.kind !== 'batch'" class="ic-answered">已回答 1/1</span>
     </div>
 
     <div v-if="interrupt.message" class="ic-message">{{ interrupt.message }}</div>
@@ -73,25 +75,30 @@
       />
     </div>
 
-    <!-- choice：选项按钮（§4.6 场景 B），allowCustom 时附自由录入（场景 C） -->
-    <div v-else-if="interrupt.kind === 'choice'" class="ic-body">
-      <div class="ic-options">
+    <!-- choice：选项询问（场景 B）——选项卡片化，单选/多选视觉区分，自定义录入收进「其他」卡 -->
+    <div v-else-if="interrupt.kind === 'choice'" class="ic-body ic-scenario-choice">
+      <div v-if="interrupt.multiple" class="ic-multi-hint">可多选</div>
+      <div class="ic-opt-cards">
         <button
           v-for="opt in interrupt.options"
           :key="opt.id"
-          class="ic-btn ic-option"
+          class="ic-opt-card"
+          :class="{ multi: !!interrupt.multiple }"
           @click="choose(opt.id)"
-        >{{ opt.label }}</button>
+        >
+          <span class="ic-opt-mark"></span>
+          <span class="ic-opt-label">{{ opt.label }}</span>
+        </button>
       </div>
-      <div v-if="interrupt.allowCustom" class="ic-custom">
+      <div v-if="interrupt.allowCustom" class="ic-opt-card ic-opt-custom">
+        <span class="ic-opt-mark"></span>
         <el-input
           v-model="customText"
           class="ic-input"
           size="small"
-          :placeholder="interrupt.placeholder || '其他（自由录入）'"
+          :placeholder="interrupt.placeholder || '其他（自定义输入）'"
           @keyup.enter="submitCustom"
         />
-        <button class="ic-btn ic-option" @click="submitCustom">提交</button>
       </div>
     </div>
 
@@ -125,17 +132,21 @@
         <!-- 用户诉求：AI 问得不对时，用户可主动取消本次咨询（复用会话级停止，避免挂起等待） -->
         <button class="ic-btn ic-cancel-all" title="停止本次任务，不再等待回答" @click="cancelConsult">取消本次任务</button>
       </div>
-      <!-- 选项：单选=点选高亮、再点取消；多选=勾选/取消多个。自定义输入只在两态间做不同互斥处理。 -->
-      <div v-if="current?.kind === 'choice'" class="ic-options">
+      <!-- 选项：单选=点选高亮、再点取消；多选=勾选/取消多个。自定义输入只在两态间做不同互斥处理。
+           P1：批量问卷的选项也统一为卡片样式（与单卡 choice 同视觉语言） -->
+      <div v-if="current?.kind === 'choice'" class="ic-opt-cards">
         <button
           v-for="opt in current.options"
           :key="opt.id"
-          class="ic-btn ic-option"
-          :class="{ active: isOptSelected(currentQid, opt.id) }"
+          class="ic-opt-card"
+          :class="{ active: isOptSelected(currentQid, opt.id), multi: isMultiple }"
           :disabled="optDisabled"
           :aria-pressed="isOptSelected(currentQid, opt.id)"
           @click="toggleOpt(opt.id)"
-        >{{ opt.label }}</button>
+        >
+          <span class="ic-opt-mark"></span>
+          <span class="ic-opt-label">{{ opt.label }}</span>
+        </button>
       </div>
       <div v-if="current?.allowCustom || current?.kind === 'input'" class="ic-custom">
         <el-input
@@ -193,12 +204,15 @@ const rejectReason = ref("");
 const customText = ref("");
 const inputText = ref("");
 const remember = ref(false);
+/** P2：用户是否已作答（单卡场景显示「已回答 1/1」） */
+const answered = ref(false);
 
 const kindLabel = computed(() => {
   switch (props.interrupt.kind) {
     case "confirm": return "授权确认";
-    case "choice": return "请选择";
-    case "input": return "需要输入";
+    case "choice": return "选项询问";
+    case "input": return "信息录入";
+    case "batch": return "批量问卷";
     default: return "待处理";
   }
 });
@@ -250,20 +264,24 @@ const paramsText = computed(() => {
 });
 
 function approve() {
+  answered.value = true;
   submitInterrupt({ kind: "confirm", approved: true, remember: remember.value });
 }
 
 function reject() {
+  answered.value = true;
   submitInterrupt({ kind: "confirm", approved: false, reason: rejectReason.value || undefined });
 }
 
 function choose(optionId: string) {
+  answered.value = true;
   submitInterrupt({ kind: "choice", optionId });
 }
 
 function submitCustom() {
   const t = customText.value.trim();
   if (!t) return;
+  answered.value = true;
   // 自由录入等同场景 C，以 input 形式回流（§4.6.2 renderResponse）
   submitInterrupt({ kind: "input", text: t });
 }
@@ -272,10 +290,12 @@ function submitInput() {
   const t = inputText.value;
   if (props.interrupt.mask) {
     if (!t) return;
+    answered.value = true;
     submitInterrupt({ kind: "input", text: t });
   } else {
     const trimmed = t.trim();
     if (!trimmed) return;
+    answered.value = true;
     submitInterrupt({ kind: "input", text: trimmed });
   }
 }
@@ -677,6 +697,92 @@ function submitInput() {
 .ic-custom {
   display: flex;
   gap: 6px;
+}
+
+/* P2：已回答状态（单卡场景「已回答 1/1」） */
+.ic-answered {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: #16a34a;
+  background: rgba(34, 197, 94, 0.15);
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+/* P1：选项询问场景——选项卡片化（单选圆点 / 多选方点），自定义录入收进「其他」卡 */
+.ic-scenario-choice .ic-body,
+.ic-scenario-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ic-multi-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+  align-self: flex-start;
+}
+.ic-opt-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ic-opt-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.ic-opt-card:hover {
+  border-color: var(--accent);
+}
+.ic-opt-card.active {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+.ic-opt-card:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.ic-opt-custom {
+  cursor: default;
+}
+.ic-opt-mark {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 50%;
+  background: transparent;
+}
+.ic-opt-card.multi .ic-opt-mark {
+  border-radius: 3px;
+}
+.ic-opt-card.active .ic-opt-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 2.5px var(--bg-input);
+}
+.ic-opt-label {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+  white-space: normal;
+}
+.ic-opt-custom .ic-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .ic-btn {

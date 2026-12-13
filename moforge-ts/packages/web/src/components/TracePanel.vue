@@ -5,25 +5,30 @@
       <span class="tp-title">Agent 执行轨迹（内部调用链）</span>
       <span class="tp-count">{{ visibleTraceCount }} / {{ totalRounds }} 轮</span>
     </div>
-    <!-- #轨迹布局：查询条件独立成行，不再与「内部调用链」标题挤同一行 -->
-    <div class="tp-toolbar">
-        <el-select v-model="kindFilter" size="small" class="tp-filter">
-          <el-option label="全部" value="all" />
-          <el-option label="用户" value="user" />
-          <el-option label="上下文" value="context" />
-          <el-option label="请求" value="llm_request" />
-          <el-option label="响应" value="llm_response" />
-          <el-option label="工具" value="tool" />
-        </el-select>
-        <button class="tp-btn" title="展开全部轮次与节点" @click="expandAll">展开全部</button>
+    <!-- #轨迹布局：查询条件独立成行，不再与「内部调用链」标题挤同一行 -->
+    <div class="tp-toolbar">
+        <el-select v-model="kindFilter" size="small" class="tp-filter" :disabled="viewMode === 'steps'">
+          <el-option label="全部" value="all" />
+          <el-option label="用户" value="user" />
+          <el-option label="上下文" value="context" />
+          <el-option label="请求" value="llm_request" />
+          <el-option label="响应" value="llm_response" />
+          <el-option label="工具" value="tool" />
+        </el-select>
+        <!-- 视图切换：调试视图（内部调用链）/ 步骤视图（叙事模式） -->
+        <div class="tp-view-toggle">
+          <button :class="{ active: viewMode === 'debug' }" @click="viewMode = 'debug'">调试视图</button>
+          <button :class="{ active: viewMode === 'steps' }" @click="viewMode = 'steps'">步骤视图</button>
+        </div>
+        <button v-if="viewMode === 'debug'" class="tp-btn" title="展开全部轮次与节点" @click="expandAll">展开全部</button>
         <button class="tp-btn" title="收起全部轮次与节点" @click="collapseAll">收起全部</button>
         <!-- #146：手动刷新当前会话轨迹（重新拉取回放） -->
         <button class="tp-btn" title="刷新当前会话轨迹（重新从服务端拉取）" @click="refreshTrace">刷新</button>
         <button class="tp-btn" title="清空本会话本地轨迹（不影响后端落库）" @click="clearLocal">清空</button>
     </div>
 
-    <!-- 图例 -->
-    <div class="tp-legend">
+    <!-- 图例（仅调试视图） -->
+    <div v-if="viewMode === 'debug'" class="tp-legend">
       <span class="tp-tag tag-context">上下文</span>
       <span class="tp-tag tag-user">用户</span>
       <span class="tp-tag tag-llm_request">请求</span>
@@ -61,16 +66,91 @@
         </div>
 
         <!-- 组内：树状节点，每个节点对应一条日志记录（上下文 / 调用 / 游离工具） -->
-        <div v-if="isGroupOpen(g.key)" class="tp-group-body">
-          <!-- #162：明细懒加载占位——组头已在，但该轮明细尚未取回 -->
-          <div v-if="isRoundDetailLoading(sessionId, g.key) && g.nodes.length === 0" class="tp-node">
-            <div class="tp-node-head"><span class="tp-badge">加载中…</span></div>
-          </div>
-          <!-- 用户提问节点（Q6 修复：此前仅组头截断展示，轨迹体不可见本轮用户原始提问） -->
-          <div
-            v-if="g.userText && (kindFilter === 'all' || kindFilter === 'user')"
-            class="tp-node usr"
-          >
+        <div v-if="isGroupOpen(g.key)" class="tp-group-body">
+          <!-- #162：明细懒加载占位——组头已在，但该轮明细尚未取回 -->
+          <div v-if="isRoundDetailLoading(sessionId, g.key) && g.nodes.length === 0" class="tp-node">
+            <div class="tp-node-head"><span class="tp-badge">加载中…</span></div>
+          </div>
+
+          <!-- 步骤视图（叙事模式）：深度思考 / 操作执行 两级步骤，技术明细收进展开内容 -->
+          <template v-if="viewMode === 'steps'">
+            <div
+              v-for="s in stepsOf(g)"
+              :key="s.id"
+              class="tp-step"
+              :class="`step-${s.type}`"
+            >
+              <div class="tp-step-head" @click="toggleStep(s.id)">
+                <span class="tp-step-ico">{{ s.type === "think" ? "◈" : s.type === "qa" ? "◇" : "✎" }}</span>
+                <span class="tp-step-title">{{ s.title }}</span>
+                <span class="tp-step-meta">{{ s.meta }}</span>
+                <span v-if="s.running" class="tp-step-dots"><i></i><i></i><i></i></span>
+                <span class="tp-chevron" :class="{ open: isStepOpen(s.id) }">▸</span>
+              </div>
+              <div v-if="isStepOpen(s.id)" class="tp-step-body">
+                <!-- 深度思考：模型调用与本轮推理正文 -->
+                <template v-if="s.type === 'think'">
+                  <div class="tp-step-llm">
+                    <div v-if="s.model || s.tok" class="tp-meta">
+                      {{ [s.model, s.tok].filter(Boolean).join(" · ") }}
+                    </div>
+                    <div v-if="s.text" class="tp-pre">{{ s.text }}</div>
+                    <div v-else class="tp-noresp">（本轮无正文输出）</div>
+                  </div>
+                </template>
+                <!-- 交互式问答：问题与用户回答成对展示 -->
+                <template v-else-if="s.type === 'qa'">
+                  <div v-if="s.question" class="tp-qa-q"><span class="tp-qa-label">问题</span>{{ s.question }}</div>
+                  <div v-if="s.answer" class="tp-qa-a"><span class="tp-qa-label">你的回答</span>{{ s.answer }}</div>
+                </template>
+                <!-- 操作执行：本次行动作涉及的工具，明细收开展开 -->
+                <template v-else>
+                  <div v-for="(t, ti) in s.tools" :key="ti" class="tp-sub">
+                    <div class="tp-sub-head">
+                      <span class="tp-badge tag-tool tool-cat" :class="toolToneClass(t)">{{ toolCategoryOf(t) }}</span>
+                      <b :class="t.success === false ? 'tp-fail' : 'tp-ok'">{{ t.toolName }}</b>
+                      <span v-if="t.toolAction" class="tp-tool-action">{{ t.toolAction }}</span>
+                      <span v-if="t.durationMs != null" class="tp-meta">{{ t.durationMs }}ms</span>
+                      <span v-if="t.success === false" class="tp-fail"> · 失败</span>
+                    </div>
+                    <pre v-if="t.params" class="tp-pre sm">{{ t.params }}</pre>
+                    <pre v-if="t.result" class="tp-pre sm">{{ t.result }}</pre>
+                  </div>
+                </template>
+              </div>
+            </div>
+            <!-- 其他信息 / 费用信息：与深度思考同层级的折叠条目（默认收起，点击展开） -->
+            <div class="tp-meta-fold">
+              <details>
+                <summary>其他信息</summary>
+                <div class="tp-meta-body">
+                  <div v-if="metaOf(g).model" class="tp-meta-row"><span>模型</span><b>{{ metaOf(g).model }}</b></div>
+                  <div v-if="metaOf(g).time" class="tp-meta-row"><span>时间</span><b>{{ metaOf(g).time }}</b></div>
+                  <div v-if="metaOf(g).url" class="tp-meta-row"><span>请求地址</span><b class="tp-meta-url">{{ metaOf(g).url }}</b></div>
+                  <div class="tp-meta-row"><span>工具调用</span><b>{{ metaOf(g).tools }} 次</b></div>
+                  <div v-if="metaOf(g).finishReason" class="tp-meta-row"><span>结束原因</span><b>{{ metaOf(g).finishReason }}</b></div>
+                </div>
+              </details>
+              <details>
+                <summary>费用信息</summary>
+                <div class="tp-meta-body">
+                  <div v-if="metaOf(g).tokens" class="tp-meta-row"><span>输入 / 输出</span><b>{{ formatTokens(metaOf(g).tokens.prompt) }} / {{ formatTokens(metaOf(g).tokens.completion) }}</b></div>
+                  <div v-if="metaOf(g).tokens" class="tp-meta-row"><span>合计</span><b>{{ formatTokens(metaOf(g).tokens.total) }}</b></div>
+                  <div v-if="metaOf(g).tokens?.cache" class="tp-meta-row"><span>缓存命中</span><b>{{ formatTokens(metaOf(g).tokens.cache) }}</b></div>
+                  <div v-if="metaOf(g).tokens?.estimated" class="tp-meta-row"><span>口径</span><b>字符估算（Provider 未回传实测）</b></div>
+                  <div v-else-if="metaOf(g).tokens" class="tp-meta-row"><span>口径</span><b>Provider 实测</b></div>
+                </div>
+              </details>
+            </div>
+          </template>
+
+          <!-- 调试视图（内部调用链）：原有树状节点 -->
+          <template v-else>
+          <!-- 用户提问节点（Q6 修复：此前仅组头截断展示，轨迹体不可见本轮用户原始提问） -->
+          <div
+            v-if="g.userText && (kindFilter === 'all' || kindFilter === 'user')"
+            class="tp-node usr"
+          >
             <div class="tp-node-head">
               <span class="tp-badge tag-user">用户</span>
               <span class="tp-user-q">{{ g.userText }}</span>
@@ -170,10 +250,12 @@
                       <summary>请求头 Headers（脱敏）</summary>
                       <pre class="tp-pre sm">{{ formatHeaders(n.request.requestMeta.headers) }}</pre>
                     </details>
-                    <details v-if="n.request.requestMeta.bodyPreview" class="tp-req-details">
-                      <summary>请求体 Body（JSON，脱敏）</summary>
-                      <pre class="tp-pre sm">{{ n.request.requestMeta.bodyPreview }}</pre>
-                    </details>
+                  <details v-if="n.request.requestMeta.bodyPreview" class="tp-req-details">
+                    <summary>请求体 Body（JSON，脱敏）
+                      <button class="tp-detail-btn" title="弹窗查看完整请求体" @click.stop="openBodyDialog('请求体 Body', n.request!.requestMeta!.bodyPreview!, true)">弹窗查看</button>
+                    </summary>
+                    <pre class="tp-pre sm">{{ n.request.requestMeta.bodyPreview }}</pre>
+                  </details>
                   </div>
                   <details v-if="n.request.promptPreview" class="tp-req-details">
                     <summary>消息体预览（messages 截断）</summary>
@@ -190,10 +272,12 @@
                   <div v-else class="tp-noresp">（本次响应未返回 token 用量）</div>
                   <pre v-if="n.response.error" class="tp-pre tp-err">{{ n.response.error }}</pre>
                   <!-- #134：过程流中的正文折叠（结论段已唯一展示全文，避免展开后同一正文出现两份） -->
-                  <details v-else-if="n.response.completionPreview" class="tp-req-details">
-                    <summary>正文预览（完整结论见下方「回复」）</summary>
-                    <pre class="tp-pre">{{ n.response.completionPreview }}</pre>
-                  </details>
+                  <details v-else-if="n.response.completionPreview" class="tp-req-details">
+                    <summary>正文预览（完整结论见下方「回复」）
+                      <button class="tp-detail-btn" title="弹窗查看模型输出全文" @click.stop="openBodyDialog('模型输出', n.response!.completionPreview!, false)">弹窗查看</button>
+                    </summary>
+                    <pre class="tp-pre">{{ n.response.completionPreview }}</pre>
+                  </details>
                   <!-- 工具调用轮次模型无正文：旧回放数据缺 completionPreview，给出可读兜底，避免「响应」节点空内容 -->
                   <div v-else class="tp-noresp">
                     （本轮无正文输出{{ n.response.toolCallsCount ? `，模型请求调用 ${n.response.toolCallsCount} 个工具` : "" }}）
@@ -203,16 +287,17 @@
             </div>
           </template>
           </div>
-          <!-- #130：本轮最终回复正文（正常展示，不随执行过程收起） -->
-          <div v-if="finalAnswerOf(g)" class="tp-node ans">
-            <div class="tp-node-head">
-              <span class="tp-badge tag-llm_response">回复</span>
-              <span class="tp-meta">Agent 本轮结论</span>
-              <span class="tp-time">{{ fmtTime(finalAnswerOf(g)!.ts, finalAnswerOf(g)!.day) }}</span>
-            </div>
-            <pre class="tp-pre">{{ finalAnswerOf(g)!.text }}</pre>
-          </div>
-        </div>
+          <!-- #130：本轮最终回复正文（正常展示，不随执行过程收起） -->
+          <div v-if="finalAnswerOf(g)" class="tp-node ans">
+            <div class="tp-node-head">
+              <span class="tp-badge tag-llm_response">回复</span>
+              <span class="tp-meta">Agent 本轮结论</span>
+              <span class="tp-time">{{ fmtTime(finalAnswerOf(g)!.ts, finalAnswerOf(g)!.day) }}</span>
+            </div>
+            <pre class="tp-pre">{{ finalAnswerOf(g)!.text }}</pre>
+          </div>
+          </template>
+        </div>
       </div>
       <div v-if="visibleTraceCount < totalRounds" class="tp-loadmore">
         <button class="tp-btn" @click="loadMoreTrace">加载更多轮次（已显示 {{ visibleTraceCount }} / {{ totalRounds }}）</button>
@@ -223,27 +308,42 @@
       <transition name="tp-fade">
         <div v-if="showJumpTop" class="tp-jump-btn tp-jump-top" @click="jumpToTop" title="跳到顶部">▲</div>
       </transition>
-      <transition name="tp-fade">
-        <div v-if="showJumpBottom" class="tp-jump-btn tp-jump-bottom" @click="jumpToBottom" title="跳到底部">▼</div>
-      </transition>
-    </div>
-
-  </div>
-</template>
+      <transition name="tp-fade">
+        <div v-if="showJumpBottom" class="tp-jump-btn tp-jump-bottom" @click="jumpToBottom" title="跳到底部 (Ctrl+End)">
+          <el-icon><Bottom /></el-icon>
+        </div>
+      </transition>
+    </div>
+
+    <!-- 弹窗查看：请求体 / 模型输出全文（JSON 自动格式化） -->
+    <el-dialog v-model="bodyDialog" :title="bodyDialogTitle" width="70%" top="6vh" append-to-body>
+      <pre class="tp-dialog-pre">{{ bodyDialogText }}</pre>
+    </el-dialog>
+  </div>
+</template>
 
 <script setup lang="ts">
 import { onMounted, ref, computed, reactive, watch, nextTick } from "vue";
 import type { TraceEntry } from "@moforge/core";
 import { traceBySession, getTraces, clearTrace, loadTraceRounds, ensureRoundDetail, getRoundHeaders, headerKey, isRoundDetailLoading } from "../composables/traceStore";import type { TraceRoundHeader } from "../composables/traceStore";
-import { useSessionStore } from "../stores/session";
+import { useSessionStore } from "../stores/session";
 import { useChatStore } from "../stores/chat";
-import { useSettingsStore } from "../stores/settings";
+import { useSettingsStore } from "../stores/settings";
+import { formatTokens } from "../config/modelCatalog";
 
-const sessionStore = useSessionStore();
+const sessionStore = useSessionStore();
 const chatStore = useChatStore();
-const settingsStore = useSettingsStore();
-const kindFilter = ref("all");
-const bodyRef = ref<HTMLElement | null>(null);
+const settingsStore = useSettingsStore();
+const kindFilter = ref("all");
+const bodyRef = ref<HTMLElement | null>(null);
+
+// 视图模式：debug = 内部调用链（原有调试视图）；steps = 叙事步骤视图
+const viewMode = ref<"debug" | "steps">("debug");
+
+// 切到步骤视图时重置类型筛选（筛选只对调试视图有意义，避免中断步骤被隐藏）
+watch(viewMode, (m) => {
+  if (m === "steps") kindFilter.value = "all";
+});
 
 // 展开态：默认全部收起（用户反馈 #4）
 const groupExpanded = reactive<Record<number, boolean>>({});
@@ -266,10 +366,11 @@ const filteredEntries = computed<TraceEntry[]>(() => {
   return allTraces.value.filter((e) => e.kind === kindFilter.value);
 });
 
-interface GroupNodeCtx { kind: "context"; entry: TraceEntry; }
-interface GroupNodeTool { kind: "tool"; entry: TraceEntry; }
-interface GroupNodeCall { kind: "call"; request: TraceEntry | null; response: TraceEntry | null; tools: TraceEntry[]; }
-type GroupNode = GroupNodeCtx | GroupNodeTool | GroupNodeCall;
+interface GroupNodeCtx { kind: "context"; entry: TraceEntry; }
+interface GroupNodeTool { kind: "tool"; entry: TraceEntry; }
+interface GroupNodeCall { kind: "call"; request: TraceEntry | null; response: TraceEntry | null; tools: TraceEntry[]; }
+interface GroupNodeInterrupt { kind: "interrupt"; entry: TraceEntry; }
+type GroupNode = GroupNodeCtx | GroupNodeTool | GroupNodeCall | GroupNodeInterrupt;
 
 /** 调用节点是否失败：响应 finishReason=error 或带 error 原文（LLM 调用抛错场景，如 API 访问被拒绝）。 */
 function isCallFailed(n: GroupNode): boolean {
@@ -340,10 +441,14 @@ const groups = computed<TraceGroup[]>(() => {
     const nodes: GroupNode[] = [];
     let cur: GroupNodeCall | null = null;
     for (const e of entries) {
-      if (e.kind === "context") {
-        nodes.push({ kind: "context", entry: e });
-        cur = null;
-      } else if (e.kind === "llm_request") {
+      if (e.kind === "context") {
+        nodes.push({ kind: "context", entry: e });
+        cur = null;
+      } else if (e.kind === "interrupt") {
+        // 交互式问答：与深度思考/操作执行同层的独立节点
+        nodes.push({ kind: "interrupt", entry: e });
+        cur = null;
+      } else if (e.kind === "llm_request") {
         cur = { kind: "call", request: e, response: null, tools: [] };
         nodes.push(cur);
       } else if (e.kind === "llm_response") {
@@ -455,37 +560,218 @@ function processStatOf(g: TraceGroup): { calls: number; tools: number } {
   }
   return { calls, tools };
 }
-/** #130：本轮最终回复正文（最后一个含正文的响应），用于结论段正常展示 */
-function finalAnswerOf(g: TraceGroup): { text: string; ts: string; day?: string } | null {
-  for (let i = g.nodes.length - 1; i >= 0; i--) {
-    const n = g.nodes[i];
-    if (n.kind === "call" && n.response?.completionPreview) {
-      return { text: n.response.completionPreview, ts: n.response.ts, day: n.response.day };
-    }
-  }
-  return null;
-}
+/** #130：本轮最终回复正文（最后一个含正文的响应），用于结论段正常展示 */
+function finalAnswerOf(g: TraceGroup): { text: string; ts: string; day?: string } | null {
+  for (let i = g.nodes.length - 1; i >= 0; i--) {
+    const n = g.nodes[i];
+    if (n.kind === "call" && n.response?.completionPreview) {
+      return { text: n.response.completionPreview, ts: n.response.ts, day: n.response.day };
+    }
+  }
+  return null;
+}
+
+// ---- 步骤视图（叙事模式）----
+/**
+ * 把调试树（request→response→tools）折叠成「深度思考 / 操作执行」两级叙事步骤。
+ * 每个 call 节点产出：1 个思考步骤（模型调用 + 本轮正文）+ 1 个操作步骤（该次调用的全部工具）。
+ * 游离工具节点各自成操作步骤。运行中（最新轮次且该 call 无响应）显示动画态。
+ */
+const stepOpen = reactive<Record<string, boolean>>({});
+
+/** 步骤展开态查询（stepOpen 是响应式对象，模板不能直接当函数调用） */
+function isStepOpen(id: string): boolean {
+  return stepOpen[id] === true;
+}
+
+function toggleStep(id: string): void {
+  stepOpen[id] = !stepOpen[id];
+}
+
+/** 毫秒友好化：>=1s 显示「X.X 秒」，否则原样 ms */
+function fmtMs(ms: number | null | undefined): string {
+  if (ms == null || Number.isNaN(ms) || ms < 0) return "";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${ms}ms`;
+}
+
+/** 思考步骤耗时：response.ts - request.ts（两个时间戳都可得时） */
+function thinkDurationMs(req: TraceEntry | null, res: TraceEntry | null): number | null {
+  if (!req?.ts || !res?.ts) return null;
+  const a = new Date(req.ts).getTime();
+  const b = new Date(res.ts).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.max(0, b - a);
+}
+
+interface TraceStep {
+  id: string;
+  type: "think" | "action" | "qa";
+  title: string;
+  meta: string;
+  model?: string;
+  tok?: string;
+  text?: string;
+  question?: string;
+  answer?: string;
+  running: boolean;
+  tools?: TraceEntry[];
+}
+
+function stepsOf(g: TraceGroup): TraceStep[] {
+  const steps: TraceStep[] = [];
+  // 组按最新在前排序：最新组即「正在进行」的轮次
+  const isLive = groups.value[0]?.key === g.key;
+  g.nodes.forEach((n, idx) => {
+    if (n.kind === "call") {
+      const req = n.request;
+      const res = n.response;
+      const running = isLive && !res;
+      const dur = thinkDurationMs(req, res);
+      const tok = res?.tokenUsage?.total;
+      steps.push({
+        id: `${g.key}:think:${idx}`,
+        type: "think",
+        title: "深度思考",
+        meta: [
+          fmtMs(dur),
+          req?.model,
+          tok ? `tok ${tok}` : "",
+        ].filter(Boolean).join(" · "),
+        model: req?.model,
+        tok: tok ? `tok ${tok}` : undefined,
+        text: res?.completionPreview,
+        running,
+      });
+      const tools = n.tools;
+      if (tools.length > 0) {
+        const totalMs = tools.reduce((s, t) => s + (t.durationMs || 0), 0);
+        steps.push({
+          id: `${g.key}:action:${idx}`,
+          type: "action",
+          title: `操作执行 · ${tools.length} 个操作`,
+          meta: fmtMs(totalMs || null),
+          running,
+          tools,
+        });
+      }
+      } else if (n.kind === "tool") {
+      const t = n.entry;
+      steps.push({
+        id: `${g.key}:action:${idx}`,
+        type: "action",
+        title: "操作执行 · 1 个操作",
+        meta: fmtMs(t.durationMs ?? null),
+        running: false,
+        tools: [t],
+      });
+    } else if (n.kind === "interrupt") {
+      // 交互式问答：与深度思考/操作执行同层级的叙事步骤
+      const e = n.entry;
+      steps.push({
+        id: `${g.key}:qa:${idx}`,
+        type: "qa",
+        title: `交互式问答 · ${e.total ?? 1} 个问题`,
+        meta: fmtTime(e.ts, e.day),
+        question: e.question,
+        answer: e.answer,
+        running: false,
+      });
+    }
+  });
+  return steps;
+}
+
+// ---- 步骤视图元数据折叠（其他信息 / 费用信息）----
+interface RoundTokens { prompt: number; completion: number; total: number; cache?: number; estimated?: boolean }
+interface RoundMeta {
+  model: string;
+  time: string;
+  url: string;
+  tools: number;
+  finishReason: string;
+  tokens: RoundTokens | null;
+}
+
+const FINISH_REASON_LABEL: Record<string, string> = {
+  tool_calls: "调用工具",
+  stop: "正常结束",
+  length: "长度截断",
+  error: "调用失败",
+};
+
+/** 聚合一轮的元数据：模型 / 时间 / 请求地址 / 工具调用 / 结束原因 / token 明细 */
+function metaOf(g: TraceGroup): RoundMeta {
+  const meta: RoundMeta = { model: "", time: "", url: "", tools: 0, finishReason: "", tokens: null };
+  for (const n of g.nodes) {
+    if (n.kind === "call") {
+      if (!meta.model && n.request?.model) meta.model = String(n.request.model);
+      if (!meta.time && n.request?.ts) meta.time = fmtTime(n.request.ts, n.request.day);
+      if (!meta.url && n.request?.requestMeta?.url) meta.url = String(n.request.requestMeta.url);
+      if (!meta.finishReason && n.response?.finishReason) {
+      meta.finishReason = FINISH_REASON_LABEL[String(n.response.finishReason)] || String(n.response.finishReason);
+      if (n.response.finishReason === "error") meta.finishReason = "调用失败";
+      }
+    }
+    if (n.kind === "call" && n.response?.tokenUsage) {
+      meta.tokens = {
+        prompt: n.response.tokenUsage.prompt ?? 0,
+        completion: n.response.tokenUsage.completion ?? 0,
+        total: n.response.tokenUsage.total ?? 0,
+        cache: n.response.tokenUsage.cache,
+        estimated: !!n.response.tokenUsage.estimated,
+      };
+    }
+    if (n.kind === "tool") meta.tools += 1;
+    else if (n.kind === "call") meta.tools += n.tools.length;
+  }
+  return meta;
+}
+
+// ---- 弹窗查看（请求体 / 模型输出全文）----
+const bodyDialog = ref(false);
+const bodyDialogTitle = ref("");
+const bodyDialogText = ref("");
+
+/** JSON 报文格式化（解析失败原样返回） */
+function formatJson(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function openBodyDialog(title: string, raw: string, isJson: boolean): void {
+  bodyDialogTitle.value = title;
+  bodyDialogText.value = isJson ? formatJson(raw) : raw;
+  bodyDialog.value = true;
+}
 
-function expandAll() {
-  // #201 C：只展开组头、节点保持收起。此前对 267 轮逐个并发懒拉明细 + 展开全部节点，
-  // 一次渲染上千 DOM，点「展开全部」明显卡住；明细改为点具体轮次时按需拉取。
-  for (const g of groups.value) {
-    groupExpanded[g.key] = true;
-    procExpanded[g.key] = true;
-  }
-  // 仅预取最近 3 轮（用户最可能要看的），其余等点击组头时再拉
-  const headers = getRoundHeaders(sessionId.value);
-  for (const g of groups.value.slice(0, 3)) {
-    const h = headers.find((x) => x.key === g.key);
-    if (h) void ensureRoundDetail(sessionId.value, h);
-  }
-}
-/** 收起全部轮次与节点 */
-function collapseAll() {
-  for (const k of Object.keys(groupExpanded)) delete groupExpanded[k];
-  for (const k of Object.keys(procExpanded)) delete procExpanded[k];
-  for (const k of Object.keys(nodeExpanded)) delete nodeExpanded[k];
-}
+function expandAll() {
+  // #201 C：只展开组头、节点保持收起。此前对 267 轮逐个并发懒拉明细 + 展开全部节点，
+  // 一次渲染上千 DOM，点「展开全部」明显卡住；明细改为点具体轮次时按需拉取。
+  for (const g of groups.value) {
+    groupExpanded[g.key] = true;
+    procExpanded[g.key] = true;
+  }
+  // 步骤视图：展开全部步骤（明细仍收在各自展开内容里）
+  for (const g of groups.value) {
+    for (const s of stepsOf(g)) stepOpen[s.id] = true;
+  }
+  // 仅预取最近 3 轮（用户最可能要看的），其余等点击组头时再拉
+  const headers = getRoundHeaders(sessionId.value);
+  for (const g of groups.value.slice(0, 3)) {
+    const h = headers.find((x) => x.key === g.key);
+    if (h) void ensureRoundDetail(sessionId.value, h);
+  }
+}
+/** 收起全部轮次与节点 */
+function collapseAll() {
+  for (const k of Object.keys(groupExpanded)) delete groupExpanded[k];
+  for (const k of Object.keys(procExpanded)) delete procExpanded[k];
+  for (const k of Object.keys(nodeExpanded)) delete nodeExpanded[k];
+  for (const k of Object.keys(stepOpen)) delete stepOpen[k];
+}
 
 /** #146：手动刷新当前会话轨迹（重新拉取） */
 let suppressJumpOnLoadMore = false;
@@ -605,16 +891,17 @@ function jumpToBottom() {
 onMounted(() => {
   if (sessionId.value) loadTraceRounds(sessionId.value);
 });
-watch(
-  sessionId,
-  (id) => {
-    if (id) loadTraceRounds(id);
-    for (const k of Object.keys(groupExpanded)) delete groupExpanded[k];
-    for (const k of Object.keys(nodeExpanded)) delete nodeExpanded[k];
-    nextTick(() => jumpToTop());
-  },
-  { immediate: true },
-);
+watch(
+  sessionId,
+  (id) => {
+    if (id) loadTraceRounds(id);
+    for (const k of Object.keys(groupExpanded)) delete groupExpanded[k];
+    for (const k of Object.keys(nodeExpanded)) delete nodeExpanded[k];
+    for (const k of Object.keys(stepOpen)) delete stepOpen[k];
+    nextTick(() => jumpToTop());
+  },
+  { immediate: true },
+);
 
 // 新的一轮出现（倒序下最新轮在顶部）时自动贴顶，便于观察正在进行的 agent 循环
 watch(
@@ -1007,6 +1294,77 @@ void traceBySession;
 }
 
 
+/* 步骤视图元数据折叠（其他信息 / 费用信息） */
+.tp-meta-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.tp-meta-fold details {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+.tp-meta-fold summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.tp-meta-fold summary:hover { color: var(--accent); }
+.tp-meta-body {
+  padding: 6px 10px 8px;
+  border-top: 1px dashed var(--border);
+}
+.tp-meta-row {
+  display: flex;
+  gap: 10px;
+  font-size: 11.5px;
+  padding: 2px 0;
+  color: var(--text-secondary);
+}
+.tp-meta-row span { flex-shrink: 0; width: 56px; color: var(--text-muted); }
+.tp-meta-row b { font-weight: 600; color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.tp-meta-url { font-family: var(--font-mono, monospace); font-size: 10.5px; }
+
+/* 详情折叠条内的「弹窗查看」按钮 */
+.tp-detail-btn {
+  margin-left: auto;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.tp-detail-btn:hover { background: rgba(var(--accent-rgb), 0.12); }
+.tp-req-details > summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* 弹窗查看：全文 JSON / 文本 */
+.tp-dialog-pre {
+  margin: 0;
+  max-height: 68vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono, "Cascadia Code", Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+
 /* 跳顶/跳底按钮 */
 .tp-jump-btn {
   position: absolute;
@@ -1066,14 +1424,131 @@ void traceBySession;
 .tp-tool-action { color: #6b7280; font-size: 12px; margin-left: 6px; }
 
 
-/* #129：调用节点头部的工具 chips 汇总（工具为主角） */
-.tp-tools-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
+/* 视图切换（调试 / 步骤） */
+.tp-view-toggle {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.tp-view-toggle button {
+  font-size: 12px;
+  padding: 2px 10px;
+  border: none;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tp-view-toggle button + button {
+  border-left: 1px solid var(--border);
+}
+.tp-view-toggle button.active {
+  background: var(--accent);
+  color: #fff;
+}
+.tp-view-toggle button:not(.active):hover {
+  color: var(--text-primary);
+}
+
+/* 步骤视图（叙事模式）：深度思考 / 操作执行 两级步骤 */
+.tp-step {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  margin-bottom: 6px;
+  overflow: hidden;
+}
+.tp-step.step-think { border-left: 3px solid #2a6e4d; }
+.tp-step.step-action { border-left: 3px solid #6e5a2a; }
+.tp-step.step-qa { border-left: 3px solid #2a6e6e; }
+.tp-step.step-qa .tp-step-ico { color: #2a6e6e; }
+.tp-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.tp-step-head:hover { background: rgba(var(--accent-rgb), 0.05); }
+.tp-step-ico {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.step-think .tp-step-ico { color: #2a6e4d; }
+.step-action .tp-step-ico { color: #6e5a2a; }
+.tp-step-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+.tp-step-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+  min-width: 0;
+}
+.tp-step-dots {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.tp-step-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+  animation: step-dot 1.2s ease-in-out infinite;
+}
+.tp-step-dots i:nth-child(2) { animation-delay: 0.2s; }
+.tp-step-dots i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes step-dot {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+.tp-step-body {
+  border-top: 1px dashed var(--border);
+  padding: 6px 10px 8px;
+}
+.tp-step-llm .tp-pre { margin-top: 4px; }
+
+/* 交互式问答步骤内容 */
+.tp-qa-q, .tp-qa-a {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 2px 0 4px;
+}
+.tp-qa-label {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 5px;
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+.tp-qa-a { color: var(--text-secondary); }
+
+/* #129：调用节点头部的工具 chips 汇总（工具为主角） */
+.tp-tools-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .tp-tool-chip {
   font-size: 11px;
   padding: 1px 8px;

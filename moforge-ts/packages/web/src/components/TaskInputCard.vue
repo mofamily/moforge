@@ -1,5 +1,5 @@
 <template>
-  <div class="task-card" :class="{ focused: isFocused }">
+  <div class="task-card" :class="{ focused: isFocused, expanded }">
     <!-- #231/P07：附件 / 引用 / 技能的回显 chips（单一数据源 attachedContexts） -->
     <div v-if="attachedContexts.length" class="ctx-chips">
       <span v-for="c in attachedContexts" :key="c.id" class="ctx-chip" :title="c.preview">
@@ -29,14 +29,26 @@
       </div>
     </div>
     <div class="card-editor">
+      <!-- 展开/收起输入框：右上角图标，仅在非 1 行态展示 -->
+      <button
+        v-show="showToolbar"
+        class="expand-btn"
+        :class="{ active: expanded }"
+        :title="expanded ? '收起到 4~5 行' : '展开到对话区的 70% 高度'"
+        @click="toggleExpand"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline :points="expanded ? '6 15 12 9 18 15' : '18 15 12 21 6 15'" />
+        </svg>
+      </button>
       <textarea
         ref="editorRef"
         v-model="content"
         class="card-textarea"
         :placeholder="placeholder"
         :rows="1"
-        @focus="isFocused = true"
-        @blur="isFocused = false"
+        @focus="onFocus"
+        @blur="onBlur($event)"
         @keydown="handleKeydown"
         @input="onInput"
         @paste="onPaste"
@@ -59,7 +71,8 @@
         <div v-else class="mention-empty">无匹配文件</div>
       </div>
     </div>
-    <div class="card-toolbar">
+    <!-- 下方配置区（路径/模型/上下文）：仅在聚焦、有内容或展开时展示；默认 1 行态不展示 -->
+    <div v-show="showToolbar" class="card-toolbar">
       <!-- 第一行（底部）：左侧功能按钮 + 右侧模型选择/发送 -->
       <div class="toolbar-row toolbar-bottom">
         <div class="toolbar-left">
@@ -142,7 +155,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick } from "vue";
+import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
 import ModelSelector from "./ModelSelector.vue";
 import ContextUsageBar from "./ContextUsageBar.vue";
 import WorkspaceIndicator from "./WorkspaceIndicator.vue";
@@ -482,15 +495,86 @@ function removeImage(index: number) {
   pendingImages.value.splice(index, 1);
 }
 
-// 输入时按内容高度自动增高，最高 360px 后滚动
+// 输入高度行为（用户指定交互）：
+//  - 未聚焦且无内容：1 行高度，下方配置区（路径/模型/上下文）不展示；
+//  - 聚焦或已有内容：4~5 行起步并按内容增高，下方配置区展示；
+//  - 输入框右上角图标点击：切换「对话区 70% 大编辑区」↔「4~5 行常态」，图标样式随之变化。
+const expanded = ref(false);
+/** 刚从展开态收起：保持 4 行（不回 1 行），直到用户失焦且清空内容才回 1 行 */
+const recentlyExpanded = ref(false);
+const expandedHeight = ref(0);
+/** 单行高度（15px × 1.65 行高 ≈ 25px） */
+const LINE_PX = 25;
+/** 聚焦/内容态起步高度：4 行 */
+const FOCUS_MIN_PX = LINE_PX * 4;
+/** 聚焦/内容态自动增高的上限 */
+const AUTO_MAX_PX = 360;
+
+/** 下方配置区（路径/模型/上下文/附件栏）+ 展开按钮：仅在非 1 行态展示 */
+const showToolbar = computed(
+  () => isFocused.value || content.value.trim().length > 0 || expanded.value || recentlyExpanded.value || !!props.running,
+);
+
+/** 展开态高度：取对话面板（.chat-panel-v3）高度的 70% */
+function computeExpandedHeight() {
+  const panel = editorRef.value?.closest(".chat-panel-v3") as HTMLElement | null;
+  expandedHeight.value = panel ? Math.round(panel.clientHeight * 0.7) : 480;
+}
+
+function toggleExpand() {
+  expanded.value = !expanded.value;
+  if (expanded.value) {
+    computeExpandedHeight();
+  } else {
+    recentlyExpanded.value = true; // 收起后保持 4 行，不回 1 行
+  }
+  nextTick(autoResize);
+}
+
+function onFocus() {
+  isFocused.value = true;
+  recentlyExpanded.value = false;
+  autoResize();
+}
+
+function onBlur(e: FocusEvent) {
+  isFocused.value = false;
+  // 焦点移到 toolbar 内或展开按钮 → 不回 1 行，保持 toolbar 可见
+  const rt = e.relatedTarget as HTMLElement | null;
+  if (rt && (rt.closest(".card-toolbar") || rt.closest(".expand-btn"))) {
+    recentlyExpanded.value = true; // 保持 toolbar 可见 + 4 行高度
+    return;
+  }
+  // 失焦且无内容 → 回 1 行（清掉 recentlyExpanded）
+  if (!content.value.trim()) recentlyExpanded.value = false;
+  nextTick(autoResize);
+}
+
 function autoResize() {
   nextTick(() => {
     const el = editorRef.value;
     if (!el) return;
+    if (expanded.value) {
+      el.style.height = (expandedHeight.value || 480) + "px";
+      return;
+    }
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 360) + "px";
+    // 1 行仅当：未聚焦 + 无内容 + 非 recentlyExpanded
+    const isIdle = !isFocused.value && !content.value.trim() && !recentlyExpanded.value;
+    const min = isIdle ? LINE_PX : FOCUS_MIN_PX;
+    el.style.height = Math.max(min, Math.min(el.scrollHeight, AUTO_MAX_PX)) + "px";
   });
 }
+
+// 展开态下窗口尺寸变化 → 重算 20% 高度
+function onWindowResize() {
+  if (expanded.value) computeExpandedHeight();
+}
+onMounted(() => {
+  window.addEventListener("resize", onWindowResize);
+  autoResize(); // 初始态：未聚焦无内容 → 1 行
+});
+onUnmounted(() => window.removeEventListener("resize", onWindowResize));
 
 /** @input 总入口：先增高，再检测 @提及触发 */
 function onInput() {
@@ -595,7 +679,8 @@ function send() {
   content.value = "";
   pendingImages.value = [];
   attachedContexts.value = [];
-  nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
+  recentlyExpanded.value = false;
+  nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; autoResize(); });
 }
 
 // #24 指定发送：与 send() 类似但 emit "sendNow"（空闲直接发 / 运行中插队队首）
@@ -606,7 +691,8 @@ function sendNow() {
   content.value = "";
   pendingImages.value = [];
   attachedContexts.value = [];
-  nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; });
+  recentlyExpanded.value = false;
+  nextTick(() => { if (editorRef.value) editorRef.value.style.height = "auto"; autoResize(); });
 }
 
 defineExpose({ content, focus: () => editorRef.value?.focus() });
@@ -624,6 +710,73 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
   margin: 0 auto;
   transition: border-color 0.25s, box-shadow 0.25s;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+/* 展开/收起输入框按钮：默认透明，悬浮 card-editor 时才显现 */
+.expand-btn {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 5;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s, border-color 0.15s, background 0.15s, opacity 0.2s;
+  opacity: 0;
+  pointer-events: none;
+}
+.card-editor:hover .expand-btn,
+.task-card.focused .expand-btn,
+.expand-btn.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+.expand-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.12);
+}
+.expand-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.expand-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.12);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.task-card.focused {
+  border-color: var(--accent);
+  /* 聚焦辉光：内圈柔光 + 外圈呼吸光晕（滚动渐变，呼应参考产品的聚焦发光边框） */
+  box-shadow:
+    0 0 0 2px rgba(166, 227, 161, 0.16),
+    0 0 18px rgba(166, 227, 161, 0.22),
+    0 2px 12px rgba(0, 0, 0, 0.2);
+  animation: focus-glow 2.4s ease-in-out infinite;
+}
+@keyframes focus-glow {
+  0%, 100% {
+    box-shadow:
+      0 0 0 2px rgba(166, 227, 161, 0.16),
+      0 0 14px rgba(166, 227, 161, 0.18),
+      0 2px 12px rgba(0, 0, 0, 0.2);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(166, 227, 161, 0.22),
+      0 0 22px rgba(166, 227, 161, 0.3),
+      0 2px 12px rgba(0, 0, 0, 0.2);
+  }
 }
 
 /* 问题10/§4.10：图片上传预览区 */
@@ -747,7 +900,8 @@ defineExpose({ content, focus: () => editorRef.value?.focus() });
 
 .card-textarea {
   width: 100%;
-  min-height: 48px;
+  /* 默认 1 行高度（25px）；聚焦/展开态由 JS 按状态改写 inline height */
+  min-height: 25px;
   max-height: 360px;
   background: transparent;
   border: none;

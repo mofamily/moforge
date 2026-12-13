@@ -109,8 +109,8 @@
           </div>
         </div>
 
-        <!-- 元信息段 -->
-        <div v-else-if="segAt(block.idx).kind === 'meta'" class="seg seg-meta" :class="[`m-${segMeta(block.idx).tag}`, { 'is-cost-orphan': segMeta(block.idx).tag === 'cost' }]">
+        <!-- 元信息段（费用信息与深度思考同级：挂在「调用模型」下，视觉缩进一级） -->
+        <div v-else-if="segAt(block.idx).kind === 'meta'" class="seg seg-meta" :class="[`m-${segMeta(block.idx).tag}`, { 'is-cost-orphan': segMeta(block.idx).tag === 'cost' }, { 'is-nested': segMeta(block.idx).tag === 'cost' }]">
           <span class="gutter"><i class="g-dot" :class="metaDot(segMeta(block.idx))" /></span>
           <div class="body">
             <div class="meta-row">
